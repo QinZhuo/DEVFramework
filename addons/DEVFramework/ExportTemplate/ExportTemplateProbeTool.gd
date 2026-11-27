@@ -1,0 +1,187 @@
+@tool
+class_name ExportTemplateProbeTool
+extends RefCounted
+
+## 导出模板构建的只读探测: 版本标签、源码树、Python/SCons、MinGW。
+## 版本号取自 Engine.get_version_info(), 不再解析 exe / PE 资源 / GDExtension 产物。
+
+## 源码树可用的判据文件
+const SOURCE_MARKERS := ["SConstruct", "version.py"]
+## 按顺序尝试的 Python 解释器
+const PYTHON_CANDIDATES := ["python", "python3"]
+## 显式指定解释器(绝对路径)。Windows 上常有多个 python, 自动探测可能挑到没装 SCons 的那个。
+const KEY_PYTHON := "dev_framework/export_template/python"
+## SCons 最低版本(与 SConstruct 的 EnsureSConsVersion(4, 4) 对齐)
+const SCONS_MIN := "4.4"
+
+## SCons 启动器源码。为什么不用 python -m SCons:
+## Windows 应用商店版 Python 把 pip --user 的包装进 %LOCALAPPDATA%\Packages\PythonSoftwareFoundation.Python.*\
+## LocalCache\local-packages\Python3xx\site-packages, 而这个目录里还带着陈旧的 pathlib.py 等标准库副本。
+## 用 PYTHONPATH 前置会遮蔽 stdlib(ImportError: cannot import name 'Sequence' from 'collections'),
+## 用 sys.path.append 只做追加则安全。启动器只做这一件事, 不引入任何依赖。
+const SCONS_LAUNCHER := """import sys, runpy
+site = sys.argv[1]
+if site:
+    sys.path.append(site)
+sys.argv = ["scons"] + sys.argv[2:]
+runpy.run_module("SCons", run_name="__main__")
+"""
+
+## 当前编辑器版本的官方源码标签(4.7.2 + stable → "4.7.2-stable")
+static func version_tag() -> String:
+	var v := Engine.get_version_info()
+	var num := "%d.%d" % [int(v["major"]), int(v["minor"])]
+	if int(v["patch"]) != 0:
+		num += ".%d" % int(v["patch"])
+	var status := str(v["status"])
+	return "%s-%s" % [num, status] if status != "" else num
+
+## 模板目录名: 与引擎 GODOT_VERSION_FULL_CONFIG 同格式(core/version.h:69), 形如 4.7.2.stable。
+## 官方模板装在这个名字下面, find_export_template 就按它查找
+## (editor/export/editor_export_platform.cpp:597-599)。
+static func template_dir_name() -> String:
+	var v := Engine.get_version_info()
+	var num := "%d.%d" % [int(v["major"]), int(v["minor"])]
+	if int(v["patch"]) != 0:
+		num += ".%d" % int(v["patch"])
+	var status := str(v["status"])
+	return "%s.%s" % [num, status] if status != "" else num
+
+## 源码树是否可用(SConstruct 与 version.py 同时存在)
+static func source_ok(dir: String) -> bool:
+	if dir == "" or not DirAccess.dir_exists_absolute(dir):
+		return false
+	for marker in SOURCE_MARKERS:
+		if not FileAccess.file_exists(dir.path_join(marker)):
+			return false
+	return true
+
+## 源码树自身记录的版本(version.py 的 major/minor/patch/status), 读不出返回空
+static func source_version(dir: String) -> String:
+	var text := FileTool.read_text(dir.path_join("version.py"))
+	if text == "":
+		return ""
+	var parts := {}
+	for line in text.split("\n"):
+		var eq := line.find("=")
+		if eq <= 0 or line.begins_with("#"):
+			continue
+		var k := line.substr(0, eq).strip_edges()
+		var val := line.substr(eq + 1).strip_edges().trim_prefix("\"").trim_suffix("\"")
+		parts[k] = val
+	if not parts.has("major") or not parts.has("minor"):
+		return ""
+	return "%s.%s.%s-%s" % [
+		str(parts.get("major", "0")), str(parts.get("minor", "0")),
+		str(parts.get("patch", "0")), str(parts.get("status", "stable")),
+	]
+
+## 可用 Python 解释器; 找不到返回空串。设置项优先, 其次是 PATH 上的常见名。
+static func find_python() -> String:
+	var want := String(ProjectSettings.get_setting(KEY_PYTHON, "")).strip_edges()
+	if want != "":
+		var out0: Array = []
+		if OS.execute(want, PackedStringArray(["--version"]), out0, true) == 0:
+			return want
+	for cand in PYTHON_CANDIDATES:
+		var out: Array = []
+		if OS.execute(cand, PackedStringArray(["--version"]), out, true) == 0:
+			return cand
+	return ""
+
+## 让 SCons 能被导入所需的额外 sys.path 目录; 不需要时返回空串。
+static func scons_site(python: String) -> String:
+	if python == "":
+		return ""
+	if _runs_scons(python, ""):
+		return ""
+	for dir in _site_candidates(python):
+		if DirAccess.dir_exists_absolute(dir) and _runs_scons(python, dir):
+			return dir
+	return ""
+
+## SCons 是否可用: 走与真实构建完全相同的启动器, 避免"探测通过但构建失败"。
+static func scons_ok(python: String) -> bool:
+	if python == "":
+		return false
+	return _runs_scons(python, scons_site(python))
+
+## 写 SCons 启动器到指定路径(已存在且内容一致就不重写), 返回写入是否成功
+static func write_launcher(path: String) -> bool:
+	if FileAccess.file_exists(path) and FileAccess.get_file_as_string(path) == SCONS_LAUNCHER:
+		return true
+	FileTool.ensure_dir(path)
+	return FileTool.write_text(path, SCONS_LAUNCHER) == OK
+
+## 依次尝试: 解释器自己的 user site → 应用商店包的 LocalCache 目录
+static func _site_candidates(python: String) -> Array[String]:
+	var out: Array[String] = []
+	var got: Array = []
+	if OS.execute(python, PackedStringArray(["-m", "site", "--user-site"]), got, true) == 0:
+		for line in got:
+			var s := String(line).strip_edges()
+			if s != "" and not out.has(s):
+				out.append(s)
+	var local := OS.get_environment("LOCALAPPDATA")
+	if local == "":
+		return out
+	var pkgs := local.path_join("Packages")
+	var dir := DirAccess.open(pkgs)
+	if dir == null:
+		return out
+	for entry in dir.get_directories():
+		if not entry.begins_with("PythonSoftwareFoundation.Python."):
+			continue
+		var cache := pkgs.path_join(entry).path_join("LocalCache/local-packages")
+		var cache_dir := DirAccess.open(cache)
+		if cache_dir == null:
+			continue
+		for ver in cache_dir.get_directories():
+			var full := cache.path_join(ver).path_join("site-packages")
+			if not out.has(full):
+				out.append(full)
+	return out
+
+## 启动器落在项目内 .godot/ 下: 与构建状态/日志同处一层, 且不污染 user://
+const LAUNCHER_PATH := "res://.godot/export_template/scons_launcher.py"
+
+## 用启动器在指定 site 目录下能否跑起 SCons
+static func _runs_scons(python: String, site: String) -> bool:
+	var launcher := ProjectSettings.globalize_path(LAUNCHER_PATH)
+	if not write_launcher(launcher):
+		return false
+	var out: Array = []
+	if OS.execute(python, PackedStringArray([launcher, site, "--version"]), out, true) != 0:
+		return false
+	# 光看退出码不够: 被 PATH 抢先命中的假解释器也可能返回 0, 必须看到 SCons 自己的版本标识
+	for line in out:
+		var s := String(line)
+		if s.contains("SCons by") or s.contains("script: v"):
+			return true
+	return false
+
+## Windows 下 MinGW 的 bin 目录; 非 Windows 或未找到返回空串。
+## 复用 GDExtension 构建已实现的环境变量/常见路径探测, 避免两套工具链探测各自漂移。
+static func mingw_bin() -> String:
+	if OS.get_name() != "Windows":
+		return ""
+	return GDExtensionProbeTool._find_exe_dir("g++.exe")
+
+## 本次构建的默认并行度: 0=自动(核数, 限制在 [2,16])
+static func resolve_jobs(want: int) -> int:
+	if want > 0:
+		return want
+	return clampi(OS.get_processor_count(), 2, 16)
+
+## 一句话描述当前环境(面板直接显示)
+static func describe(source_dir: String) -> String:
+	var bits: Array[String] = []
+	bits.append("Godot %s" % version_tag())
+	bits.append("源码: %s" % ("就绪" if source_ok(source_dir) else "未找到"))
+	var py := find_python()
+	bits.append("Python: %s" % (py if py != "" else "未找到"))
+	bits.append("SCons: %s" % ("就绪" if scons_ok(py) else "未安装"))
+	if OS.get_name() == "Windows":
+		var mb := mingw_bin()
+		bits.append("MinGW: %s" % (mb if mb != "" else "未找到"))
+	return " · ".join(bits)

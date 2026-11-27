@@ -23,6 +23,9 @@ var _camera_gizmo: EditorNode3DGizmoPlugin
 var _camera_viewfinder: Control
 var _camera_viewfinder_button: Button
 var _pack_mcp_filter: EditorExportPlugin
+var _template_filter: ExportTemplatePresetFilter
+var _template_panel: Control
+var _template_panel_button: Button
 
 func _enter_tree() -> void:
 	_register("dev_framework/log/enabled", TYPE_BOOL, true)
@@ -52,16 +55,32 @@ func _enter_tree() -> void:
 	_register("dev_framework/mcp/hub", TYPE_BOOL, true)
 	# 中枢端口:**全机器唯一的通用端口**, 所有项目一律不写、统一走这个默认值。
 	_register("dev_framework/mcp/hub_port", TYPE_INT, MCPDevServer.DEFAULT_HUB_PORT)
+	# 加密导出模板构建: 源码树、产物目录、并行度与 SCons 缓存
+	_register(ExportTemplateBuildTool.KEY_SOURCE_DIR, TYPE_STRING, "")
+	_register(ExportTemplateBuildTool.KEY_OUTPUT_DIR, TYPE_STRING, "export_templates")
+	_register(ExportTemplateBuildTool.KEY_JOBS, TYPE_INT, 0)
+	_register(ExportTemplateBuildTool.KEY_CACHE_PATH, TYPE_STRING, "")
+	_register(ExportTemplateBuildTool.KEY_REVEAL, TYPE_BOOL, false)
+	_register(ExportTemplateProcessTool.KEY_HARD_TIMEOUT, TYPE_INT, ExportTemplateProcessTool.HARD_TIMEOUT_SEC)
+	# 多解释器时指定: 空=自动探测(PATH 上的 python/python3)
+	_register(ExportTemplateProbeTool.KEY_PYTHON, TYPE_STRING, "")
+	# 编译期密钥加固: 隐藏明文数组 + 两处 memcpy 改运行时还原(改完即还原源码)
+	_register(ExportTemplateHardenTool.KEY_ENABLED, TYPE_BOOL, true)
+	# 导出期自动注入密钥: 关掉后引擎改用 preset 里存的 script_encryption_key
+	_register(ExportTemplateBuildTool.KEY_AUTO_KEY, TYPE_BOOL, true)
 	# 先开启 MCP 调试服务器, 避免后续初始化(工具菜单/DefTable)出错时阻断调试链路
 	_set_mcp_enabled(true)
 	# 导出过滤: 未勾选 runtime_enabled 时, 正式包剔除 DevMCP autoload(零 MCP 入口)。
 	_pack_mcp_filter = _PackMcpFilter.new(EXPORT_AUTOLOAD_KEY, "dev_framework/mcp/runtime_enabled")
 	add_export_plugin(_pack_mcp_filter)
+	# 加密模板: 编好后自动把 custom_template/release 指向它, 导出时再注入密钥
+	_setup_export_template_filter()
 	# 所有编辑器工具统一由 Tool 目录下 extends EditorScript 的脚本自动注册
 	EditorScriptMenuTool.register(self)
 	_setup_def_table()
 	_setup_camera_gizmo()
 	_setup_camera_viewfinder()
+	_setup_export_template_panel()
 	# 编辑器保存/重扫后递增脚本代次；真正清缓存由 TestRunner/显式调用触发，避免误清。
 	var fs := get_editor_interface().get_resource_filesystem()
 	if fs != null and not fs.filesystem_changed.is_connected(_on_filesystem_changed):
@@ -73,10 +92,12 @@ func _on_filesystem_changed() -> void:
 	ScriptEpoch.bump("editor_filesystem_changed")
 
 func _exit_tree() -> void:
+	_teardown_export_template_panel()
 	_teardown_camera_viewfinder()
 	_teardown_camera_gizmo()
 	_teardown_def_table()
 	EditorScriptMenuTool.unregister(self)
+	_teardown_export_template_filter()
 	if _pack_mcp_filter:
 		remove_export_plugin(_pack_mcp_filter)
 		_pack_mcp_filter = null
@@ -139,6 +160,36 @@ func _teardown_camera_viewfinder() -> void:
 		_camera_viewfinder.queue_free()
 	_camera_viewfinder = null
 	_camera_viewfinder_button = null
+
+## 加密模板构建面板(底部): 环境探测 + 一键构建 + 准备预设 + 实时日志
+func _setup_export_template_panel() -> void:
+	if _template_panel != null:
+		return
+	_template_panel = ExportTemplatePanelView.new()
+	_template_panel_button = add_control_to_bottom_panel(_template_panel, "Template")
+
+func _teardown_export_template_panel() -> void:
+	if _template_panel == null:
+		return
+	remove_control_from_bottom_panel(_template_panel)
+	if is_instance_valid(_template_panel):
+		_template_panel.queue_free()
+	_template_panel = null
+	_template_panel_button = null
+
+## 加密模板: 预设过滤器负责把 custom_template/release 指向本模块产物, 并在导出期注入密钥
+func _setup_export_template_filter() -> void:
+	if _template_filter != null:
+		return
+	_template_filter = ExportTemplatePresetFilter.new()
+	_template_filter.set_dir(String(ProjectSettings.get_setting(ExportTemplateBuildTool.KEY_OUTPUT_DIR, "export_templates")))
+	add_export_plugin(_template_filter)
+
+func _teardown_export_template_filter() -> void:
+	if _template_filter == null:
+		return
+	remove_export_plugin(_template_filter)
+	_template_filter = null
 
 ## 插件标识(与 plugin.cfg 的 name 一致): 主屏幕标签与插件列表都取这里。
 func _get_plugin_name() -> String:

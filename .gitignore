@@ -2,6 +2,9 @@
 .godot/
 /android/
 
+# 加密导出模板产物（几十 MB 的二进制，按需在本机重新编译，不入库）
+export_templates/
+
 # GDExtension 开发目录（gdextension/：C++ 源码 + CMakeLists + godot-cpp submodule）
 # 构建缓存与中间产物统一由工具放在 res://.godot/gdextension_build/（已随 .godot/ 忽略），不入库
 # godot-cpp 以 git submodule 引入（gdextension/godot-cpp/），
