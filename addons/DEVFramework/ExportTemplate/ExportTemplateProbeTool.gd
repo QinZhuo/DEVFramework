@@ -3,15 +3,13 @@ class_name ExportTemplateProbeTool
 extends RefCounted
 
 ## 导出模板构建的只读探测: 版本标签、源码树、Python/SCons、MinGW。
-## 版本号取自 Engine.get_version_info(), 不再解析 exe / PE 资源 / GDExtension 产物。
+## 版本号取自 Engine.get_version_info(), 不解析 exe / PE 资源 / GDExtension 产物。
 
 ## 源码树可用的判据文件
 const SOURCE_MARKERS := ["SConstruct", "version.py"]
 ## 按顺序尝试的 Python 解释器
 const PYTHON_CANDIDATES := ["python", "python3"]
-## 显式指定解释器(绝对路径)。Windows 上常有多个 python, 自动探测可能挑到没装 SCons 的那个。
-const KEY_PYTHON := "dev_framework/export_template/python"
-## SCons 最低版本(与 SConstruct 的 EnsureSConsVersion(4, 4) 对齐)
+## SCons 最低版本(与 SConstruct 的 EnsureSConsVersion(4, 4) 对齐), 仅用于文案
 const SCONS_MIN := "4.4"
 
 ## SCons 启动器源码。为什么不用 python -m SCons:
@@ -26,6 +24,18 @@ if site:
 sys.argv = ["scons"] + sys.argv[2:]
 runpy.run_module("SCons", run_name="__main__")
 """
+
+## 启动器落在项目内 .godot/ 下: 与构建状态/日志同处一层, 且不污染 user://
+const LAUNCHER_PATH := "res://.godot/export_template/scons_launcher.py"
+
+## 探测结果缓存: 一次构建里 find_python / scons_site / mingw_bin 会被多处调用,
+## 每次都起子进程会把"点一下按钮"拖成十几秒。
+## Reset: 进程级 —— 纯缓存, 清了只是重新探测一遍, 不影响任何状态。
+static var _python_cache := ""
+static var _python_done := false
+static var _site_cache := {}
+static var _mingw_cache := ""
+static var _mingw_done := false
 
 ## 当前编辑器版本的官方源码标签(4.7.2 + stable → "4.7.2-stable")
 static func version_tag() -> String:
@@ -76,29 +86,35 @@ static func source_version(dir: String) -> String:
 		str(parts.get("patch", "0")), str(parts.get("status", "stable")),
 	]
 
-## 可用 Python 解释器; 找不到返回空串。设置项优先, 其次是 PATH 上的常见名。
+## 可用 Python 解释器; 找不到返回空串。结果缓存, 一次构建只探一遍。
 static func find_python() -> String:
-	var want := String(ProjectSettings.get_setting(KEY_PYTHON, "")).strip_edges()
-	if want != "":
-		var out0: Array = []
-		if OS.execute(want, PackedStringArray(["--version"]), out0, true) == 0:
-			return want
+	if _python_done:
+		return _python_cache
+	_python_done = true
 	for cand in PYTHON_CANDIDATES:
 		var out: Array = []
 		if OS.execute(cand, PackedStringArray(["--version"]), out, true) == 0:
+			_python_cache = cand
 			return cand
+	_python_cache = ""
 	return ""
 
-## 让 SCons 能被导入所需的额外 sys.path 目录; 不需要时返回空串。
+## 让 SCons 能被导入所需的额外 sys.path 目录; 不需要时返回空串。按解释器缓存。
 static func scons_site(python: String) -> String:
 	if python == "":
 		return ""
+	if _site_cache.has(python):
+		return String(_site_cache[python])
+	var found := ""
 	if _runs_scons(python, ""):
-		return ""
-	for dir in _site_candidates(python):
-		if DirAccess.dir_exists_absolute(dir) and _runs_scons(python, dir):
-			return dir
-	return ""
+		found = ""
+	else:
+		for dir in _site_candidates(python):
+			if DirAccess.dir_exists_absolute(dir) and _runs_scons(python, dir):
+				found = dir
+				break
+	_site_cache[python] = found
+	return found
 
 ## SCons 是否可用: 走与真实构建完全相同的启动器, 避免"探测通过但构建失败"。
 static func scons_ok(python: String) -> bool:
@@ -142,9 +158,6 @@ static func _site_candidates(python: String) -> Array[String]:
 				out.append(full)
 	return out
 
-## 启动器落在项目内 .godot/ 下: 与构建状态/日志同处一层, 且不污染 user://
-const LAUNCHER_PATH := "res://.godot/export_template/scons_launcher.py"
-
 ## 用启动器在指定 site 目录下能否跑起 SCons
 static func _runs_scons(python: String, site: String) -> bool:
 	var launcher := ProjectSettings.globalize_path(LAUNCHER_PATH)
@@ -165,9 +178,13 @@ static func _runs_scons(python: String, site: String) -> bool:
 static func mingw_bin() -> String:
 	if OS.get_name() != "Windows":
 		return ""
-	return GDExtensionProbeTool._find_exe_dir("g++.exe")
+	if _mingw_done:
+		return _mingw_cache
+	_mingw_done = true
+	_mingw_cache = GDExtensionProbeTool._find_exe_dir("g++.exe")
+	return _mingw_cache
 
-## 本次构建的默认并行度: 0=自动(核数, 限制在 [2,16])
+## 本次构建的并行度: 0=自动(核数, 限制在 [2,16])
 static func resolve_jobs(want: int) -> int:
 	if want > 0:
 		return want

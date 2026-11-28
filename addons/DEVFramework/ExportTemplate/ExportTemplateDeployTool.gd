@@ -3,10 +3,11 @@ class_name ExportTemplateDeployTool
 extends RefCounted
 
 ## 编译产物落地: 从源码 bin/ 找出模板文件, 按 Godot 官方命名复制到目标目录。
-## 官方命名见 platform/windows/export/export_plugin.cpp:375(windows_release_x86_64.exe)
-## 与 editor/export/export_template_manager.cpp:403 的 file_list 对照。
+## 官方命名见 platform/windows/export/export_plugin.cpp:374-376(windows_<target>_<arch>.exe)
+## 与 editor/export/export_template_manager.cpp:396-426 的 file_list 对照。
 
-## 平台 → 官方模板名前缀与扩展名
+## 平台 → 官方模板名前缀与扩展名。
+## arch_in_name 决定分隔符: Windows 用 "_x86_64", Linux 用 ".x86_64"(见 file_name)。
 const PLATFORM_RULES := {
 	"windows": {"prefix": "windows", "ext": ".exe", "arch_in_name": true},
 	"linuxbsd": {"prefix": "linux", "ext": "", "arch_in_name": true},
@@ -20,6 +21,8 @@ const TARGET_SEGMENT := {"template_release": "release", "template_debug": "debug
 const MIN_TEMPLATE_MB := 10.0
 
 ## 在 bin/ 里找本次构建产物: godot.<platform>.<target>.<arch>[.console].exe
+## console 产物两种写法都要认: SCons 出 ".console.", 官方模板是 "_console"
+## (editor_export_platform_pc.cpp:177-184 的 wrapper_extensions 两种都收)。
 static func find_output(source_dir: String, platform: String, target: String, arch: String) -> Dictionary:
 	var bin_dir := source_dir.path_join("bin")
 	var want := "godot.%s.%s" % [platform, target]
@@ -38,7 +41,8 @@ static func find_output(source_dir: String, platform: String, target: String, ar
 			var full := bin_dir.path_join(entry)
 			var low := entry.to_lower()
 			if low.begins_with(want):
-				if low.contains(".console."):
+				# 先判 console: ".console." 与 "_console." 都算
+				if low.contains(".console.") or low.contains("_console."):
 					if console == "" or FileAccess.get_modified_time(full) > FileAccess.get_modified_time(console):
 						console = full
 				elif main == "" or FileAccess.get_modified_time(full) > FileAccess.get_modified_time(main):
@@ -61,16 +65,20 @@ static func file_name(platform: String, target: String, arch: String) -> String:
 		arch_part = ("_%s" % arch) if ext == ".exe" else (".%s" % arch)
 	return "%s_%s%s%s" % [String(rule["prefix"]), String(TARGET_SEGMENT.get(target, target)), arch_part, ext]
 
-## 复制到目标目录, 按官方名命名。返回 {ok, files: Array[{src,dst,mbytes}], reason}
+## 复制到目标目录, 按官方名命名。返回 {ok, files: Array[{src,dst,mbytes}], name, reason}
 static func deploy(copy_spec: Dictionary, out_dir: String, platform: String, target: String, arch: String) -> Dictionary:
 	if PLATFORM_RULES.get(platform, {}).is_empty():
 		return {"ok": false, "reason": "暂不支持平台: %s" % platform}
 	if copy_spec.is_empty():
 		return {"ok": false, "reason": "没找到编译产物(bin/ 下没有 %s.%s 的文件)" % [platform, target]}
-	DirAccess.make_dir_recursive_absolute(out_dir)
 	var name := file_name(platform, target, arch)
 	if name == "":
 		return {"ok": false, "reason": "暂不支持平台: %s" % platform}
+	DirAccess.make_dir_recursive_absolute(out_dir)
+	# 输出目录必须带 .gdignore: 否则编辑器会把里面的 .exe/.zip 收进资源树,
+	# 导出的 pck 里就会带上几十 MB 模板(官方模板目录自己也放了一份,
+	# editor/export/export_template_manager.cpp:1453)。
+	write_gdignore(out_dir)
 	var base := name.get_basename() if name.get_extension() != "" else name
 	var ext := name.substr(base.length())
 	var files: Array = []
@@ -93,6 +101,16 @@ static func deploy(copy_spec: Dictionary, out_dir: String, platform: String, tar
 		}
 	return {"ok": true, "files": files, "name": name}
 
+## 保证目录里有 .gdignore(内容为空即可)
+static func write_gdignore(dir: String) -> void:
+	var path := dir.path_join(".gdignore")
+	if FileAccess.file_exists(path):
+		return
+	DirAccess.make_dir_recursive_absolute(dir)
+	var f := FileAccess.open(path, FileAccess.WRITE)
+	if f != null:
+		f.close()
+
 ## 单文件复制 + 体积校验
 static func _copy(src: String, dst: String) -> Dictionary:
 	var fsrc := FileAccess.open(src, FileAccess.READ)
@@ -100,11 +118,11 @@ static func _copy(src: String, dst: String) -> Dictionary:
 		return {"ok": false, "reason": "打不开源文件: %s" % src}
 	var bytes := fsrc.get_buffer(fsrc.get_length())
 	fsrc.close()
-	var fdst := FileAccess.open(dst, FileAccess.WRITE)
-	if fdst == null:
-		return {"ok": false, "reason": "写不了目标文件: %s" % dst}
-	fdst.store_buffer(bytes)
-	fdst.close()
+	# 用引擎自己的 DirAccess::copy_absolute(沿 FileTool 里 atomic_write 的思路),
+	# 90 MB 逐字节走 GDScript buffer 会明显拖慢构建收尾
+	var err := DirAccess.copy_absolute(src, dst)
+	if err != OK:
+		return {"ok": false, "reason": "复制失败(%d): %s -> %s" % [err, src, dst]}
 	if not FileAccess.file_exists(dst):
 		return {"ok": false, "reason": "写入后目标文件不存在: %s" % dst}
 	var mb := bytes.size() / 1048576.0

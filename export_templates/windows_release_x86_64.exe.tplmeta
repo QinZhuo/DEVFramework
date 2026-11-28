@@ -1,0 +1,12 @@
+[template]
+
+name="windows_release_x86_64.exe"
+godot="4.7.2-stable"
+full_config="4.7.2.stable"
+platform="windows"
+arch="x86_64"
+target="template_release"
+key_fingerprint="913dd3ff183045ca"
+hardened=true
+built_at="2026-11-28T09:19:22"
+built_by="DEVFramework ExportTemplate"

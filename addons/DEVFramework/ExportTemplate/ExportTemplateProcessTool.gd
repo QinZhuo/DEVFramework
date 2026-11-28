@@ -15,7 +15,7 @@ const HARD_TIMEOUT_SEC := 7200
 ## 零推进判死(秒): 无新输出且无编译器进程
 const STALL_TIMEOUT_SEC := 900
 
-const KEY_HARD_TIMEOUT := "dev_framework/export_template/hard_timeout_sec"
+## 硬超时不再做成设置项: 2 小时对任何机器都够, 摆出来只会让人以为要调
 
 var _host   # ExportTemplateBuildTool 实例(提供 _log / _state_write)
 
@@ -60,7 +60,7 @@ func run_scons(work_dir: String, cmd_line: String, log_path: String, env: Dictio
 		return {"ok": false, "exit_code": -1, "reason": "无法启动构建进程(pid<=0)"}
 
 	var started := Time.get_ticks_msec()
-	var hard_ms := int(ProjectSettings.get_setting(KEY_HARD_TIMEOUT, HARD_TIMEOUT_SEC)) * 1000
+	var hard_ms := HARD_TIMEOUT_SEC * 1000
 	var offset := 0
 	var silent_ms := 0
 	var exit_code := -1
@@ -92,7 +92,7 @@ func run_scons(work_dir: String, cmd_line: String, log_path: String, env: Dictio
 			_kill_tree(pid)
 			return {
 				"ok": false, "exit_code": -1, "timeout": true,
-				"reason": "构建超过 %d 秒被终止(可调 %s)" % [hard_ms / 1000, KEY_HARD_TIMEOUT],
+				"reason": "构建超过 %d 秒被终止" % (hard_ms / 1000),
 				"duration_sec": elapsed_ms / 1000.0,
 			}
 		if STALL_TIMEOUT_SEC > 0 and silent_ms > STALL_TIMEOUT_SEC * 1000 and _active_compilers() == 0:

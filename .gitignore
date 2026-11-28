@@ -2,9 +2,9 @@
 .godot/
 /android/
 
-# 加密导出模板产物（几十 MB 的二进制，按需在本机重新编译，不入库）
-export_templates/
-
+# 加密导出模板产物（export_templates/）**必须入库**：
+# 工作流是 Windows 编 Windows 模板 → 提交 → Mac 编 macOS 模板 → 提交 → 回 Windows 一键导出两个平台。
+# 不入库的话另一台机器上没有模板，导出会直接失败。
 # GDExtension 开发目录（gdextension/：C++ 源码 + CMakeLists + godot-cpp submodule）
 # 构建缓存与中间产物统一由工具放在 res://.godot/gdextension_build/（已随 .godot/ 忽略），不入库
 # godot-cpp 以 git submodule 引入（gdextension/godot-cpp/），

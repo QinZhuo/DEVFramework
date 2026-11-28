@@ -55,19 +55,8 @@ func _enter_tree() -> void:
 	_register("dev_framework/mcp/hub", TYPE_BOOL, true)
 	# 中枢端口:**全机器唯一的通用端口**, 所有项目一律不写、统一走这个默认值。
 	_register("dev_framework/mcp/hub_port", TYPE_INT, MCPDevServer.DEFAULT_HUB_PORT)
-	# 加密导出模板构建: 源码树、产物目录、并行度与 SCons 缓存
-	_register(ExportTemplateBuildTool.KEY_SOURCE_DIR, TYPE_STRING, "")
-	_register(ExportTemplateBuildTool.KEY_OUTPUT_DIR, TYPE_STRING, "export_templates")
-	_register(ExportTemplateBuildTool.KEY_JOBS, TYPE_INT, 0)
-	_register(ExportTemplateBuildTool.KEY_CACHE_PATH, TYPE_STRING, "")
-	_register(ExportTemplateBuildTool.KEY_REVEAL, TYPE_BOOL, false)
-	_register(ExportTemplateProcessTool.KEY_HARD_TIMEOUT, TYPE_INT, ExportTemplateProcessTool.HARD_TIMEOUT_SEC)
-	# 多解释器时指定: 空=自动探测(PATH 上的 python/python3)
-	_register(ExportTemplateProbeTool.KEY_PYTHON, TYPE_STRING, "")
-	# 编译期密钥加固: 隐藏明文数组 + 两处 memcpy 改运行时还原(改完即还原源码)
-	_register(ExportTemplateHardenTool.KEY_ENABLED, TYPE_BOOL, true)
-	# 导出期自动注入密钥: 关掉后引擎改用 preset 里存的 script_encryption_key
-	_register(ExportTemplateBuildTool.KEY_AUTO_KEY, TYPE_BOOL, true)
+	# 加密导出模板一条设置都没有: 源码固定 <项目根>/../godot_source, 输出固定 export_templates,
+	# 并行度/超时/Python 解释器自动探测, 密钥加固恒开 —— 全是"没有第二种合理选择"的东西
 	# 先开启 MCP 调试服务器, 避免后续初始化(工具菜单/DefTable)出错时阻断调试链路
 	_set_mcp_enabled(true)
 	# 导出过滤: 未勾选 runtime_enabled 时, 正式包剔除 DevMCP autoload(零 MCP 入口)。
@@ -166,7 +155,7 @@ func _setup_export_template_panel() -> void:
 	if _template_panel != null:
 		return
 	_template_panel = ExportTemplatePanelView.new()
-	_template_panel_button = add_control_to_bottom_panel(_template_panel, "Template")
+	_template_panel_button = add_control_to_bottom_panel(_template_panel, "ExportTemplate")
 
 func _teardown_export_template_panel() -> void:
 	if _template_panel == null:
@@ -182,7 +171,7 @@ func _setup_export_template_filter() -> void:
 	if _template_filter != null:
 		return
 	_template_filter = ExportTemplatePresetFilter.new()
-	_template_filter.set_dir(String(ProjectSettings.get_setting(ExportTemplateBuildTool.KEY_OUTPUT_DIR, "export_templates")))
+	_template_filter.set_dir(ExportTemplateBuildTool.OUTPUT_DIR)
 	add_export_plugin(_template_filter)
 
 func _teardown_export_template_filter() -> void:

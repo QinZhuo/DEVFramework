@@ -23,14 +23,12 @@ extends RefCounted
 const BUILDER_FILE := "core/core_builders.py"
 const PACK_FILE := "core/io/file_access_pack.cpp"
 
-## 设置键: 关掉就不打补丁, 用官方行为(明文数组)
-const KEY_ENABLED := "dev_framework/export_template/harden_key"
-
 const MARK := "[DEVFramework key hardening]"
 
-## 加固是否启用(默认开)
+## 加固恒开。做成开关没有意义: 关掉等于把明文密钥写进二进制,
+## 而这条路径本来就是"要加密才用它", 没有"不要加固"的合理场景。
 static func enabled() -> bool:
-	return bool(ProjectSettings.get_setting(KEY_ENABLED, true))
+	return true
 
 ## 给源码树打补丁。返回 {ok, reason, seed, patched}
 static func apply(source_dir: String, key_hex: String) -> Dictionary:
@@ -96,15 +94,6 @@ static func apply(source_dir: String, key_hex: String) -> Dictionary:
 		return {"ok": false, "reason": "写不了 %s" % pack}
 
 	return {"ok": true, "reason": "", "seed": seed, "patched": [BUILDER_FILE, PACK_FILE]}
-
-## 还原源码树(git checkout)。返回是否全部还原成功
-static func restore(source_dir: String) -> bool:
-	var git := ExportTemplateSourceTool.git_binary()
-	if git == "":
-		return false
-	var out: Array = []
-	var args := PackedStringArray(["-C", source_dir, "checkout", "--", BUILDER_FILE, PACK_FILE])
-	return OS.execute(git, args, out, true) == 0
 
 ## 纯 GDScript 复算一遍: 掩码还原后能否得到原密钥(编译前自检, 与 C++ 保持同一算法)
 static func verify(key_hex: String, seed: PackedInt32Array) -> bool:
