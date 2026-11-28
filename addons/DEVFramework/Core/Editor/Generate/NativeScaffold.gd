@@ -52,8 +52,12 @@ static func render_cmake_multi(plugins: Array, api_default: String) -> String:
 	out += "# 性能: 仅本机架构开 -march=native(允许自动向量化); fp 融合关掉, 保证与 GDScript 结果 bit 级一致\n"
 	out += "# 交叉/多架构必须禁用: native 按**主机** CPU 展开(arm64 主机 → -march=apple-m1), 目标却是\n"
 	out += "# x86_64 时 clang 直接 unknown target CPU 'apple-m1'。\n"
+	out += "# 去掉 .dll 里的绝对构建路径: __FILE__ 会把 D:/Work/.../QZ 这样的本机路径写进 .rdata;\n"
+	out += "# -ffile-prefix-map 把源码目录改写成 /build, 泄漏面归零(GCC 8+ / Clang 10+)。\n"
 	out += "if(NOT MSVC)\n"
 	out += "\tadd_compile_options(-ffp-contract=off)\n"
+	out += "\tget_filename_component(_dev_src_root \"${CMAKE_SOURCE_DIR}/..\" REALPATH)\n"
+	out += "\tadd_compile_options(-ffile-prefix-map=${_dev_src_root}=/build)\n"
 	out += "\tset(_dev_archs \"${CMAKE_OSX_ARCHITECTURES}\")\n"
 	out += "\tif(NOT _dev_archs)\n\t\tset(_dev_archs \"${CMAKE_HOST_SYSTEM_PROCESSOR}\")\n\tendif()\n"
 	out += "\tif(NOT _dev_archs MATCHES \";\" AND _dev_archs STREQUAL CMAKE_HOST_SYSTEM_PROCESSOR)\n"
@@ -75,7 +79,7 @@ static func render_cmake_multi(plugins: Array, api_default: String) -> String:
 			out += "add_library(%s SHARED ${%s_SOURCES})\n" % [t, t.to_upper()]
 		out += "target_link_libraries(%s PRIVATE godot-cpp)\n" % t
 		out += "set_target_properties(%s PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)\n" % t
-		out += "if(NOT MSVC)\n\ttarget_compile_options(%s PRIVATE -ffp-contract=off)\nendif()\n" % t
+		out += "if(NOT MSVC)\n\ttarget_compile_options(%s PRIVATE -ffp-contract=off)\n\ttarget_compile_options(%s PRIVATE -ffile-prefix-map=${_dev_src_root}=/build)\nendif()\n" % [t, t]
 		# 不设 PREFIX: 全平台统一 lib 前缀(官方模板/CMake 默认), 与规范名保持同前缀
 
 		out += "# 产物直出到该插件自己的 Native 目录(声明就在旁边, 引擎直接加载)\n"

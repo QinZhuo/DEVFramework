@@ -6,8 +6,8 @@ extends RefCounted
 ## 依赖: MCPResult(响应封装) + MCPToolContract(请求 schema 工厂) + VariantTool(全局 class_name, 入参读取)。
 ## **必须带 @tool 且不声明 class_name**。handler 写成 static func 时 get_method() 仍只返回函数名,
 ## 故 MCPToolAudit 的 handler 切片照常工作。
-const MCPResult := preload("res://addons/DEVFramework/MCP/MCPResult.gd")
-const MCPToolContract := preload("res://addons/DEVFramework/MCP/MCPToolContract.gd")
+const MCPResult := preload("res://addons/DEVFramework/MCP/Editor/MCPResult.gd")
+const MCPToolContract := preload("res://addons/DEVFramework/MCP/Editor/MCPToolContract.gd")
 
 
 ## ======= 域注册入口 =======

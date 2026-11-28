@@ -7,8 +7,8 @@ extends RefCounted
 ##   - "删之前先探一下"是读动作, 故 read_file(probe=true) 顺带回答存在性, 不单独占一个工具。
 ## 依赖: MCPResult(响应封装) + MCPToolContract(请求 schema 工厂)。**必须带 @tool 且不声明 class_name**。
 ## 写路径守卫与 dry_run 不是冗余检查: 漏一次就能删错东西或损坏工程, 且**不报错**。
-const MCPResult := preload("res://addons/DEVFramework/MCP/MCPResult.gd")
-const MCPToolContract := preload("res://addons/DEVFramework/MCP/MCPToolContract.gd")
+const MCPResult := preload("res://addons/DEVFramework/MCP/Editor/MCPResult.gd")
+const MCPToolContract := preload("res://addons/DEVFramework/MCP/Editor/MCPToolContract.gd")
 
 
 ## ======= 域注册入口 =======

@@ -2,7 +2,7 @@
 extends RefCounted
 ## ======= 运行期可交互元素查询域 =======
 
-const MCPResult := preload("res://addons/DEVFramework/MCP/MCPResult.gd")
+const MCPResult := preload("res://addons/DEVFramework/MCP/Editor/MCPResult.gd")
 
 ## ref -> NodePath。
 static var _ref_paths: Dictionary = {}

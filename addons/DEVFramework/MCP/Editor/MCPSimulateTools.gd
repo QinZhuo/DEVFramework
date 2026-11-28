@@ -2,9 +2,9 @@
 extends RefCounted
 
 ## ======= 游戏内 UI 交互域 =======
-const MCPResult := preload("res://addons/DEVFramework/MCP/MCPResult.gd")
-const MCPToolContract := preload("res://addons/DEVFramework/MCP/MCPToolContract.gd")
-const MCPUITools := preload("res://addons/DEVFramework/MCP/MCPUITools.gd")
+const MCPResult := preload("res://addons/DEVFramework/MCP/Editor/MCPResult.gd")
+const MCPToolContract := preload("res://addons/DEVFramework/MCP/Editor/MCPToolContract.gd")
+const MCPUITools := preload("res://addons/DEVFramework/MCP/Editor/MCPUITools.gd")
 
 ## wait_for 的条件种类(schema 的 enum 与实现共用同一份)。
 const WAIT_CONDITIONS := ["text_visible", "text_gone", "node_exists", "node_gone", "value", "time"]

@@ -5,7 +5,7 @@
 
 ## 没有面板，也没有设置项
 
-入口只有一个菜单（由 `EditorScriptMenuTool` 自动扫描 `Tool/` 目录注册）：
+入口只有一个菜单（由 `EditorScriptMenuTool` 自动扫描 `Tool/` 与 `Editor/` 目录注册）：
 
 | 菜单 | 作用 |
 |---|---|
@@ -25,17 +25,17 @@
 
 | 文件 | 职责 |
 |---|---|
-| `ExportTemplateBuildTool` | 编排：探测 → 定密钥 → 抢跨进程锁 → 打加固补丁 → 编译 → 还原补丁 + 清密钥源文件 → 落地产物 → 写指纹与摘要；另有构建指纹跳过 |
-| `ExportTemplateProcessTool` | 子进程：写 `.cmd`、`OS.create_process` 不建管道、轮询退出码、尾读日志、超时杀进程树 |
-| `ExportTemplateDeployTool` | 产物发现与命名：`bin/godot.<platform>.<target>.<arch>` → `windows_release_x86_64.exe`；段边界匹配 + 按 mtime 取最新；顺手写 `.gdignore` |
-| `ExportTemplateProbeTool` | 环境探测：源码树 / 版本 / git HEAD、Python、SCons、MinGW、构建 PATH、并行度（进程内缓存）；持有 SCons 启动器 |
-| `ExportTemplateHardenTool` | **密钥加固**：让明文不进二进制 + 两处 `memcpy` 改运行时还原 + 用后清零；含 GDScript 侧算法自检 |
-| `ExportTemplateSourceTool` | 源码树：`git status` 检测残留补丁、`git checkout` 还原、清 `script_encryption_key.gen.cpp` |
-| `ExportTemplateKeyTool` | 密钥：项目优先解析、生成 / 保存 / 脱敏；导出期注入与撤回 `GODOT_SCRIPT_ENCRYPTION_KEY`；另有只读的 `peek()` 供体检与对账用（不生成不写盘） |
-| `ExportTemplateMetaTool` | **模板指纹**：旁边写 `.tplmeta`（源码树版本 / 密钥指纹），导出前对账。纯只读 |
-| `ExportTemplatePresetTool` | **导出预设体检**（纯只读）：未勾 Encrypt PCK / 过滤器为空 / 旧模板失效 / 指纹不符。绝不改写 `export_presets.cfg` |
-| `ExportTemplatePresetFilter` | `EditorExportPlugin`：覆写 `custom_template/release` 与 `/debug`、注入密钥、预设问题与指纹不符提示 |
-| `Tool/ExportTemplateBuild` | 入口 `EditorScript`：先打印体检再构建 |
+| `Editor/ExportTemplateBuildTool` | 编排：探测 → 定密钥 → 抢跨进程锁 → 打加固补丁 → 编译 → 还原补丁 + 清密钥源文件 → 落地产物 → 写指纹与摘要；另有构建指纹跳过 |
+| `Editor/ExportTemplateProcessTool` | 子进程：写 `.cmd`、`OS.create_process` 不建管道、轮询退出码、尾读日志、超时杀进程树 |
+| `Editor/ExportTemplateDeployTool` | 产物发现与命名：`bin/godot.<platform>.<target>.<arch>` → `windows_release_x86_64.exe`；段边界匹配 + 按 mtime 取最新；顺手写 `.gdignore` |
+| `Editor/ExportTemplateProbeTool` | 环境探测：源码树 / 版本 / git HEAD、Python、SCons、MinGW、构建 PATH、并行度（进程内缓存）；持有 SCons 启动器 |
+| `Editor/ExportTemplateHardenTool` | **密钥加固**：让明文不进二进制 + 两处 `memcpy` 改运行时还原 + 用后清零；含 GDScript 侧算法自检 |
+| `Editor/ExportTemplateSourceTool` | 源码树：`git status` 检测残留补丁、`git checkout` 还原、清 `script_encryption_key.gen.cpp` |
+| `Editor/ExportTemplateKeyTool` | 密钥：项目优先解析、生成 / 保存 / 脱敏；导出期注入与撤回 `GODOT_SCRIPT_ENCRYPTION_KEY`；另有只读的 `peek()` 供体检与对账用（不生成不写盘） |
+| `Editor/ExportTemplateMetaTool` | **模板指纹**：旁边写 `.tplmeta`（源码树版本 / 密钥指纹），导出前对账。纯只读 |
+| `Editor/ExportTemplatePresetTool` | **导出预设体检**（纯只读）：未勾 Encrypt PCK / 过滤器为空 / 旧模板失效 / 指纹不符。绝不改写 `export_presets.cfg` |
+| `Editor/ExportTemplatePresetFilter` | `EditorExportPlugin`：覆写 `custom_template/release` 与 `/debug`、注入密钥、预设问题与指纹不符提示 |
+| `Editor/ExportTemplateBuild` | 入口 `EditorScript`：先打印体检再构建 |
 
 ## 用起来
 

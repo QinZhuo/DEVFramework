@@ -2,8 +2,8 @@
 extends RefCounted
 
 ## ======= 会话域: 长任务 / 性能 / 日志 (进程无关) =======
-const MCPResult := preload("res://addons/DEVFramework/MCP/MCPResult.gd")
-const MCPToolContract := preload("res://addons/DEVFramework/MCP/MCPToolContract.gd")
+const MCPResult := preload("res://addons/DEVFramework/MCP/Editor/MCPResult.gd")
+const MCPToolContract := preload("res://addons/DEVFramework/MCP/Editor/MCPToolContract.gd")
 
 ## 无参 Callable, 返回 MCPRuntime 实例(宿主懒创建, 回指宿主)。
 static var _runtime_provider: Callable = Callable()

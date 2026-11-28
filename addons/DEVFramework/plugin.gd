@@ -11,7 +11,7 @@ const CAMERA_VIEWFINDER_SCRIPT := "res://addons/DEVFramework/Camera/Editor/Camer
 
 const ScriptEpoch := preload("res://addons/DEVFramework/Core/Tool/ScriptEpochTool.gd")
 const AUTOLOAD_NAME := "DevMCP"
-const AUTOLOAD_PATH := "res://addons/DEVFramework/MCP/MCPDevServer.gd"
+const AUTOLOAD_PATH := "res://addons/DEVFramework/MCP/Editor/MCPDevServer.gd"
 ## 导出血 DevMCP autoload 用的键（导出时临时移除，避免编辑器专用脚本进正式包）
 const EXPORT_AUTOLOAD_KEY := "autoload/DevMCP"
 
@@ -148,7 +148,7 @@ func _teardown_camera_viewfinder() -> void:
 
 ## 加密模板: 预设过滤器负责把 custom_template/release 与 /debug 指向本模块产物,
 ## 并在导出期注入密钥。构建入口不是面板, 而是 项目→工具→EditorScript→ExportTemplateBuild
-## (ExportTemplate/Tool/ExportTemplateBuild.gd, 由 EditorScriptMenuTool 自动扫描注册)。
+## (ExportTemplate/Editor/ExportTemplateBuild.gd, 由 EditorScriptMenuTool 自动扫描注册)。
 func _setup_export_template_filter() -> void:
 	if _template_filter != null:
 		return
@@ -225,12 +225,22 @@ func _register(name: String, type: int, default) -> void:
 	ProjectSettings.add_property_info({"name": name, "type": type})
 	ProjectSettings.set_initial_value(name, default)
 
-## 导出过滤器：未勾选运行时服务器时, 正式包临时移除 DevMCP autoload，结束后恢复。
+## 导出过滤器: 正式包里不该出现任何编辑器专用配置。
+## 两件事:
+## 1. 未勾选运行时服务器时, 移除 DevMCP autoload;
+## 2. 无论勾没勾, 移除全部 dev_framework/* 项目设置 —— 这些是编辑器工具自己的配置
+##    (MCP providers、原生构建产物清单…), 进了包只是给逆向者递线索。
+##
+## 必须用 ProjectSettings.clear(): set_setting(key, null) 只是把值写成 null,
+## 键仍留在 props 里, save_custom 照旧写进 project.binary
+## (core/config/project_settings.cpp:1254 遍历 props, clear 才会真正 erase, :1063-1067)。
 class _PackMcpFilter extends EditorExportPlugin:
+	const DEV_PREFIX := "dev_framework/"
+
 	var _autoload_key: String
 	var _runtime_key: String
-	var _removed := false
-	var _prev: Variant
+	## 导出期间被清掉的键 → 原值, 导出结束原样放回
+	var _saved: Dictionary = {}
 
 	func _init(autoload_key: String, runtime_key: String) -> void:
 		_autoload_key = autoload_key
@@ -238,19 +248,64 @@ class _PackMcpFilter extends EditorExportPlugin:
 
 	## EditorExportPlugin 要求重写 _get_name(): 未重写时导出会报
 	func _get_name() -> String:
-		return "DEVFramework MCP Autoload Filter"
+		return "DEVFramework Editor Settings Filter"
 
 	func _export_begin(_features: PackedStringArray, _is_debug: bool, _path: String, _flags: int) -> void:
-		if bool(ProjectSettings.get_setting(_runtime_key, false)):
-			return
-		if ProjectSettings.has_setting(_autoload_key) and ProjectSettings.get_setting(_autoload_key) != null:
-			_prev = ProjectSettings.get_setting(_autoload_key)
-			ProjectSettings.set_setting(_autoload_key, null)
-			ProjectSettings.save()
-			_removed = true
+		_saved.clear()
+		# 勾了运行时服务器 = 想带 MCP 进包。但如果预设的 exclude_filter 已经把 MCP 目录
+		# 排掉了, autoload 会指向一个不进包的 .gd → 启动时报
+		# "Failed to instantiate an autoload, can't load from path"。这种情况照样清掉。
+		var wants_mcp := bool(ProjectSettings.get_setting(_runtime_key, false))
+		if not wants_mcp or _autoload_is_excluded():
+			_save_and_clear(_autoload_key)
+		for key in _dev_setting_keys():
+			_save_and_clear(key)
+		# 不调 ProjectSettings.save(): 导出包里那份 project.binary 是
+		# export_project_data() 里 save_custom(内存文件) 现算的
+		# (editor_export_platform.cpp:1840-1843), 改完内存中的 props 就够了。
+		# 一旦 save(), project.godot 会被就地改写(丢掉这些段), 用户的项目文件就变了。
 
 	func _export_end() -> void:
-		if _removed:
-			ProjectSettings.set_setting(_autoload_key, _prev)
-			ProjectSettings.save()
-			_removed = false
+		if _saved.is_empty():
+			return
+		for key in _saved:
+			ProjectSettings.set_setting(key, _saved[key])
+		_saved.clear()
+		# 恢复过程本身的 save 会把 _register 注册的默认值全部落盘(project.godot 被改写),
+		# 所以恢复阶段一律不 save: 导出前的 project.godot 早已是用户想要的形态。
+
+	## autoload 指向的脚本是否已被本预设的 exclude_filter 排除。
+	## 用预设里的过滤器原文 + String.matchn 复算, 语义与
+	## EditorExportPlatform::_edit_files_with_filter 一致(editor_export_platform.cpp:709)。
+	func _autoload_is_excluded() -> bool:
+		var preset := get_export_preset()
+		if preset == null:
+			return false
+		var script_path := String(ProjectSettings.get_setting(_autoload_key, "")).trim_prefix("*")
+		if script_path == "":
+			return false
+		var rel := script_path.trim_prefix("res://")
+		# 必须用 get_exclude_filter(): exclude_filter 是 C++ 成员, 不在 values 字典里,
+		# 走 Object.get() 会拿到 null(EditorExportPreset::_get 只查 values/value_overrides)
+		for f in String(preset.get_exclude_filter()).split(",", false):
+			var pat := f.strip_edges()
+			if pat != "" and (rel.matchn(pat) or script_path.matchn(pat)):
+				return true
+		return false
+
+	## 记下原值再 clear; 键本来就不存在就跳过(clear 对不存在的键会报错)
+	func _save_and_clear(key: String) -> void:
+		if not ProjectSettings.has_setting(key):
+			return
+		_saved[key] = ProjectSettings.get_setting(key)
+		ProjectSettings.clear(key)
+
+	## 所有 dev_framework/* 设置键。用 get_property_list 而不是硬编码清单:
+	## 插件后续新增设置时自动覆盖, 不需要回来改这里。
+	func _dev_setting_keys() -> Array:
+		var out: Array = []
+		for prop in ProjectSettings.get_property_list():
+			var n := String(prop.get("name", ""))
+			if n.begins_with(DEV_PREFIX):
+				out.append(n)
+		return out

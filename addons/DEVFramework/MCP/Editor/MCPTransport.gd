@@ -3,7 +3,7 @@ extends RefCounted
 
 ## ======= HTTP / SSE 传输层 =======
 
-const MCPFormat := preload("res://addons/DEVFramework/MCP/MCPFormat.gd")
+const MCPFormat := preload("res://addons/DEVFramework/MCP/Editor/MCPFormat.gd")
 
 const SETTING_TOKEN := "dev_framework/mcp/token"
 const PROTOCOL_VERSION := "2025-03-26"

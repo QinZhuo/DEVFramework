@@ -3,7 +3,7 @@ class_name ExportTemplateBuildTool
 extends RefCounted
 
 ## 加密导出模板一键构建: 探测环境 → 定密钥 → 打加固补丁 → SCons 编译 → 还原补丁 → 落地产物。
-## 入口是 项目→工具→EditorScript→编译加密导出模板 (ExportTemplate/Tool/ExportTemplateBuild.gd)。
+## 入口是 项目→工具→EditorScript→编译加密导出模板 (ExportTemplate/Editor/ExportTemplateBuild.gd)。
 ## 不写成 EditorScript: 项目→工具→EditorScript 菜单只扫 Tool/ 与 Editor/ 目录
 ## (Core/Editor/EditorScriptMenuTool.gd:111), 扁平模块放不进菜单; RefCounted 还能在 headless 里跑。
 ##

@@ -4,10 +4,10 @@ extends RefCounted
 ## ======= 资源与项目设置域 =======
 ## 打开场景、读写项目设置、创建/读取 .tres、重新导入、预览与离屏渲染。
 ## 全部走 res:// 路径, 依赖 EditorInterface —— 只在编辑器进程注册。
-const MCPResult := preload("res://addons/DEVFramework/MCP/MCPResult.gd")
-const MCPToolContract := preload("res://addons/DEVFramework/MCP/MCPToolContract.gd")
-const MCPEditorEnv := preload("res://addons/DEVFramework/MCP/MCPEditorEnv.gd")
-const MCPScreenshotTools := preload("res://addons/DEVFramework/MCP/MCPScreenshotTools.gd")
+const MCPResult := preload("res://addons/DEVFramework/MCP/Editor/MCPResult.gd")
+const MCPToolContract := preload("res://addons/DEVFramework/MCP/Editor/MCPToolContract.gd")
+const MCPEditorEnv := preload("res://addons/DEVFramework/MCP/Editor/MCPEditorEnv.gd")
+const MCPScreenshotTools := preload("res://addons/DEVFramework/MCP/Editor/MCPScreenshotTools.gd")
 
 ## 预览/渲染图每调用一次新增一个文件, 不设上限会堆出几百个没人看的中间产物。
 ## 落盘产物属"可重建", 保留最近 N 个足够回看; 要长期留存请自己挪出这个目录。

@@ -11,7 +11,7 @@ extends TestCase
 ## 依赖: 用 MCPDevServer 的 _mod 取脚本会拿到**服务器实例的编译缓存**; 这里直接按路径 load,
 ## 目的是测"磁盘上的那份", 与服务器是否在跑无关。
 
-const HUB_PATH := "res://addons/DEVFramework/MCP/MCPInstanceHub.gd"
+const HUB_PATH := "res://addons/DEVFramework/MCP/Editor/MCPInstanceHub.gd"
 
 ## 默认目标会落盘：用例必须把它重定向到临时路径，否则跑一次测试就改掉真实会话的目标。
 const TEST_TARGET := "user://test_hub_target.json"
