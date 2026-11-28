@@ -230,19 +230,8 @@ static func _header_for(root_abs: String, rel: String) -> String:
 
 # 落地(只补缺失项)
 
-## 该目录是不是"共享过来的"(junction / symlink)。
-## 用 DirAccess.is_link: 它对 Windows junction 同样返回 true(实测 4.7.2), 且不需要
-## 起子进程探测 —— 旧实现走 `cmd /c dir /AL`, 传 globalize_path 给出的正斜杠路径时
-## cmd 报「参数格式不正确 - Work」并返回 1, junction 全被判成普通目录, 归属过滤失效,
-## 结果是每个项目都把 junction 进来的别人的插件重编一遍。
-static func is_shared_dir(abs_path: String) -> bool:
-	if abs_path == "":
-		return false
-	var d := DirAccess.open(abs_path)
-	if d == null:
-		return false
-	return d.is_link(abs_path)
 
+## 扫描 addons/<插件>/Native/src 下的原生插件（junction 挂进来的也算: 同一物理目录）。
 static func discover_plugins(project_abs: String) -> Array:
 	var out: Array = []
 	var d := DirAccess.open(project_abs.path_join("addons"))
@@ -255,10 +244,9 @@ static func discover_plugins(project_abs: String) -> Array:
 			var native_abs := project_abs.path_join("addons").path_join(name).path_join("Native")
 			var src_abs := native_abs.path_join("src")
 			if DirAccess.dir_exists_absolute(src_abs) and not scan_sources(src_abs).is_empty():
-				# 归属过滤: junction 挂进来的插件只由宿主项目构建。
-				if is_shared_dir(project_abs.path_join("addons").path_join(name)):
-					name = d.get_next()
-					continue
+				# junction 挂进来的插件**照编**: junction 前后是同一个物理目录, 源码同一份、
+				# 产物落点也同一处 —— 在哪个项目里点构建, 结果都是那一个库文件。
+				# (早期按 junction 归属跳过, 结果是共享插件的项目一个原生库都编不出来。)
 				out.append({
 					"plugin": name,
 					"target": _plugin_target(native_abs, name),

@@ -31,19 +31,6 @@ static func godot_cpp_abs(project_abs: String) -> String:
 static func godot_cpp_ready(project_abs: String) -> bool:
 	return FileAccess.file_exists(godot_cpp_abs(project_abs).path_join("SConstruct"))
 
-## 本项目**自有**(非 junction 共享)的原生插件 target 集合。
-## 返回 ["*"] = 无法判定(骨架脚本缺失), 调用方应全放行; 返回空数组 = 确认本项目一个自有插件都没有。
-static func _owned_targets() -> Array[String]:
-	var out: Array[String] = []
-	var root := ProjectSettings.globalize_path("res://").simplify_path()
-	var scaf: GDScript = load(SCAFFOLD_PATH) as GDScript
-	if scaf == null:
-		out.append("*")
-		return out
-	for p in scaf.discover_plugins(root):
-		out.append(String(p["target"]))
-	return out
-
 ## 所有插件的原生源码目录: <插件>/Native/src(每插件一库, 共用 godot-cpp)。
 static func native_source_dirs() -> Array[String]:
 	var out: Array[String] = []
@@ -98,24 +85,11 @@ func _locate() -> Dictionary:
 	var names: Array = outputs.keys()
 	if names.is_empty():
 		names = [String(info.get("target", ""))]
-	# 归属过滤: junction 挂进来的插件只由宿主项目构建。CMakeLists 由 ensure_scaffold 生成,
-	# 但"改过 junction 归属"或"改了目录结构"后旧 CMakeLists 仍会列着别人的 target ——
-	# 不在这里拦, 本项目就会重编别人的源码、把产物写进同一个 junction 目标互相覆盖。
-	var own_targets := _owned_targets()
-	var keep_all := own_targets.has("*")
-	var kept: Array = []
-	for tgt in names:
-		if keep_all or own_targets.has(String(tgt)):
-			kept.append(tgt)
-	if kept.size() != names.size():
-		var skipped: Array[String] = []
-		for tgt in names:
-			if not kept.has(tgt):
-				skipped.append(String(tgt))
-		_host._log("跳过非本项目的原生目标(junction 归属): ", ", ".join(skipped))
-		names = kept
+	# 不做"junction 归属"过滤: 共享插件的源码与产物都在同一个物理位置(junction 两边是同一目录),
+	# 在哪个项目里点构建都是刷新那一个库文件。真正会写坏文件的场景只有"两个项目同时构建"——
+	# 那个由 GDExtensionRebuild._running + 构建指纹兜住, 不需要用"跳过"来解决。
 	if names.is_empty():
-		_host._log("本项目没有自己的原生插件(全部经 junction 共享): 无需构建。")
+		_host._log("CMakeLists.txt 里没有任何原生 target。")
 		return {}
 	for tgt in names:
 		var od: String = String(outputs.get(tgt, ""))

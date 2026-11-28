@@ -12,6 +12,7 @@ C++ 能力集中在一个共享扩展（`devframework`）：GDScript 侧统一�
 | 构建中间产物 | `res://.godot/gdextension_build/src/`（CMakeLists + `generated/*.cmake`，每次构建刷新，**不进版本库**） |
 | 构建缓存/日志 | `res://.godot/gdextension_build/<平台-架构-类型>/`（`build.log`、`last_build.txt`、`state.txt`） |
 | godot-cpp | **项目外**的 `../godot-cpp/`（与 `../godot_source` 同级，三项目共用一份，无需 submodule） |
+| junction 插件 | **照编**：`addons/DEVFramework` 是 junction 时，源码与产物仍是同一物理目录，在哪个项目点构建都刷新那一个库（早期按「归属」跳过，导致共享插件的项目一个原生库都编不出来） |
 
 ```gdscript
 if not FrameworkNative.is_extension_loaded(&"ECSCore"):
