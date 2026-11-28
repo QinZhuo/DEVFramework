@@ -25,17 +25,9 @@ const MAX_JOBS := 16                                          # 自动并行度�
 ## 判死时数"还有没有编译器在跑"要认的进程名(编译慢 vs 构建系统在等不存在的子进程)
 const COMPILER_NAMES := ["cc1plus", "g++.exe", "python"]
 
-## 卡死一律自动终止进程树 —— 留一个"不要终止"的开关只会让人卡在不会结束的构建里。
-func _stall_kill_enabled() -> bool:
-	return true
-
 ## 存活编译器子进程数(cc1plus/g++/python); 查询失败返回 -1
 func _active_compile_procs() -> int:
 	return BuildProcessTool.active_compilers(PackedStringArray(COMPILER_NAMES))
-
-## 终止进程树(cmake→make→g++)
-func _kill_build_tree(pid: int) -> void:
-	BuildProcessTool.kill_tree(pid)
 
 ## 按插件/目标名过滤构建目标(纯函数, 便于测试): "all"/"" = 全部; 否则大小写不敏感匹配 target 名。
 static func filter_targets(targets: Array, plugin: String) -> Array:
@@ -102,23 +94,19 @@ func _build(build_dir: String, type: String, tgt := "") -> bool:
 		if _host._no_advance >= HARD_TIMEOUT_SEC and not _host._stall_killed:
 			_host._stall_checked = true
 			_host._log_raw("硬超时: %d 秒内没有任何新目标, 判定构建卡死。" % _host._no_advance)
-			if _stall_kill_enabled():
-				_host._stall_killed = true
-				_host._log_raw("已终止进程树, 可直接重跑(从已编译部分继续)。")
-				return true
-			_host._log_raw("未终止(不应发生)。请在任务管理器结束 cmake/make 后重跑。")
-			return false
+			# 卡死一律终止: 留一个「不要终止」的开关只会让人卡在不会结束的构建里
+			_host._stall_killed = true
+			_host._log_raw("已终止进程树, 可直接重跑(从已编译部分继续)。")
+			return true
 		# 卡死熔断: 目标长期不增长 + 无编译器子进程存活 → 构建系统在等不存在的子进程(非编译慢)
 		if _host._no_advance >= STALL_TIMEOUT_SEC and not _host._stall_checked and not _host._stall_killed:
 			var active := _active_compile_procs()
 			if active == 0:
 				_host._stall_checked = true
 				_host._log_raw("异常检测: %d 秒无新目标且无任何编译器进程 —— 构建疑似卡死, 尝试终止进程树。" % _host._no_advance)
-				if _stall_kill_enabled():
-					_host._stall_killed = true
-					_host._log_raw("已终止卡死进程树, 可直接重跑(从已编译部分继续); 反复出现请排查杀软实时扫描/编译器异常。")
-					return true
-				_host._log_raw("未终止(不应发生)。请在任务管理器结束 cmake/make 后重跑。")
+				_host._stall_killed = true
+				_host._log_raw("已终止卡死进程树, 可直接重跑(从已编译部分继续); 反复出现请排查杀软实时扫描/编译器异常。")
+				return true
 			else:
 				_host._log_raw("%d 秒无新目标, 仍有 %d 个编译器进程在跑(可能正在编译超大文件), 继续等待。" % [_host._no_advance, active])
 		return false

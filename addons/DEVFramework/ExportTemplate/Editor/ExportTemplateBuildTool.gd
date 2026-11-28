@@ -32,6 +32,18 @@ const TARGET_LABEL := "template_release"
 
 ## 跨进程构建锁: 源码树是整个机器共用的一份, 两个项目同时点构建会互相把补丁还原掉。
 ## 锁文件放系统临时目录(不进仓库、不污染源码树), 名字带源码树路径的哈希。
+## 指纹不用手写版本号 —— 那需要在改代码时记得同步改数字, 忘了就静默拿旧模板当新鲜。
+## 改成把「真正决定产物内容的输入」全部纳入, 其中命令参数与补丁算法直接从内存取:
+##   · _scons_args()      SCons 参数表(改参数 → 指纹自动变)
+##   · 源码 fingerprint() 里已含 source_head / key / python / scons / compiler / jobs
+##   · 本数组           加固补丁改动的引擎源码文件(mtime 变化说明补丁算法或引擎变了)
+const RECIPE_FILES := [
+	"core/core_builders.py",
+	"core/io/file_access_pack.cpp",
+	"core/SCsub",
+	"SConstruct",
+]
+
 const LOCK_PREFIX := "devframework_export_template_"
 const LOCK_STALE_SEC := 12 * 60 * 60
 
@@ -107,9 +119,29 @@ static func fingerprint(platform: String) -> String:
 		"scons=" + ExportTemplateProbeTool.scons_version(py),
 		"compiler=" + ExportTemplateProbeTool.compiler_on_path(),
 		"jobs=" + str(ExportTemplateProbeTool.resolve_jobs(0)),
-		"tool=1.1",
+		# 命令参数表: 改任何一个 scons 参数, 指纹立刻变; 不再靠人同步版本号
+		"args=" + _scons_args(platform, host_arch()).replace("\n", " "),
+		# 加固补丁动到的引擎源码: 内容或 mtime 变 = 补丁算法/引擎变了, 必须重编
+		"recipe=" + _recipe_stamp(src_dir),
 	])
 	return "\n".join(parts).sha256_text()
+
+## 补丁相关引擎源码的"变更戳": 路径 + 大小 + mtime。不读全文(5.9 GB 源码树里
+## file_access_pack.cpp 有 3 MB, 每次点构建都全读一遍纯属浪费)。
+static func _recipe_stamp(src_dir: String) -> String:
+	var out := PackedStringArray()
+	for rel in RECIPE_FILES:
+		var p := src_dir.path_join(rel)
+		if not FileAccess.file_exists(p):
+			out.append(rel + ":missing")
+			continue
+		var f := FileAccess.open(p, FileAccess.READ)
+		if f == null:
+			out.append(rel + ":unreadable")
+			continue
+		out.append("%s:%d:%d" % [rel, f.get_length(), int(FileAccess.get_modified_time(p))])
+		f.close()
+	return "|".join(out)
 
 ## 指纹命中且产物存在 → 返回空串(可以跳过); 否则返回不能跳过的原因
 static func skip_reason(platform: String) -> String:
@@ -309,9 +341,11 @@ func _restore_source(src_dir: String) -> void:
 ## SConstruct 里根本不存在(见 SConstruct:161-310 的选项表), 会被静默忽略。
 ## tools= 也不再发: 4.7 没有这个选项, TOOLS_ENABLED 由 target 决定(SConstruct:548-549)。
 ## d3d12 也不再发: platform/windows/detect.py:294 的 Defaults 里本来就是 True。
-func _scons_command(python: String, platform: String, arch: String) -> String:
-	# 启动器 + site 目录: 用 sys.path.append 而不是 PYTHONPATH, 见 ExportTemplateProbeTool.SCONS_LAUNCHER 的注释
-	var args: Array[String] = [_q(_abs(ExportTemplateProbeTool.LAUNCHER_PATH)), _q(ExportTemplateProbeTool.scons_site(python))]
+## SCons 参数表(**不含** python 与启动器路径: 那两个进指纹的其它字段)。
+## 单独抽出来是为了让指纹直接覆盖它 —— 改这里任何一个参数, 指纹自动变, 不需要
+## 维护一个手写的 'tool=1.1' 版本号。
+static func _scons_args(platform: String, arch: String) -> String:
+	var args := PackedStringArray()
 	args.append("platform=" + platform)
 	args.append("target=" + TARGET_LABEL)
 	if arch != "":
@@ -321,7 +355,15 @@ func _scons_command(python: String, platform: String, arch: String) -> String:
 	if platform == "windows":
 		args.append("use_mingw=yes")
 	args.append("-j%d" % ExportTemplateProbeTool.resolve_jobs(0))
-	return "%s %s" % [_q(python), " ".join(args)]
+	return "\n".join(args)
+
+func _scons_command(python: String, platform: String, arch: String) -> String:
+	# 启动器 + site 目录: 用 sys.path.append 而不是 PYTHONPATH, 见 ExportTemplateProbeTool.SCONS_LAUNCHER 的注释
+	var head: Array[String] = [_q(_abs(ExportTemplateProbeTool.LAUNCHER_PATH)), _q(ExportTemplateProbeTool.scons_site(python))]
+	for a in _scons_args(platform, arch).split("\n"):
+		if a != "":
+			head.append(a)
+	return "%s %s" % [_q(python), " ".join(head)]
 
 ## 命令行参数加引号: 项目路径常含空格("DEV Framework"), 不加引号 cmd 会在空格处截断命令
 func _q(s: String) -> String:

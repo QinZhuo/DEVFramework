@@ -7,6 +7,11 @@ extends EditorScript
 
 static var _me: GDExtensionRebuild   # 异步构建期间持有自身(菜单调用方不持有实例)
 
+## 构建互斥: 菜单条目每按一次都会新建实例跑一遍, 没有这道闸门时连点两次就会起两个
+## cmake 写同一个构建目录, 中途互相覆盖产物。MCP 与菜单共用同一个入口, 所以闸门放在
+## build_now / _run 之上(_me 只能保证"活着", 不能阻止重入)。
+static var _running := false
+
 var _lines: Array[String] = []
 var _start_ms := 0
 var _raw_log_pos := 0       # raw_build.log 尾部读取游标
@@ -36,6 +41,10 @@ const STATE_PATH := "res://.godot/gdextension_build/state.txt"
 const SUMMARY_PATH := "res://.godot/gdextension_build/last_build.txt"
 
 func _run() -> void:
+	if _running:
+		_log("已有 GDExtension 构建在跑, 本次跳过(等它结束再点)。")
+		return
+	_running = true
 	_me = self
 	_start_ms = Time.get_ticks_msec()
 	_init_tools()
@@ -165,6 +174,9 @@ func _run() -> void:
 
 ## 跑完整流程并等它结束: {ok, summary, state}。
 static func build_now(restart := false, plugin := "all") -> Dictionary:
+	# 与菜单共用同一道闸门: 重复调用不能变成两个 cmake 并行写同一个构建目录
+	if _running:
+		return {"ok": false, "summary": "已有 GDExtension 构建在跑, 等它结束再启动新的。", "state": "构建中", "log": "res://.godot/gdextension_build/build.log"}
 	var started := int(Time.get_unix_time_from_system())
 	var inst := GDExtensionRebuild.new()
 	inst._plugin_filter = plugin
@@ -308,4 +320,5 @@ func _finish() -> void:
 	var tail := "━ 完成(共 %d 行输出, 日志: res://.godot/gdextension_build/build.log) ━" % _lines.size()
 	_log(tail)
 	_state_write("done")
+	_running = false
 	_me = null

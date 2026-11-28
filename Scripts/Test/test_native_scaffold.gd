@@ -9,6 +9,7 @@ const SCAFFOLD := preload("res://addons/DEVFramework/Core/Editor/Generate/Native
 const PROBE_TOOL := preload("res://addons/DEVFramework/Core/Editor/Generate/GDExtensionProbeTool.gd")
 const PROC := preload("res://addons/DEVFramework/Core/Editor/Generate/GDExtensionProcessTool.gd")
 const PROBE := "user://scaffold_probe"
+const REBUILD_GUARD := preload("res://addons/DEVFramework/Core/Editor/Generate/GDExtensionRebuild.gd")
 
 
 ## 自动注册: 扫到的类每个一条 GDREGISTER_CLASS, 入口符号 = <target>_library_init
@@ -211,6 +212,26 @@ func test_ensure_project_multi_plugin() -> void:
 	var r2: Dictionary = SCAFFOLD.ensure_project(abs, "4.7", false)
 	assert_eq((r2.get("conflicts", []) as Array).size(), 1, "ANode 在两个插件里都有 → 冲突")
 	_clean_probe()
+
+
+## 构建互斥: 两道闸门(菜单 _run 与 build_now)必须看同一个 static 标志。
+## 没有它时连点两次菜单会起两个 cmake 写同一个构建目录, 中途互相覆盖产物。
+func test_build_guard_is_shared() -> void:
+	assert_true("_running" in REBUILD_GUARD, "GDExtensionRebuild 必须有 _running 闸门")
+	var prev: bool = REBUILD_GUARD._running
+	REBUILD_GUARD._running = true
+	var box: Dictionary = await REBUILD_GUARD.build_now(false, "devframework")
+	REBUILD_GUARD._running = prev
+	assert_false(bool(box.get("ok", true)), "闸门关着时 build_now 必须直接返回失败")
+	assert_true(String(box.get("summary", "")).contains("已有"), "要说明已有构建在跑, 实际: %s" % box.get("summary", ""))
+
+
+## 构建新鲜度必须看 generated/*_sources.cmake —— 增删一个 .cpp 只重写源清单,
+## CMakeLists.txt 一个字节都不动, 只看它会漏判(删掉的代码会一直留在库里)。
+func test_up_to_date_sees_generated_sources() -> void:
+	var text: String = FileAccess.get_file_as_string("res://addons/DEVFramework/Core/Editor/Generate/GDExtensionDeployTool.gd")
+	assert_true(text.contains("generated"), "_up_to_date 必须把 generated/ 纳入比较")
+	assert_true(text.contains("list_files"), "要枚举 generated 目录而不是只比一个固定文件")
 
 
 func _write(path: String, text: String) -> void:

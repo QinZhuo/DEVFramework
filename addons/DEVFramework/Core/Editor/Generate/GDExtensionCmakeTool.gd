@@ -273,6 +273,9 @@ func _ready_build_dir(build_dir: String, source_dir: String, info: Dictionary, t
 	var api := _api_version_to_pass(source_dir, String(info.get("api_default", "")))
 	if api != "":
 		args.append("-DGODOTCPP_API_VERSION=%s" % api)
+	# 钉死 target: cmake 里若没显式给, godot-cpp 默认 template_debug → 定义 DEBUG_ENABLED →
+	# 断言与逐次参数校验都会编进发布库。显式传 -D 才能保证改了 CMakeLists 默认值也不漏。
+	args.append("-DGODOTCPP_TARGET=template_release" if type == "release" else "-DGODOTCPP_TARGET=template_debug")
 	args.append("-DCMAKE_BUILD_TYPE=%s" % type.capitalize())
 	# ccache: godot-cpp 的绑定生成器是 custom target(每次都重写 gen/*, 内容通常不变),
 	var cc := _ccache_exe()

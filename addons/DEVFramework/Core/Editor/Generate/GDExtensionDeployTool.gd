@@ -64,8 +64,14 @@ func _up_to_date(target_res: String, out_dir: String, tgt: String) -> bool:
 	# 源码(含 .h)比产物新 → 必须重编。
 	if GDExtensionProbeTool._native_src_mtime(PackedStringArray([".cpp", ".h", ".hpp", ".c"]), tgt) > deployed:
 		return false
-	# 生成的 CMakeLists 变过(换模板/加插件/改参数) → 也要重配+重编
-	for cfg in [GDExtensionProbeTool.BUILD_ZONE + "/CMakeLists.txt"]:
+	# 生成的构建配置变过(换模板/加插件/改参数) → 也要重配+重编。
+	# 必须连 generated/*_sources.cmake 一起比: 增删一个 .cpp 只会重写源清单,
+	# CMakeLists.txt 一个字节都不动 —— 只看它的话，删掉的代码会一直留在库里。
+	var zone := GDExtensionProbeTool.BUILD_ZONE
+	var cfgs: Array[String] = [zone + "/CMakeLists.txt"]
+	for f in FileTool.list_files(_host._abs(zone + "/generated"), PackedStringArray([".cmake", ".cpp"])):
+		cfgs.append(FileTool.abs_to_res(f))
+	for cfg in cfgs:
 		if FileAccess.file_exists(cfg) and int(FileAccess.get_modified_time(cfg)) > deployed:
 			return false
 	return true

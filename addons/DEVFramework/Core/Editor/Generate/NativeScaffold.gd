@@ -60,12 +60,21 @@ static func render_cmake_multi(plugins: Array, api_default: String, project_abs 
 	out += "if(NOT DEFINED GODOTCPP_SHARED_DIR)\n\tset(GODOTCPP_SHARED_DIR \"%s\")\nendif()\n" % root.get_base_dir().path_join(GODOT_CPP_DIR_NAME)
 	out += "get_filename_component(GODOTCPP_SHARED_DIR \"${GODOTCPP_SHARED_DIR}\" REALPATH)\n\n"
 	out += "if(NOT DEFINED GODOTCPP_API_VERSION)\n\tset(GODOTCPP_API_VERSION \"%s\")\nendif()\n\n" % api_default
+	# godot-cpp 的默认 target 是 template_debug(cmake/godotcpp.cmake:123), 它决定 DEBUG_FEATURES
+	# (godotcpp.cmake:353) → 定义 DEBUG_ENABLED(common_compiler_flags.cmake:165) →
+	# DEV_ASSERT 不做空操作(error_macros.hpp:784) 且每次调用的参数都走 VariantCasterAndValidate。
+	# 产出的库要塞进 template_release 导出包, 必须与目标一致: 否则发布版里带 13 条
+	# 'FATAL: DEV_ASSERT failed' 断言文本 + 每调用一次的类型校验。
+	out += "if(NOT DEFINED GODOTCPP_TARGET)\n\tset(GODOTCPP_TARGET \"template_release\")\nendif()\n\n"
 	out += "# 多扩展同进程加载: 必须隐藏非入口符号, 否则 godot-cpp 的 inline weak 符号会互相抢占\n"
 	out += "# (interposing), 表现为某个扩展把另一个扩展的函数指针覆盖成空 → 崩在 _bind_methods。\n"
 	out += "set(CMAKE_CXX_VISIBILITY_PRESET hidden)\nset(CMAKE_VISIBILITY_INLINES_HIDDEN ON)\n\n"
-	out += "# 性能: 仅本机架构开 -march=native(允许自动向量化); fp 融合关掉, 保证与 GDScript 结果 bit 级一致\n"
-	out += "# 交叉/多架构必须禁用: native 按**主机** CPU 展开(arm64 主机 → -march=apple-m1), 目标却是\n"
-	out += "# x86_64 时 clang 直接 unknown target CPU 'apple-m1'。\n"
+	out += "# CPU 基线: 与官方引擎保持一致(-msse4.2 -mpopcnt, 见 godot_source/SConstruct:805)。\n"
+	out += "# **绝不用 -march=native**: 本机编本机时它会按主机 CPU 展开, 实测产物含 1600 条 ymm(AVX2);\n"
+	out += "# 而官方引擎只要求 SSE4.2(注释写明 'AVX and AVX2 aren't enabled because they aren't available\n"
+	out += "# on more recent low-end Intel CPUs')。只支持 SSE4.2 的机器上引擎跑得起来、扩展一加载就\n"
+	out += "# illegal instruction —— 用户只会认为游戏坏了。\n"
+	out += "# fp 融合关掉, 保证与 GDScript 结果 bit 级一致。\n"
 	out += "# 去掉 .dll 里的绝对构建路径: __FILE__ 会把本机路径写进 .rdata;\n"
 	out += "# -ffile-prefix-map 把源码目录改写成 /build 与 /godot-cpp, 泄漏面归零(GCC 8+ / Clang 10+)。\n"
 	out += "if(NOT MSVC)\n"
@@ -75,8 +84,8 @@ static func render_cmake_multi(plugins: Array, api_default: String, project_abs 
 	out += "\tadd_compile_options(-ffile-prefix-map=${GODOTCPP_SHARED_DIR}=/godot-cpp)\n"
 	out += "\tset(_dev_archs \"${CMAKE_OSX_ARCHITECTURES}\")\n"
 	out += "\tif(NOT _dev_archs)\n\t\tset(_dev_archs \"${CMAKE_HOST_SYSTEM_PROCESSOR}\")\n\tendif()\n"
-	out += "\tif(NOT _dev_archs MATCHES \";\" AND _dev_archs STREQUAL CMAKE_HOST_SYSTEM_PROCESSOR)\n"
-	out += "\t\tadd_compile_options(-march=native)\n\tendif()\n"
+	out += "\tif(_dev_archs MATCHES \"x86_64|AMD64|amd64\")\n"
+	out += "\t\tadd_compile_options(-msse4.2 -mpopcnt)\n\tendif()\n"
 	out += "endif()\n\n"
 	# godot-cpp 放在**项目外**共享(与 ../godot_source 同一套约定), 用绝对路径引入:
 	# 不进 git、不占项目目录、三份合成一份。
