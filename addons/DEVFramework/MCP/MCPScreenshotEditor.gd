@@ -3,9 +3,9 @@ extends RefCounted
 
 ## ======= 截图域: 编辑器侧捕获(仅编辑器进程) =======
 
-const MCPResult := preload("res://addons/DEVFramework/MCP/Editor/MCPResult.gd")
-const MCPScreenshotTools := preload("res://addons/DEVFramework/MCP/Editor/MCPScreenshotTools.gd")
-const MCPResourceTools := preload("res://addons/DEVFramework/MCP/Editor/MCPResourceTools.gd")
+const MCPResult := preload("res://addons/DEVFramework/MCP/MCPResult.gd")
+const MCPScreenshotTools := preload("res://addons/DEVFramework/MCP/MCPScreenshotTools.gd")
+const MCPResourceTools := preload("res://addons/DEVFramework/MCP/MCPResourceTools.gd")
 
 ## ======= 域入口: 编辑器侧捕获 =======
 static func capture_editor_side(capture_type: String, args: Dictionary) -> Dictionary:

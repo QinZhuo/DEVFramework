@@ -5,7 +5,7 @@ extends RefCounted
 ## 由 MCPDevServer 以 preload 常量 `MCPRuntime` 引用。**必须 @tool 且不声明 class_name**。
 ## 集中在一处的原因: 这些实现全都围绕同一条判断 —— 这条请求该在编辑器进程还是游戏进程执行。
 
-const MCPLogTools := preload("res://addons/DEVFramework/MCP/Editor/MCPLogTools.gd")
+const MCPLogTools := preload("res://addons/DEVFramework/MCP/MCPLogTools.gd")
 
 ## MCPDevServer（Variant：跨编译代次不信任类型标注）
 var server = null
@@ -13,6 +13,27 @@ var server = null
 
 func _init(owner) -> void:
 	server = owner
+
+
+
+## ------- 编辑器专属依赖的惰性解析 -------
+## TestRunner(Test/) 与 GDExtensionRebuild(Core/Editor/Generate/) 在正式包里通常被
+## exclude_filter 排掉。直接写类名会让本文件在包内**解析失败**, 连带整个运行时 MCP 挂掉。
+## 所以一律按路径 load, 不存在就返回一个可读错误, 而不是让脚本编不过。
+const TEST_RUNNER_PATH := "res://addons/DEVFramework/Test/TestRunner.gd"
+const GDE_REBUILD_PATH := "res://addons/DEVFramework/Core/Editor/Generate/GDExtensionRebuild.gd"
+
+
+func _load_optional(path: String) -> Variant:
+	if not ResourceLoader.exists(path):
+		return null
+	return load(path)
+
+
+func _missing_dep_error(what: String, path: String) -> Dictionary:
+	return server._fail("%s 不在本次导出包里(%s)。它属于编辑器/测试层, 正式包默认用 exclude_filter 排除; 需要该工具请在预设里放行对应目录。" % [what, path])
+
+
 
 
 ## ------- 日志: process 分派 -------
@@ -54,24 +75,30 @@ func _require_process(args: Dictionary) -> String:
 
 ## runtime 侧(服务器位于游戏进程内): 只能跑 game 用例, editor 段无从执行。
 func call_run_tests_local(args: Dictionary) -> Dictionary:
-	return await _run_tests_start(args, TestRunner.MODE_GAME)
+	var tr: Variant = _load_optional(TEST_RUNNER_PATH)
+	if tr == null:
+		return _missing_dep_error("run_tests", TEST_RUNNER_PATH)
+	return await _run_tests_start(args, tr.MODE_GAME)
 
 
 ## 启动测试并等一个窗口: 窗口内跑完直接给结果, 超窗则返回 job 凭据交给客户端轮询。
 ## 调用方**不需要**知道 job 的存在 —— 返回体里有 `job_id` 且 `running` 时才需要 job_wait。
 func _run_tests_start(args: Dictionary, mode: String) -> Dictionary:
+	var tr: Variant = _load_optional(TEST_RUNNER_PATH)
+	if tr == null:
+		return _missing_dep_error("run_tests", TEST_RUNNER_PATH)
 	var script := VariantTool.get_string(args, "script").strip_edges()
 	if script.is_empty():
 		return server._fail("必须指定测试脚本(script: 脚本路径子串如 'test_game_replay', 或 'all' 全量, 或内联 GDScript 源码)")
 	# 内联源码先编译预检: 语法错就地拦, 不占用 job
-	if TestRunner.is_inline_source(script):
-		var pre := TestRunner.precheck_inline(script, server._logger)
+	if tr.is_inline_source(script):
+		var pre: Variant = tr.precheck_inline(script, server._logger)
 		if pre != "":
 			return server._err_validation("内联测试代码预检未通过:\n%s" % pre,
-				"修正内联测试源码后重试; 或改成文件放到 %s 下再用 script 路径跑" % TestRunner.TESTS_DIR)
+				"修正内联测试源码后重试; 或改成文件放到 %s 下再用 script 路径跑" % str(tr.TESTS_DIR))
 	var wait_sec := clampf(VariantTool.get_float(args, "wait_sec", 5.0), 0.0, 25.0)
 	return await _run_as_job("run_tests:%s" % script,
-		func() -> Dictionary: return await TestRunner.run_all(script, mode, server._logger),
+		func() -> Dictionary: return await tr.run_all(script, mode, server._logger),
 		int(wait_sec * 1000.0))
 
 
@@ -111,7 +138,10 @@ func call_run_tests_routed(args: Dictionary) -> Dictionary:
 			func() -> Dictionary: return await _run_tests_both(both_script))
 	if process == "game":
 		return await _run_tests_in_game(args)
-	return await _run_tests_start(args, TestRunner.MODE_EDITOR)
+	var tr: Variant = _load_optional(TEST_RUNNER_PATH)
+	if tr == null:
+		return _missing_dep_error("run_tests", TEST_RUNNER_PATH)
+	return await _run_tests_start(args, tr.MODE_EDITOR)
 
 
 ## 转发到游戏进程（含自动启动）。args 原样转发: process/script 给到对端。
@@ -151,10 +181,13 @@ func _run_tests_in_game(args: Dictionary) -> Dictionary:
 
 ## process=both: 编辑器段 → 游戏段，合并成一份汇总。
 func _run_tests_both(script: String) -> Dictionary:
-	if TestRunner.is_inline_source(script):
+	var tr: Variant = _load_optional(TEST_RUNNER_PATH)
+	if tr == null:
+		return _missing_dep_error("run_tests", TEST_RUNNER_PATH)
+	if tr.is_inline_source(script):
 		# 内联源码只跑一次：它是临时逻辑验证，两段跑同一段代码只是翻倍耗时
-		return await TestRunner.run_all(script, TestRunner.MODE_EDITOR, server._logger)
-	var editor_sum: Dictionary = await TestRunner.run_all(script, TestRunner.MODE_EDITOR, server._logger)
+		return await tr.run_all(script, tr.MODE_EDITOR, server._logger)
+	var editor_sum: Dictionary = await tr.run_all(script, tr.MODE_EDITOR, server._logger)
 	# 选择器一条都没匹配上(早退结果)：游戏段必然同样为空，不再白起一轮
 	if int(editor_sum.get("total", 0)) == 0 and int(editor_sum.get("failed", 0)) > 0:
 		return editor_sum
@@ -164,7 +197,7 @@ func _run_tests_both(script: String) -> Dictionary:
 	var game_sum := _summary_of(game_res)
 	if game_sum.is_empty():
 		return _both_with_game_failure(editor_sum, script, "游戏进程返回内容无法解析为测试汇总")
-	var merged: Dictionary = TestRunner.merge_summaries([editor_sum, game_sum], script)
+	var merged: Dictionary = _load_optional(TEST_RUNNER_PATH).merge_summaries([editor_sum, game_sum], script)
 	if bool(game_sum.get("auto_started_game", false)):
 		merged["auto_started_game"] = true
 		merged["text"] = "[已自动启动游戏进程(此前无运行实例)]\n%s" % str(merged.get("text", ""))
@@ -173,13 +206,16 @@ func _run_tests_both(script: String) -> Dictionary:
 
 ## 游戏段没跑成 = 全量没跑成：记成**一条失败项**而不是静默省略
 func _both_with_game_failure(editor_sum: Dictionary, script: String, reason: String) -> Dictionary:
-	var merged: Dictionary = TestRunner.merge_summaries([editor_sum], script)
+	var tr: Variant = _load_optional(TEST_RUNNER_PATH)
+	if tr == null:
+		return _missing_dep_error("run_tests", TEST_RUNNER_PATH)
+	var merged: Dictionary = tr.merge_summaries([editor_sum], script)
 	merged["total"] = int(merged["total"]) + 1
 	merged["failed"] = int(merged["failed"]) + 1
 	merged["passed"] = int(merged["total"]) - int(merged["failed"])
 	merged["failures"].append("<游戏段> 未执行: %s" % reason)
 	merged["cases"].append({"case": "<游戏段>", "ok": false, "elapsed_ms": 0})
-	merged["text"] = TestRunner.render_text(merged)
+	merged["text"] = tr.render_text(merged)
 	return merged
 
 
@@ -394,7 +430,10 @@ func call_perf_routed(args: Dictionary) -> Dictionary:
 ## 可构建的原生 target 名(供 build_native 报错时列选项)。
 func _native_target_names() -> Array[String]:
 	var out: Array[String] = []
-	var st: Dictionary = GDExtensionRebuild.native_status()
+	var ge: Variant = _load_optional(GDE_REBUILD_PATH)
+	if ge == null:
+		return out
+	var st: Dictionary = ge.native_status()
 	for t in st.get("targets", []):
 		var name := String((t as Dictionary).get("target", ""))
 		if name != "" and not out.has(name):
@@ -407,9 +446,12 @@ func _native_target_names() -> Array[String]:
 
 func call_build_native_local(args: Dictionary) -> Dictionary:
 	var action := VariantTool.get_string(args, "action", "status").strip_edges().to_lower()
+	var ge: Variant = _load_optional(GDE_REBUILD_PATH)
+	if ge == null:
+		return _missing_dep_error("build_native", GDE_REBUILD_PATH)
 	match action:
 		"status":
-			return server._ok_json(GDExtensionRebuild.native_status())
+			return server._ok_json(ge.native_status())
 		"build":
 			var restart := bool(args.get("restart", false))
 			# 必须显式指定插件: 全部构建会把没改的插件也重链一遍, 产物时间戳因此变化。
@@ -419,7 +461,7 @@ func call_build_native_local(args: Dictionary) -> Dictionary:
 				return server._fail("build 必须指定 plugin(要全部构建请显式传 \"all\")。可选: %s"
 						% ", ".join(PackedStringArray(_native_target_names())))
 			return await _run_as_job("build_native",
-				func() -> Dictionary: return await GDExtensionRebuild.build_now(restart, plugin))
+				func() -> Dictionary: return await ge.build_now(restart, plugin))
 	return server._fail("action 必须是 status / build, 收到: '%s'" % action)
 
 

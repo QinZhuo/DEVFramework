@@ -9,27 +9,28 @@ class_name MCPDevServer extends Node
 ## ------- 协议层模块(均为 preload) -------
 ## 硬约束: 不声明 class_name、必须带 @tool —— 否则 autoload 与 plugin.gd 的 load()
 ## 会拿到不同的脚本代次。
-const MCPResult := preload("res://addons/DEVFramework/MCP/Editor/MCPResult.gd")
-const MCPRouter := preload("res://addons/DEVFramework/MCP/Editor/MCPRouter.gd")
-const MCPRuntime := preload("res://addons/DEVFramework/MCP/Editor/MCPRuntime.gd")
-const MCPTransport := preload("res://addons/DEVFramework/MCP/Editor/MCPTransport.gd")
-const MCPFormat := preload("res://addons/DEVFramework/MCP/Editor/MCPFormat.gd")
-const MCPToolContract := preload("res://addons/DEVFramework/MCP/Editor/MCPToolContract.gd")
+const MCPResult := preload("res://addons/DEVFramework/MCP/MCPResult.gd")
+const MCPRouter := preload("res://addons/DEVFramework/MCP/MCPRouter.gd")
+const MCPRuntime := preload("res://addons/DEVFramework/MCP/MCPRuntime.gd")
+const MCPTransport := preload("res://addons/DEVFramework/MCP/MCPTransport.gd")
+const MCPFormat := preload("res://addons/DEVFramework/MCP/MCPFormat.gd")
+const MCPToolContract := preload("res://addons/DEVFramework/MCP/MCPToolContract.gd")
 
 ## ------- 工具域文件 -------
 ## 域脚本 = 一个文件一组工具, 统一暴露 static func register(add_tool) 或 static func tools()。
 ## 只有**零编辑器引用**的域才能在这里 const preload(否则编辑器类会进导出包解析图);
 ## 含编辑器引用的域(MCPProjectTools / MCPDevToolsEditor / MCPResourceTools 等)走 _mod()。
 ## 判据: 域脚本里出现 Editor* 类的代码引用(注释不算)即为越界。
-const MCPCodeIndex := preload("res://addons/DEVFramework/MCP/Editor/MCPCodeIndex.gd")
-const MCPFileTools := preload("res://addons/DEVFramework/MCP/Editor/MCPFileTools.gd")
-const MCPLogTools := preload("res://addons/DEVFramework/MCP/Editor/MCPLogTools.gd")
-const MCPUITools := preload("res://addons/DEVFramework/MCP/Editor/MCPUITools.gd")
-const MCPValidateTools := preload("res://addons/DEVFramework/MCP/Editor/MCPValidateTools.gd")
+const MCPCodeIndex := preload("res://addons/DEVFramework/MCP/MCPCodeIndex.gd")
+const MCPFileTools := preload("res://addons/DEVFramework/MCP/MCPFileTools.gd")
+const MCPLogTools := preload("res://addons/DEVFramework/MCP/MCPLogTools.gd")
+const MCPUITools := preload("res://addons/DEVFramework/MCP/MCPUITools.gd")
+const MCPValidateTools := preload("res://addons/DEVFramework/MCP/MCPValidateTools.gd")
 
 ## MCP 目录(域脚本都在这儿), 供 _mod() 按路径取用。
-## 全部域脚本都在 MCP/Editor/ 下（编辑器专用代码一律放 Editor 层）
-const MCP_DIR := "res://addons/DEVFramework/MCP/Editor"
+## MCP 目录保持扁平: 域脚本里既有编辑器专用域, 也有运行时域(勾 runtime_enabled 时进包),
+## 整块放进 Editor 层会让 */Editor/* 把运行时 MCP 一起排掉。
+const MCP_DIR := "res://addons/DEVFramework/MCP"
 
 ## ------- 配置项(ProjectSettings) -------
 const SETTING_ENABLED := "dev_framework/mcp/enabled"

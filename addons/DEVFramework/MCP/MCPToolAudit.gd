@@ -2,7 +2,7 @@
 extends RefCounted
 
 ## 工具契约自检: 校验"工具注册表(定义)"与"handler 实现"两侧是否自洽。
-const MCPToolMeta := preload("res://addons/DEVFramework/MCP/Editor/MCPToolMeta.gd")
+const MCPToolMeta := preload("res://addons/DEVFramework/MCP/MCPToolMeta.gd")
 
 ## 本轮自检读到的源码缓存: 脚本路径 -> 源码文本。
 static var _source_cache := {}

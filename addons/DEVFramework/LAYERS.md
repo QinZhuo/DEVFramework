@@ -35,7 +35,7 @@
 
 目录名 = 能力名。内部层名固定五个；**少于 3 个文件就扁平**（单一角色的模块即使文件多也保持扁平：`Value/ Signal/ UI/ Audio/`）。例外：
 
-- `MCP/Editor/` 扁平（内部 preload 硬编码网 + autoload；整块是编辑器专用，靠 `*/Editor/*` 排除出包）
+- `MCP/` 扁平（内部 preload 硬编码网 + autoload）。**不能放进 Editor 层**：里面既有编辑器专用域，也有运行时域（勾 `dev_framework/mcp/runtime_enabled` 时进包），整块下沉会让 `*/Editor/*` 把运行时 MCP 一起排掉。
 - `ECS/` 按内容分层 `Component / System / World / Timer / Render`
 - `Render/` 下再分 `Lightmap/`、`Screenshot/`
 

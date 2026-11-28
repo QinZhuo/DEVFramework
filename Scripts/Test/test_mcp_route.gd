@@ -5,8 +5,8 @@ extends TestCase
 ##   · 目标在线 → 给出端口转发
 ##   · uid 失效（编辑器重启换了进程号）→ 按 instance_id 接回同一个项目
 
-const HUB := preload("res://addons/DEVFramework/MCP/Editor/MCPInstanceHub.gd")
-const ROUTER := preload("res://addons/DEVFramework/MCP/Editor/MCPRouter.gd")
+const HUB := preload("res://addons/DEVFramework/MCP/MCPInstanceHub.gd")
+const ROUTER := preload("res://addons/DEVFramework/MCP/MCPRouter.gd")
 
 ## 路由层只读 server 的这三个成员；用假 server 就能在无网络下测完整决策链。
 class FakeServer:

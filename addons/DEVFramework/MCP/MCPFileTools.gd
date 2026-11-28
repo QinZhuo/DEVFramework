@@ -7,8 +7,8 @@ extends RefCounted
 ##   - "删之前先探一下"是读动作, 故 read_file(probe=true) 顺带回答存在性, 不单独占一个工具。
 ## 依赖: MCPResult(响应封装) + MCPToolContract(请求 schema 工厂)。**必须带 @tool 且不声明 class_name**。
 ## 写路径守卫与 dry_run 不是冗余检查: 漏一次就能删错东西或损坏工程, 且**不报错**。
-const MCPResult := preload("res://addons/DEVFramework/MCP/Editor/MCPResult.gd")
-const MCPToolContract := preload("res://addons/DEVFramework/MCP/Editor/MCPToolContract.gd")
+const MCPResult := preload("res://addons/DEVFramework/MCP/MCPResult.gd")
+const MCPToolContract := preload("res://addons/DEVFramework/MCP/MCPToolContract.gd")
 
 
 ## ======= 域注册入口 =======
@@ -274,8 +274,12 @@ static func _handle_move_file(args: Dictionary) -> Dictionary:
 	if err != OK:
 		return MCPResult.fail("移动失败: %s -> %s (错误码: %d)" % [from, to, err])
 	# 编辑器要重新认得新路径: 脚本/场景/资源都靠 .uid 与导入缓存, 不扫一次会看到"文件消失"。
-	if Engine.is_editor_hint() and Engine.has_singleton("EditorInterface"):
-		EditorInterface.get_resource_filesystem().scan()
+	# 必须走 singleton 动态取: 导出包里 EditorInterface 这个全局符号不存在,
+	# 静态写类名会让整个文件在包内编译失败(连累 MCP 服务器)。
+	if Engine.is_editor_hint() and Engine.has_singleton(&"EditorInterface"):
+		var ei: Variant = Engine.get_singleton(&"EditorInterface")
+		if ei != null:
+			ei.get_resource_filesystem().scan()
 	return MCPResult.ok_json({
 		"from": from, "to": to, "overwrite": overwrite,
 		"message": "移动成功" + (", 已触发文件系统扫描" if Engine.is_editor_hint() else ""),

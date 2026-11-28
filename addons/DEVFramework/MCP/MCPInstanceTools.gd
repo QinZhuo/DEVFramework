@@ -5,8 +5,8 @@ extends RefCounted
 ## 实例清单/目标切换/崩溃后拉起/崩溃取证。前两项走 MCPRouter, 后两项直接读中枢记录并
 ## spawn 进程 —— 这是"目标实例已经死了"时唯一还能自救的路径, 故必须在**活着的**编辑器进程里执行。
 ## **必须带 @tool 且不声明 class_name**, 理由见 MCPDevServer 顶部"工具域文件"一段。
-const MCPResult := preload("res://addons/DEVFramework/MCP/Editor/MCPResult.gd")
-const MCPToolContract := preload("res://addons/DEVFramework/MCP/Editor/MCPToolContract.gd")
+const MCPResult := preload("res://addons/DEVFramework/MCP/MCPResult.gd")
+const MCPToolContract := preload("res://addons/DEVFramework/MCP/MCPToolContract.gd")
 
 ## 中枢与路由器由宿主注入(本域是纯 RefCounted, 拿不到服务器成员)。
 ## 两者都可能为 null: 游戏进程/导出包里没有多实例能力, 那时相关工具本就不注册。

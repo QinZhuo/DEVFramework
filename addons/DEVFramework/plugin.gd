@@ -11,7 +11,7 @@ const CAMERA_VIEWFINDER_SCRIPT := "res://addons/DEVFramework/Camera/Editor/Camer
 
 const ScriptEpoch := preload("res://addons/DEVFramework/Core/Tool/ScriptEpochTool.gd")
 const AUTOLOAD_NAME := "DevMCP"
-const AUTOLOAD_PATH := "res://addons/DEVFramework/MCP/Editor/MCPDevServer.gd"
+const AUTOLOAD_PATH := "res://addons/DEVFramework/MCP/MCPDevServer.gd"
 ## 导出血 DevMCP autoload 用的键（导出时临时移除，避免编辑器专用脚本进正式包）
 const EXPORT_AUTOLOAD_KEY := "autoload/DevMCP"
 
@@ -300,12 +300,34 @@ class _PackMcpFilter extends EditorExportPlugin:
 		_saved[key] = ProjectSettings.get_setting(key)
 		ProjectSettings.clear(key)
 
-	## 所有 dev_framework/* 设置键。用 get_property_list 而不是硬编码清单:
+	## 运行时**不会读**的 dev_framework 键: 全是编辑器工具自己的配置。
+	## 其余(尤其 mcp/port、mcp/token、mcp/providers 这些)运行时 MCP 服务器要读, 必须留着。
+	const EDITOR_ONLY_PREFIXES := [
+		"dev_framework/gdextension_build/",  # 原生构建产物清单
+		"dev_framework/export_template/",    # 加密模板构建
+		"dev_framework/test/",               # 测试运行器新鲜度策略
+		"dev_framework/save_tool/",          # 存档加密盐(编辑器侧生成)
+		"dev_framework/mcp/hub_port",        # 中枢端口(只有编辑器侧的多实例网关注册用)
+		"dev_framework/mcp/hub_enabled",     # 中枢开关(同上)
+	]
+
+	## 该清的 dev_framework/* 键。用 get_property_list 遍历而不是硬编码清单:
 	## 插件后续新增设置时自动覆盖, 不需要回来改这里。
 	func _dev_setting_keys() -> Array:
 		var out: Array = []
+		var runtime_mcp := bool(ProjectSettings.get_setting(_runtime_key, false))
 		for prop in ProjectSettings.get_property_list():
 			var n := String(prop.get("name", ""))
-			if n.begins_with(DEV_PREFIX):
+			if not n.begins_with(DEV_PREFIX):
+				continue
+			var drop := false
+			for pre in EDITOR_ONLY_PREFIXES:
+				if n.begins_with(pre):
+					drop = true
+					break
+			# 不开运行时服务器时, 整个 mcp/ 段都是编辑器配置, 一并清掉
+			if not drop and not runtime_mcp and n.begins_with("dev_framework/mcp/"):
+				drop = true
+			if drop:
 				out.append(n)
 		return out

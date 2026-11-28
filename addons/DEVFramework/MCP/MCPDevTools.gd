@@ -5,8 +5,8 @@ extends RefCounted
 ## 收录"在宿主进程里就地执行开发动作"的能力。**本文件必须导出安全**(运行时服务器也要注册它):
 ##   · 本域只留 eval_code —— 唯一运行时可用的开发辅助工具;
 ##   · restart_editor / script_status 依赖 EditorInterface / MCPScriptSync, 在 MCPDevToolsEditor。
-const MCPResult := preload("res://addons/DEVFramework/MCP/Editor/MCPResult.gd")
-const MCPToolContract := preload("res://addons/DEVFramework/MCP/Editor/MCPToolContract.gd")
+const MCPResult := preload("res://addons/DEVFramework/MCP/MCPResult.gd")
+const MCPToolContract := preload("res://addons/DEVFramework/MCP/MCPToolContract.gd")
 
 ## 模式标识。**本文件必须导出安全**(运行时服务器要注册 eval_code), 故不能 preload 含编辑器引用的
 ## 域脚本。
@@ -92,7 +92,7 @@ static func _call_eval_code(args: Dictionary, ctx: Dictionary = {}) -> Dictionar
 	var guard := {"ok": true}
 	var allow_stale := bool(args.get("allow_stale", false))
 	if not allow_stale and (Engine.is_editor_hint() or OS.has_feature("editor")):
-		var sync: Variant = load("res://addons/DEVFramework/MCP/Editor/MCPScriptSync.gd")
+		var sync: Variant = load("res://addons/DEVFramework/MCP/MCPScriptSync.gd")
 		if sync != null:
 			guard = await sync.guard_eval(mode, game_started_at, tree)
 		else:

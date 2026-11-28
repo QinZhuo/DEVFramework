@@ -5,8 +5,8 @@ extends RefCounted
 ## 运行游戏、重建工具注册表、构建原生扩展 —— 都是在"操作框架本身", 而不是操作项目内容。
 ## 注册表生命周期与运行时对象由宿主持有, 本域只经 provider 触发, 不反向引用 MCPDevServer。
 ## **必须带 @tool 且不声明 class_name**, 理由见 MCPDevServer 顶部"工具域文件"一段。
-const MCPResult := preload("res://addons/DEVFramework/MCP/Editor/MCPResult.gd")
-const MCPToolContract := preload("res://addons/DEVFramework/MCP/Editor/MCPToolContract.gd")
+const MCPResult := preload("res://addons/DEVFramework/MCP/MCPResult.gd")
+const MCPToolContract := preload("res://addons/DEVFramework/MCP/MCPToolContract.gd")
 
 ## rebuild: 无参 Callable, 返回 {count:int, fingerprint:String, issues:Array} —— 重建注册表并跑契约自检。
 static var _rebuild: Callable = Callable()

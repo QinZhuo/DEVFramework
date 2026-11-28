@@ -2,8 +2,8 @@
 extends RefCounted
 
 ## ======= 脚本/资源校验域 =======
-const MCPResult := preload("res://addons/DEVFramework/MCP/Editor/MCPResult.gd")
-const MCPToolContract := preload("res://addons/DEVFramework/MCP/Editor/MCPToolContract.gd")
+const MCPResult := preload("res://addons/DEVFramework/MCP/MCPResult.gd")
+const MCPToolContract := preload("res://addons/DEVFramework/MCP/MCPToolContract.gd")
 
 ## 本域私有的编译错误捕获器。
 static var _compile_log: LogCaptureTool = null
