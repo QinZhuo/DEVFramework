@@ -8,13 +8,13 @@ extends EditorScript
 static var _me: GDExtensionRebuild   # 异步构建期间持有自身(菜单调用方不持有实例)
 
 var _lines: Array[String] = []
-var _cache_dirty := false   # submodule 检出变化 → 构建缓存作废, 需重新配置
 var _start_ms := 0
 var _raw_log_pos := 0       # raw_build.log 尾部读取游标
 var _total_targets := -1    # 编译目标总数缓存(Makefile 解析, -1=未解析)
 var _objects_logged := 0    # 上次打印磁盘进度时的目标数(≥30 才刷一行)
 var _build_started_unix := 0.0   # 本次编译启动时刻(Unix 秒): 判定默认名产物是否"本次链接", 防部署残留旧库冒充新产物
 
+var _hb_last_silent := -1   # 上次心跳时的静默秒数(避免同一秒内重复刷心跳)
 var _prev_done_count := -1  # 上次心跳时的目标数(判断是否还在推进)
 var _no_advance := 0        # 目标数无推进的累计秒(心跳间隔 10s)
 var _stall_checked := false # 卡死检测已判定并处理
@@ -256,39 +256,11 @@ func _init_tools() -> void:
 	_deploy._host = self
 	_deploy._probe = _probe
 
-## 兼容入口: 实现已搬到 GDExtensionProbeTool; 外部(Test/工具脚本)在入口实例上直接调这几个,
-func _canonical_file(target: String, type: String, arch := "") -> String:
-	_init_tools()
-	return _probe._canonical_file(target, type, arch)
-
-func _os_label() -> String:
-	_init_tools()
-	return _probe._os_label()
-
-func _default_out_file(target: String) -> String:
-	_init_tools()
-	return _probe._default_out_file(target)
-
-func _universal_file(target: String, type: String) -> String:
-	_init_tools()
-	return _probe._universal_file(target, type)
-
-## 纯函数转发: test_native_scaffold.gd 按类名调用, 契约面必须留在入口。
-static func parse_target_outputs(text: String, cmake_dir_abs: String) -> Dictionary:
-	return GDExtensionProbeTool.parse_target_outputs(text, cmake_dir_abs)
-
-static func filter_targets(targets: Array, plugin: String) -> Array:
-	return GDExtensionProcessTool.filter_targets(targets, plugin)
-
 func _res(p: String) -> String:
 	return FileTool.to_res_path(p)
 
 func _abs(p: String) -> String:
 	return ProjectSettings.globalize_path(_res(p))
-
-func _print_out(out: Array) -> void:
-	for line in out:
-		_log_raw(String(line))
 
 func _log(...parts) -> void:
 	_log_raw(" ".join(parts.map(str)))

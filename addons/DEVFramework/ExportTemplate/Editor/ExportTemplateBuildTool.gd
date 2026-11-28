@@ -329,11 +329,9 @@ func _q(s: String) -> String:
 		return s
 	return "\"%s\"" % s
 
-func _abs(p: String) -> String:
-	return ProjectSettings.globalize_path(p)   # user:// 与 res:// 都可 globalize
-
-## 静态上下文用的同一个转换(静态函数里不能调实例方法)
-static func _absp(p: String) -> String:
+## res:// 与 user:// 都能直接 globalize; 静态/实例上下文共用一份(只留静态版,
+## 实例方法也能调静态方法, 没必要写两个名字)。
+static func _abs(p: String) -> String:
 	return ProjectSettings.globalize_path(p)
 
 ## 编辑器顶部提示(非模态); 非编辑器进程静默跳过。

@@ -25,7 +25,15 @@ FrameworkNative.refresh(&"ECSCore")             # 只清某个类的缓存
 FrameworkNative.refresh_all()                   # 换库 / 重编后全清
 ```
 
-构建链：编辑器侧用 `NativeScaffold` 补齐四件套（godot-cpp 浅克隆、`CMakeLists.txt`、`generated/*`、`*.gdextension`），`GDExtensionRebuild` 真编译并把产物部署回插件自己的 `Native/`。生成文件带"由 DEVFramework 生成"标记、从不覆盖用户文件；项目设置键都在 `dev_framework/gdextension_build/` 下（`auto_update_submodule` / `auto_reload_editor` / `sync_gdextension` / `cross_archs` / `stall_auto_kill` / `hard_timeout_sec` / `build_jobs` / `build_types`）。
+构建链：编辑器侧用 `NativeScaffold` 补齐四件套（godot-cpp 浅克隆、`CMakeLists.txt`、`generated/*`、`*.gdextension`），`GDExtensionRebuild` 真编译并把产物部署回插件自己的 `Native/`。生成文件带"由 DEVFramework 生成"标记、从不覆盖用户文件。
+
+**这条链一个设置项都没有**：源码位置（`项目同级/../godot-cpp`）、构建类型（恒 `release`）、并行度（`OS.get_processor_count()` 收敛到 2–16）、超时（硬 600 秒 / 卡死 500 秒）全部内置。
+
+```text
+共享 godot-cpp 的版本由**人**决定, 工具只做只读体检:
+本地缺对应快照时它打印 git 命令, 不会自己 checkout —— 那会连带作废
+其它项目的 CMake 缓存(每个 280 MB 起)。
+```
 
 ## 坑
 

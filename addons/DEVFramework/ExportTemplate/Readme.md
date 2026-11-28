@@ -26,7 +26,7 @@
 | 文件 | 职责 |
 |---|---|
 | `Editor/ExportTemplateBuildTool` | 编排：探测 → 定密钥 → 抢跨进程锁 → 打加固补丁 → 编译 → 还原补丁 + 清密钥源文件 → 落地产物 → 写指纹与摘要；另有构建指纹跳过 |
-| `Editor/ExportTemplateProcessTool` | 子进程：写 `.cmd`、`OS.create_process` 不建管道、轮询退出码、尾读日志、超时杀进程树 |
+| `Editor/ExportTemplateProcessTool` | 子进程：拼 SCons 命令行、按 SCons 输出协议过滤日志；起进程/轮询/杀树走公共壳 `Core/Editor/Generate/BuildProcessTool` |
 | `Editor/ExportTemplateDeployTool` | 产物发现与命名：`bin/godot.<platform>.<target>.<arch>` → `windows_release_x86_64.exe`；段边界匹配 + 按 mtime 取最新；顺手写 `.gdignore` |
 | `Editor/ExportTemplateProbeTool` | 环境探测：源码树 / 版本 / git HEAD、Python、SCons、MinGW、构建 PATH、并行度（进程内缓存）；持有 SCons 启动器 |
 | `Editor/ExportTemplateHardenTool` | **密钥加固**：让明文不进二进制 + 两处 `memcpy` 改运行时还原 + 用后清零；含 GDScript 侧算法自检 |

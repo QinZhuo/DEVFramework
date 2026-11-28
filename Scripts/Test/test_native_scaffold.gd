@@ -6,7 +6,8 @@ extends TestCase
 ## 单独测渲染函数 + 临时目录落地(不碰真实工程), 因为这层一旦出错会写坏别人的仓库。
 
 const SCAFFOLD := preload("res://addons/DEVFramework/Core/Editor/Generate/NativeScaffold.gd")
-const REBUILD := preload("res://addons/DEVFramework/Core/Editor/Generate/GDExtensionRebuild.gd")
+const PROBE_TOOL := preload("res://addons/DEVFramework/Core/Editor/Generate/GDExtensionProbeTool.gd")
+const PROC := preload("res://addons/DEVFramework/Core/Editor/Generate/GDExtensionProcessTool.gd")
 const PROBE := "user://scaffold_probe"
 
 
@@ -56,11 +57,11 @@ func test_library_name_prefix_per_platform() -> void:
 	# EditorScript 只能在编辑器进程实例化；headless CI 跳过这一条（其余用例仍跑）。
 	if not Engine.is_editor_hint():
 		return
-	var rb = REBUILD.new()
-	var name: String = rb._canonical_file("probe", "release", "x86_64")
+	var probe = PROBE_TOOL.new()
+	var name: String = probe._canonical_file("probe", "release", "x86_64")
 	assert_true(name.begins_with("lib"), "规范名应带 lib 前缀: %s" % name)
 	assert_true(name.contains(".release.x86_64"), "应含 类型+架构: %s" % name)
-	match rb._os_label():
+	match probe._os_label():
 		"windows":
 			assert_true(name.ends_with(".dll"), "Windows 后缀: %s" % name)
 		"macos":
@@ -68,9 +69,9 @@ func test_library_name_prefix_per_platform() -> void:
 		"linux":
 			assert_true(name.ends_with(".so"), "Linux 后缀: %s" % name)
 	# 直出名(CMake 默认)与规范名同前缀, 部署才不需要靠改名兜底
-	assert_true(rb._default_out_file("probe").begins_with("lib"), "CMake 直出名也应带 lib")
+	assert_true(probe._default_out_file("probe").begins_with("lib"), "CMake 直出名也应带 lib")
 	# macOS universal 名字与平台无关
-	var uni: String = rb._universal_file("probe", "release")
+	var uni: String = probe._universal_file("probe", "release")
 	assert_true(uni.begins_with("lib") and uni.contains(".macos."), "universal 名: %s" % uni)
 
 
@@ -90,7 +91,7 @@ set_target_properties(beta PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../addons/B/Native)
 """
 	var base := "C:/proj/gdextension"
-	var out: Dictionary = REBUILD.parse_target_outputs(text, base)
+	var out: Dictionary = PROBE_TOOL.parse_target_outputs(text, base)
 	assert_eq(out.size(), 2, "应解析出两个 target 的输出目录")
 	assert_eq(String(out.get("alpha", "")), "C:/proj/addons/A/Native", "alpha 的目录")
 	assert_eq(String(out.get("beta", "")), "C:/proj/addons/B/Native", "beta 的目录(不能串到 alpha)")
@@ -99,12 +100,12 @@ set_target_properties(beta PROPERTIES
 ## build 的插件选择: "all" 全建; 指定名字只留该 target(大小写不敏感); 名字不存在则空。
 func test_filter_targets_by_plugin() -> void:
 	var targets := [{"target": "dev"}, {"target": "voxelnative"}]
-	assert_eq(REBUILD.filter_targets(targets, "all").size(), 2, "all = 全部")
-	assert_eq(REBUILD.filter_targets(targets, "").size(), 2, "空串 = 全部")
-	var one: Array = REBUILD.filter_targets(targets, "VOXELNATIVE")
+	assert_eq(PROC.filter_targets(targets, "all").size(), 2, "all = 全部")
+	assert_eq(PROC.filter_targets(targets, "").size(), 2, "空串 = 全部")
+	var one: Array = PROC.filter_targets(targets, "VOXELNATIVE")
 	assert_eq(one.size(), 1, "按名字只留一个(大小写不敏感)")
 	assert_eq(String(one[0]["target"]), "voxelnative", "留下的是被点名的那个")
-	assert_eq(REBUILD.filter_targets(targets, "nope").size(), 0, "不存在的名字 → 空(调用方据此报错)")
+	assert_eq(PROC.filter_targets(targets, "nope").size(), 0, "不存在的名字 → 空(调用方据此报错)")
 
 
 ## 单插件源清单: CMakeLists 不在项目资源树里, 所以必须用项目根绝对路径拼。

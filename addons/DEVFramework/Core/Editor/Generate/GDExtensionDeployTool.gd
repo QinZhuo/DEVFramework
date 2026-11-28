@@ -286,25 +286,6 @@ func _gdext_sync(gdext_res: String, file_res: String, platform: String, type: St
 	if FileTool.atomic_write_text(gdext_res, "\n".join(lines)) != OK:
 		_host._log("声明写回失败: ", gdext_res)
 
-## sync 关闭时的退化模式: 只校验不回写 —— 声明与实盘不一致时明确告警(引擎将加载失败)。
-func _gdext_verify(gdext_res: String, platform: String, type: String, file: String) -> void:
-	var parsed := _probe._gdext_parse(gdext_res)
-	if parsed.is_empty():
-		return
-	var seen := false
-	for ent in parsed["entries"]:
-		var key := String(ent.get("key"))
-		if not GDExtensionProbeTool._gdext_key_matches(key, platform, type, GDExtensionProbeTool._file_arch(file)):
-			continue
-		seen = true
-		var declared := String(parsed["values"].get(key, "")).get_file()
-		if declared != file:
-			_host._log("警告: 声明不一致 —— [", key, "] 指向 ", declared, ", 实际产物 ", file, "; 引擎可能无法加载!")
-			_host._log("可开启 dev_framework/gdextension_build/sync_gdextension 自动对齐, 或修正 CMakeLists OUTPUT_NAME。")
-		break
-	if not seen:
-		_host._log("警告: ", String(gdext_res).get_file(), " 缺少 [", platform, ".", type, "] 声明键, 引擎可能无法加载本产物(开启 sync 可自动补齐)。")
-
 func _cleanup_native(native_dir: String, keep: PackedStringArray) -> void:
 	var keep_set := {}
 	for k in keep:

@@ -150,7 +150,9 @@ static func render_gdextension(target: String) -> String:
 # 扫描
 
 ## 递归列出指定后缀的文件(相对 root_abs 的路径, 用 / 分隔)。
-const SKIP_TOP_DIRS := ["generated", "godot-cpp", "build", "bin"]
+## 扫描源码树时要跳过的顶层目录。构建区已挪到 .godot/gdextension_build/src/,
+## 插件源码树里不会再有 godot-cpp/build/bin, 这里只留 generated(本工具自己写的中间件)。
+const SKIP_TOP_DIRS := ["generated"]
 
 static func scan_files(root_abs: String, exts: PackedStringArray) -> PackedStringArray:
 	var out := PackedStringArray()

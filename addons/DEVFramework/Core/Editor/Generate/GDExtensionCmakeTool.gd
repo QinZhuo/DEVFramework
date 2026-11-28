@@ -9,9 +9,13 @@ extends RefCounted
 var _host   # GDExtensionRebuild 实例
 var _probe: GDExtensionProbeTool   # 目标名/架构/规范名等只读解析
 
-## godot-cpp 自动同步用: 已探测到的 git 可执行文件缓存(""=未探测)。
-## Reset: 进程级
-static var _git_path := ""
+## 路径归一: 正反斜杠、大小写(Windows)、简化路径都要抹平才能比较 ——
+## CMake 缓存写的是 "D:/Work/..." 而 Godot 的 globalize_path 也可能带尾斜杠。
+static func _norm_path(p: String) -> String:
+	var s := p.replace("\\", "/").simplify_path()
+	if OS.get_name() == "Windows":
+		s = s.to_lower()
+	return s.trim_suffix("/")
 
 func _which(prog: String) -> bool:
 	var out: Array = []
@@ -161,119 +165,32 @@ func _precheck(source_dir: String) -> bool:
 	return true
 
 ## 定位 git: PATH 未必有 → 走通用探测(_find_exe_dir), 仍无则按 PATH 名兜底。
-static func _git_exe() -> String:
-	if _git_path == "":
-		var dir := GDExtensionProbeTool._find_exe_dir("git.exe")
-		var cand := "%s/git.exe" % dir if dir != "" else ""
-		var list: Array[String] = []
-		if cand != "":
-			list.append(cand)
-		list.append("git")
-		for c in list:
-			var out: Array = []
-			if OS.execute(c, ["--version"], out) == 0:
-				_git_path = c
-				return c
-		_git_path = "git"   # 兜底按 PATH 名, 失败由调用方告警处理
-	return _git_path
-
+## godot-cpp 是**全机器共享**的一份(项目外 ../godot-cpp), 三个项目都在用它。
+## 所以这里只做只读体检, 绝不 git fetch / git checkout —— 谁先构建谁改版本的话,
+## 其余项目的 CMake 缓存(每个 280 MB 起)会立刻作废, 而且那种破坏是无声的。
+## 缺快照时给出可执行的修复命令, 由人来决定升不升。
 func _sync_godot_cpp(source_dir: String) -> void:
 	var vi: Dictionary = Engine.get_version_info()
 	var engine_api := "%d.%d" % [int(vi.get("major", 4)), int(vi.get("minor", 0))]
+	var gcpp: String = GDExtensionProbeTool.godot_cpp_abs(ProjectSettings.globalize_path("res://").simplify_path())
+	if not DirAccess.dir_exists_absolute(gcpp):
+		_host._log("共享 godot-cpp 不存在: ", gcpp, " —— 首次构建会浅克隆一份。")
+		return
 	var def_api := _cmake_api_default(source_dir)
-	# 核心原则 —— 只要有"可编译"的本地快照(CMakeLists 钉版, 或引擎回退版), 就绝不动 submodule。
 	if def_api != "" and _has_snapshot(source_dir, def_api):
 		_host._log("godot-cpp 钉版快照已在本地(默认 ", def_api, "), 无需同步 —— 纯增量。")
 		return
-	if _api_version_to_pass(source_dir, def_api) != "":
-		_host._log("godot-cpp 本地有可用回退快照(引擎 ", engine_api, " 无对应钉版), 无需同步 —— 纯增量。")
+	var pass_api := _api_version_to_pass(source_dir, def_api)
+	if pass_api != "":
+		_host._log("godot-cpp 本地有可用回退快照(引擎 ", engine_api, " 无钉版), 无需同步 —— 纯增量。")
 		return
-	_host._log("godot-cpp 本地无任何可用绑定快照(仓库钉版异常/引擎过新), 一次性对齐引擎 ", engine_api, " ……")
-	var gcpp: String = GDExtensionProbeTool.godot_cpp_abs(ProjectSettings.globalize_path("res://").simplify_path())
-	var out: Array = []
-	if OS.execute(_git_exe(), ["-C", gcpp, "rev-parse", "--is-inside-work-tree"], out) != 0:
-		_host._log("godot-cpp 不是 git 工作树, 跳过自动更新。")
-		return
-	var want := _resolve_godot_cpp_ref(gcpp, engine_api)
-	if want.is_empty():
-		_host._log("无法解析 godot-cpp 对应版本(网络不可达?), 沿用当前 submodule。")
-		return
-	var head: Array = []
-	if OS.execute(_git_exe(), ["-C", gcpp, "rev-parse", "HEAD"], head) != 0:
-		return
-	var current := String(head[0]).strip_edges()
-	if current == String(want.get("sha")):
-		_host._log("godot-cpp 已是最新(", want.get("name"), ")。")
-		return
-	_host._log("检出 godot-cpp: ", current.substr(0, 8), " → ", want.get("name"))
-	var fetch: Array = []
-	var ok := false
-	if String(want.get("kind")) == "tag":
-		ok = OS.execute(_git_exe(), ["-C", gcpp, "fetch", "origin", "tag", String(want.get("name"))], fetch) == 0
-	else:
-		ok = OS.execute(_git_exe(), ["-C", gcpp, "fetch", "origin", String(want.get("name"))], fetch) == 0
-	_host._print_out(fetch)
-	if not ok:
-		_host._log("fetch 失败, 沿用当前 submodule。")
-		return
-	var co: Array = []
-	ok = OS.execute(_git_exe(), ["-C", gcpp, "checkout", "--detach", String(want.get("sha"))], co) == 0
-	_host._print_out(co)
-	if ok:
-		_host._cache_dirty = true
-		_host._log("godot-cpp 已更新, 将重建构建缓存。")
-	else:
-		_host._log("checkout 失败, 沿用当前 submodule。")
+	_host._log("警告: 共享 godot-cpp(", gcpp, ") 里没有能覆盖引擎 ", engine_api, " 的绑定快照。")
+	_host._log("  这里不会自动切版本 —— 那会连带作废其它项目的构建缓存。请手工执行:")
+	_host._log("    git -C \"", gcpp, "\" fetch --tags origin")
+	_host._log("    git -C \"", gcpp, "\" checkout godot-", engine_api, "-stable")
+	_host._log("  然后清掉各项目的 res://.godot/gdextension_build/ 重配。")
 
-## 解析 godot-cpp 应检出的引用(静态可测, 只 ls-remote, 不改动工作树)。
-static func _resolve_godot_cpp_ref(godot_cpp_abs: String, engine_version: String) -> Dictionary:
-	var tags: Array = []
-	if OS.execute(_git_exe(), ["-C", godot_cpp_abs, "ls-remote", "--tags", "origin"], tags) != 0:
-		return {}
-	var ev := engine_version.split(".")
-	var e_major := int(ev[0]) if ev.size() > 0 else 4
-	var e_minor := int(ev[1]) if ev.size() > 1 else 0
-	var best_base := ""
-	var best_sha := ""
-	var best_key := Vector2i(-1, -1)
-	var tag_re := RegEx.new()
-	tag_re.compile("^([0-9a-f]{40})\\s+refs/tags/godot-([0-9]+)\\.([0-9]+)(?:\\.([0-9]+))?-stable$")
-	for line in tags:
-		var m := tag_re.search(String(line).strip_edges())
-		if not m:
-			continue
-		var t_major := int(m.get_string(2))
-		var t_minor := int(m.get_string(3))
-		var t_patch := int(m.get_string(4)) if m.get_string(4) != "" else 0
-		# 精确匹配引擎次版本(4.7 → 只认 4.7 系 tag), 无则整体回退默认分支, 避免错配旧版
-		if t_major != e_major or t_minor != e_minor:
-			continue
-		if t_patch > best_key.y:
-			best_key = Vector2i(t_minor, t_patch)
-			best_sha = m.get_string(1)
-			best_base = "%d.%d" % [t_major, t_minor] if t_patch == 0 else "%d.%d.%d" % [t_major, t_minor, t_patch]
-	if best_base != "":
-		return {name = "godot-%s-stable" % best_base, sha = best_sha, kind = "tag"}
-	# 上游无 ≤ 引擎的 tag → 用默认分支 HEAD(godot-cpp 默认分支携带最新引擎 API)
-	var head: Array = []
-	if OS.execute(_git_exe(), ["-C", godot_cpp_abs, "ls-remote", "--symref", "origin", "HEAD"], head) != 0 or head.is_empty():
-		return {}
-	var branch := ""
-	var sha := ""
-	for line in head:
-		var s := String(line)
-		if s.begins_with("ref:"):
-			var idx := s.find("refs/heads/")
-			if idx >= 0:
-				var tail := s.substr(idx + "refs/heads/".length())
-				branch = tail.split("\t")[0].strip_edges()
-		elif sha == "":
-			sha = s.split("\t")[0].strip_edges()
-	if branch == "" or sha == "":
-		return {}
-	return {name = "origin/" + branch, sha = sha, kind = "branch"}
 
-## 递归清空目录(作废缓存用)
 func _wipe_dir(dir_path: String) -> void:
 	var d := DirAccess.open(dir_path)
 	if d == null:
@@ -317,9 +234,13 @@ func _pick_build_dir(type: String, arch: String) -> String:
 	return dir
 
 func _ready_build_dir(build_dir: String, source_dir: String, info: Dictionary, type: String, arch: String) -> bool:
-	if _host._cache_dirty and FileAccess.file_exists(build_dir.path_join("CMakeCache.txt")):
-		_host._log("submodule 已更新, 作废旧构建缓存: ", build_dir)
-		_wipe_dir(build_dir)
+	if FileAccess.file_exists(build_dir.path_join("CMakeCache.txt")):
+		# 源目录一致性: 构建区从 gdextension/ 挪到 .godot/gdextension_build/src/ 之后,
+		# 老缓存里的 CMAKE_HOME_DIRECTORY 指向已不存在的路径 —— 复用它只会编出一堆错。
+		var cached_src := _norm_path(_cache_value(build_dir.path_join("CMakeCache.txt"), "CMAKE_HOME_DIRECTORY"))
+		if cached_src != "" and cached_src != _norm_path(_host._abs(source_dir)):
+			_host._log("缓存指向的源目录已变(", cached_src, " ≠ ", _norm_path(_host._abs(source_dir)), "), 作废重新配置。")
+			_wipe_dir(build_dir)
 	if FileAccess.file_exists(build_dir.path_join("CMakeCache.txt")):
 		# 后端一致性: 缓存必须是 CMake Makefiles, 否则 cmake --build 会按缓存里的其它生成器执行
 		if _cache_is_makefiles(build_dir):
@@ -453,8 +374,13 @@ func _ensure_ccache(build_dir: String) -> void:
 		return
 	if _cache_has_launcher(build_dir):
 		return
+	# 必须显式给 -S: 只写 cmake -B 时 CMake 会把**当前工作目录**当源目录, 而编辑器进程的
+	# cwd 是项目根 —— 结果报 "does not appear to contain CMakeLists.txt", 缓存却没被作废。
+	var src := _cache_value(build_dir.path_join("CMakeCache.txt"), "CMAKE_HOME_DIRECTORY")
+	if src == "" or not FileAccess.file_exists(src.path_join("CMakeLists.txt")):
+		return
 	var out: Array = []
-	if OS.execute("cmake", ["-B", build_dir, "-DCMAKE_CXX_COMPILER_LAUNCHER=" + cc], out, true) == 0:
+	if OS.execute("cmake", ["-S", src, "-B", build_dir, "-DCMAKE_CXX_COMPILER_LAUNCHER=" + cc], out, true) == 0:
 		_host._log("已为现有构建缓存启用编译缓存(ccache): 下次构建起生效。")
 	else:
 		_host._print_out(out)
