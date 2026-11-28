@@ -65,7 +65,7 @@ func _up_to_date(target_res: String, out_dir: String, tgt: String) -> bool:
 	if GDExtensionProbeTool._native_src_mtime(PackedStringArray([".cpp", ".h", ".hpp", ".c"]), tgt) > deployed:
 		return false
 	# 生成的 CMakeLists 变过(换模板/加插件/改参数) → 也要重配+重编
-	for cfg in ["res://gdextension/CMakeLists.txt"]:
+	for cfg in [GDExtensionProbeTool.BUILD_ZONE + "/CMakeLists.txt"]:
 		if FileAccess.file_exists(cfg) and int(FileAccess.get_modified_time(cfg)) > deployed:
 			return false
 	return true

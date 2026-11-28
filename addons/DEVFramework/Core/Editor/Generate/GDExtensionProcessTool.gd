@@ -20,9 +20,7 @@ const STALL_TIMEOUT_SEC := 500                                # 无新目标累�
 const HARD_TIMEOUT_SEC := 600
 const MIN_JOBS := 2                                           # 自动并行度下限
 const MAX_JOBS := 16                                          # 自动并行度上限
-const KEY_STALL_KILL := "dev_framework/gdextension_build/stall_auto_kill"   # 检测到卡死(无新目标且无编译器进程)时自动终止进程树
-const KEY_HARD_TIMEOUT := "dev_framework/gdextension_build/hard_timeout_sec"  # 零推进多久判死(秒, 0=关闭)
-const KEY_JOBS := "dev_framework/gdextension_build/build_jobs"        # 并行度, 0=自动(默认16; 设小可降并发防卡)
+
 
 func _restart_editor() -> void:
 	await (Engine.get_main_loop() as SceneTree).create_timer(2.0).timeout
@@ -32,8 +30,9 @@ func _restart_editor() -> void:
 	if ei != null:
 		ei.restart_editor(true)
 
+## 卡死一律自动终止进程树 —— 留一个"不要终止"的开关只会让人卡在不会结束的构建里。
 func _stall_kill_enabled() -> bool:
-	return bool(ProjectSettings.get_setting(KEY_STALL_KILL, true))
+	return true
 
 ## 存活编译器子进程数(cc1plus/g++/clang/python); 查询失败返回 -1
 func _active_compile_procs() -> int:
@@ -77,9 +76,7 @@ static func filter_targets(targets: Array, plugin: String) -> Array:
 
 func _build(build_dir: String, type: String, tgt := "") -> bool:
 	_host._log("开始编译 (%s%s)…… 编辑器保持可用, 输出实时回显。" % [type, "" if tgt == "" else ", " + tgt])
-	var jobs := int(ProjectSettings.get_setting(KEY_JOBS, 0))
-	if jobs <= 0:
-		jobs = clampi(OS.get_processor_count(), MIN_JOBS, MAX_JOBS)
+	var jobs := clampi(OS.get_processor_count(), MIN_JOBS, MAX_JOBS)
 	# 子进程输出重定向到文件, 本进程定时尾读回显 —— 不经过 Godot execute_with_pipe 管道。
 	var raw := _raw_log_path()
 	DirAccess.remove_absolute(raw)
@@ -121,7 +118,7 @@ func _build(build_dir: String, type: String, tgt := "") -> bool:
 	_host._state_write("编译中: 启动…")
 	var tick := 0
 	var silent := 0
-	var hard_sec := int(ProjectSettings.get_setting(KEY_HARD_TIMEOUT, HARD_TIMEOUT_SEC))
+	var hard_sec := HARD_TIMEOUT_SEC
 	var exit_code := -1
 	while true:
 		# 结束判定必须多信号: 只靠 is_process_running 会因 pid 残留(cmd.exe 退出但句柄未回收)死等,
@@ -161,7 +158,7 @@ func _build(build_dir: String, type: String, tgt := "") -> bool:
 					_host._stall_killed = true
 					_host._log_raw("已终止进程树(pid %d)。可直接重跑(从已编译部分继续)。" % pid)
 				else:
-					_host._log_raw("自动终止已关闭(ProjectSettings: %s=false)。请在任务管理器结束 cmake/make 后重跑。" % KEY_STALL_KILL)
+					_host._log_raw("未终止(不应发生)。请在任务管理器结束 cmake/make 后重跑。")
 				break
 			# 卡死熔断: 目标长期不增长 + 无编译器子进程存活 → 构建系统在等不存在的子进程(非编译慢)
 			if _host._no_advance >= STALL_TIMEOUT_SEC and not _host._stall_checked and not _host._stall_killed:
@@ -174,7 +171,7 @@ func _build(build_dir: String, type: String, tgt := "") -> bool:
 						_host._stall_killed = true
 						_host._log_raw("已终止卡死进程树(pid %d)。可直接重跑(从已编译部分继续); 反复出现请排查杀软实时扫描/编译器异常。" % pid)
 					else:
-						_host._log_raw("自动终止已关闭(ProjectSettings: %s=false)。请在任务管理器结束 cmake/make 后重跑。" % KEY_STALL_KILL)
+						_host._log_raw("未终止(不应发生)。请在任务管理器结束 cmake/make 后重跑。")
 				else:
 					_host._log_raw("%d 秒无新目标, 仍有 %d 个编译器进程在跑(可能正在编译超大文件), 继续等待。" % [_host._no_advance, active])
 		if _host._stall_killed:

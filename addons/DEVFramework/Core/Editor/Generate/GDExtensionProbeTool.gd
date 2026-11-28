@@ -9,13 +9,40 @@ extends RefCounted
 var _host   # GDExtensionRebuild 实例(运行期唯一状态持有者)
 
 ## 项目设置键/常量: 这里是权威定义, 键名一个字都不能改; GDExtensionRebuild 只保留它自己用到的。
-const KEY_CROSS_ARCHS := "dev_framework/gdextension_build/cross_archs"       # macOS 按声明自动交叉补缺架构
-const KEY_BUILD_TYPES := "dev_framework/gdextension_build/build_types"   # 要构建的构建类型(Array[String], 如 ["release"]=仅 release); 空=当前编辑器类型+另一版本
+
 const GDEXT_TYPES := ["debug", "release", "template_debug", "template_release"]   # 声明键中的构建类型 tag
 const GDEXT_ARCHS := ["arm64", "x86_64", "arm32", "x86_32", "universal"]          # 声明键/规范名中的架构 tag
 const SCAFFOLD_PATH := "res://addons/DEVFramework/Core/Editor/Generate/NativeScaffold.gd"
-## 唯一构建区: 项目根 res://gdextension/(CMakeLists + godot-cpp + 构建缓存)。
-const BUILD_ZONE := "res://gdextension"
+## 唯一构建区: 项目特有的构建中间产物(CMakeLists + generated/*.cmake)住 .godot/ 下 ——
+## 那是每个项目一份、每次构建刷新、且不该进版本库的缓存; 项目目录里只为最终产物留位置。
+const BUILD_ZONE := "res://.godot/gdextension_build/src"
+
+## 共享的 godot-cpp 位置: 项目同级的 godot-cpp 目录(与 ../godot_source 同一套约定)。
+## 放在项目外: 三份 33 MB 的绑定源码只留一份, 也不用 git submodule 钉在各仓库里。
+## 框架用**绝对路径** add_subdirectory 它 —— 既不需要 junction, 项目里也不留任何副本。
+const GODOT_CPP_DIR_NAME := "godot-cpp"
+
+## 共享 godot-cpp 的绝对路径(不保证存在)。
+static func godot_cpp_abs(project_abs: String) -> String:
+	var p := project_abs.replace("\\", "/").trim_suffix("/")
+	return p.get_base_dir().path_join(GODOT_CPP_DIR_NAME)
+
+## 共享 godot-cpp 是否已就绪(SConstruct 是它作为独立工程的标志文件)。
+static func godot_cpp_ready(project_abs: String) -> bool:
+	return FileAccess.file_exists(godot_cpp_abs(project_abs).path_join("SConstruct"))
+
+## 本项目**自有**(非 junction 共享)的原生插件 target 集合。
+## 返回 ["*"] = 无法判定(骨架脚本缺失), 调用方应全放行; 返回空数组 = 确认本项目一个自有插件都没有。
+static func _owned_targets() -> Array[String]:
+	var out: Array[String] = []
+	var root := ProjectSettings.globalize_path("res://").simplify_path()
+	var scaf: GDScript = load(SCAFFOLD_PATH) as GDScript
+	if scaf == null:
+		out.append("*")
+		return out
+	for p in scaf.discover_plugins(root):
+		out.append(String(p["target"]))
+	return out
 
 ## 所有插件的原生源码目录: <插件>/Native/src(每插件一库, 共用 godot-cpp)。
 static func native_source_dirs() -> Array[String]:
@@ -55,10 +82,10 @@ static func _native_src_mtime(exts: PackedStringArray, tgt := "") -> int:
 
 ## 定位构建目标 —— 只需 CMakeLists 给出 目标名 + 输出目录。
 func _locate() -> Dictionary:
-	# 唯一构建区: 项目根 gdextension/(CMakeLists + godot-cpp)。
+	# 唯一构建区: .godot/gdextension_build/src/(CMakeLists + generated/*.cmake)。
 	var source_dir := BUILD_ZONE
 	if not _is_ext_source(source_dir):
-		_host._log("未找到原生构建区: 需要 %s/CMakeLists.txt + godot-cpp/。插件源码放 addons/<插件>/Native/src, 构建脚本会自动生成骨架。" % BUILD_ZONE)
+		_host._log("未找到原生构建区: 需要 %s/CMakeLists.txt 与项目同级的 godot-cpp/。插件源码放 addons/<插件>/Native/src, 构建脚本会自动生成骨架。" % BUILD_ZONE)
 		return {}
 	var info := _read_cmake_info(source_dir)
 	var gdext_res := _find_gdextension(info)
@@ -71,7 +98,25 @@ func _locate() -> Dictionary:
 	var names: Array = outputs.keys()
 	if names.is_empty():
 		names = [String(info.get("target", ""))]
-	# 共享插件(junction)的产物目录带**其它项目**的归属标记 → 本项目不构建。
+	# 归属过滤: junction 挂进来的插件只由宿主项目构建。CMakeLists 由 ensure_scaffold 生成,
+	# 但"改过 junction 归属"或"改了目录结构"后旧 CMakeLists 仍会列着别人的 target ——
+	# 不在这里拦, 本项目就会重编别人的源码、把产物写进同一个 junction 目标互相覆盖。
+	var own_targets := _owned_targets()
+	var keep_all := own_targets.has("*")
+	var kept: Array = []
+	for tgt in names:
+		if keep_all or own_targets.has(String(tgt)):
+			kept.append(tgt)
+	if kept.size() != names.size():
+		var skipped: Array[String] = []
+		for tgt in names:
+			if not kept.has(tgt):
+				skipped.append(String(tgt))
+		_host._log("跳过非本项目的原生目标(junction 归属): ", ", ".join(skipped))
+		names = kept
+	if names.is_empty():
+		_host._log("本项目没有自己的原生插件(全部经 junction 共享): 无需构建。")
+		return {}
 	for tgt in names:
 		var od: String = String(outputs.get(tgt, ""))
 		for t in types:
@@ -106,11 +151,10 @@ func _expected_artifact(info: Dictionary, type: String, arch := "", out_dir := "
 	return {"file": file, "res": _abs_to_res(dir).path_join(file), "abs": String(dir).path_join(file)}
 
 ## 本轮要构建的架构列表: 本机架构恒在; macOS 额外补齐 *.gdextension 声明中缺失的架构
+## 本机架构; macOS 上若声明里还有别的架构, 顺带交叉补齐(其余平台不支持交叉, 只提示)。
 func _plan_archs(gdext_res: String) -> Array[String]:
 	var host := _arch()
 	var archs: Array[String] = [host]
-	if not _host._opt(KEY_CROSS_ARCHS, true):
-		return archs
 	if _os_label() != "macos":
 		var missing := _declared_missing_archs(gdext_res, host)
 		if not missing.is_empty():
@@ -178,7 +222,8 @@ func _abs_to_res(p: String) -> String:
 static func _is_ext_source(dir_path: String) -> bool:
 	var has_build := FileAccess.file_exists(dir_path.path_join("CMakeLists.txt")) \
 			or FileAccess.file_exists(dir_path.path_join("SConstruct"))
-	var has_cpp := DirAccess.dir_exists_absolute(ProjectSettings.globalize_path(dir_path.path_join("godot-cpp")))
+	var proj_abs := ProjectSettings.globalize_path("res://").simplify_path()
+	var has_cpp := GDExtensionProbeTool.godot_cpp_ready(proj_abs)
 	return has_build and has_cpp
 
 ## 返回 {target, out_dirs(绝对), api_default, output_name(当前平台+类型)…
@@ -202,7 +247,7 @@ func _read_cmake_info(project_dir: String) -> Dictionary:
 		var raw: String = om.get_string(1).trim_prefix('"').trim_suffix('"')
 		if raw.is_empty() or raw.contains("${CMAKE_CURRENT_BINARY_DIR}"):
 			continue
-		var expanded: String = raw.replace("${CMAKE_CURRENT_SOURCE_DIR}", _host._abs(project_dir))
+		var expanded: String = _expand_dir(raw, project_dir)
 		var normalized := _normalize_abs(expanded)
 		if not normalized.is_empty() and not out_set.has(normalized):
 			out_set[normalized] = true
@@ -257,6 +302,7 @@ static func parse_target_outputs(text: String, cmake_dir_abs: String) -> Diction
 	re_addlib.compile("add_library\\s*\\(\\s*([A-Za-z_][A-Za-z0-9_]*)")
 	var outputs := {}
 	var cur_tgt := ""
+	var proj_root := _project_root_from_cmake(text)
 	for line in text.split("\n"):
 		var lm := re_addlib.search(line)
 		if lm != null:
@@ -270,10 +316,23 @@ static func parse_target_outputs(text: String, cmake_dir_abs: String) -> Diction
 		var raw: String = om.get_string(1).trim_prefix('"').trim_suffix('"')
 		if raw.is_empty() or raw.contains("${CMAKE_CURRENT_BINARY_DIR}"):
 			continue
-		var nz := _normalize_abs(raw.replace("${CMAKE_CURRENT_SOURCE_DIR}", cmake_dir_abs))
+		var nz := _normalize_abs(raw.replace("${CMAKE_CURRENT_SOURCE_DIR}", cmake_dir_abs).replace("${DEV_PROJECT_ROOT}", proj_root))
 		if not nz.is_empty():
 			outputs[cur_tgt] = nz
 	return outputs
+
+## 展开 CMakeLists 里的目录变量成绝对路径(${CMAKE_CURRENT_SOURCE_DIR} / ${DEV_PROJECT_ROOT})。
+func _expand_dir(raw: String, project_dir: String) -> String:
+	var text := FileAccess.get_file_as_string(_host._abs(project_dir).path_join("CMakeLists.txt"))
+	var root := _project_root_from_cmake(text)
+	return raw.replace("${CMAKE_CURRENT_SOURCE_DIR}", _host._abs(project_dir)).replace("${DEV_PROJECT_ROOT}", root)
+
+## 从生成的 CMakeLists 里读出它记住的项目根(set(DEV_PROJECT_ROOT "...")).
+static func _project_root_from_cmake(text: String) -> String:
+	var re := RegEx.new()
+	re.compile("set\\s*\\(\\s*DEV_PROJECT_ROOT\\s+\"([^\"]+)\"")
+	var m := re.search(text)
+	return m.get_string(1) if m != null else ""
 
 ## 规范化绝对路径(展开 .. 与 .), 支持 Windows "C:/..." 与 POSIX "/..."
 static func _normalize_abs(path: String) -> String:
@@ -531,16 +590,10 @@ func _build_type() -> String:
 	return "debug" if OS.is_debug_build() else "release"
 
 ## 本次要构建的构建类型清单(配置驱动)。
+## 一律 release —— 与"哪个项目触发构建"无关, 也没有第二个合理选项。
+## template_debug 只多留调试符号与 DEV 宏, 对"跑起来"没差别, 却让每份缓存多占一倍空间。
 func _plan_build_types() -> Array[String]:
-	var cfg: Array = ProjectSettings.get_setting(KEY_BUILD_TYPES, [])
-	var out: Array[String] = []
-	for t in cfg:
-		var s := String(t).to_lower()
-		if (s == "debug" or s == "release") and not out.has(s):
-			out.append(s)
-	if out.is_empty():
-		# 统一规则: 一律 release —— 与"哪个项目触发构建"无关。
-		out = ["release"]
+	var out: Array[String] = ["release"]
 	_host._build_types = out
 	_host._log("构建类型清单: ", " ".join(out))
 	return out

@@ -43,7 +43,7 @@ addons/DEVFramework/
 1. 复制 `addons/DEVFramework/` 到项目 `addons/`，插件面板启用。
 2. 菜单 **项目 → 工具 → 创建 DEV 项目结构** 生成 `Assets/Def/`、`Scenes/`、`Scripts/` 骨架。
 
-C++ 原生能力（ECS）需编译，见 [gdextension/README](../../gdextension/README.md)。
+C++ 原生能力（ECS）需编译，见 [Native/Readme.md](Native/Readme.md)。
 
 ## 五、模块文档
 
@@ -101,7 +101,7 @@ godot --headless --path . -s res://addons/DEVFramework/Test/run_headless.gd -- -
   身份靠路径 + 文件名，域间引用走 `const X := preload(...)`。域内 preload 的**叶子**不随域换代，
   `refresh_tools` 用 `stale_leaves` 回报"磁盘已改但仍是旧版"的叶子；改名或移位域文件后必须 `restart_editor`。
 - 改 `addons/<插件>/Native/src/**` 后必须 `build_native`（`action=status` 查过期 → `action=build`），否则测试跑的是旧库且全绿。
-- 目录约定：插件的 C++ 放 `addons/<插件>/Native/src`（随插件分发），构建区与 godot-cpp 在项目根 `gdextension/`。
+- 目录约定：插件的 C++ 放 `addons/<插件>/Native/src`（随插件分发），最终库同目录；构建中间产物（CMakeLists、`generated/*.cmake`）由工具生成在 `res://.godot/gdextension_build/src/`（缓存，不入库）；godot-cpp 在**项目外**的 `../godot-cpp/`（三项目共用一份，不再是 submodule）。
 - 导出包默认不带入口（`dev_framework/mcp/runtime_enabled = false`）。
 
 ### 7.3 多实例鉴权

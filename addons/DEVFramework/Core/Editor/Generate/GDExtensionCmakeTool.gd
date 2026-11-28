@@ -116,7 +116,7 @@ func _dead_toolchain_paths(build_dir: String) -> Array[String]:
 			dead.append("%s=%s" % [key, v.get_file()])
 	return dead
 
-## 零配置骨架: 只要 res://gdextension/src 下有 .cpp, 就把构建需要的一切补齐。
+## 零配置骨架: 只要 addons/<插件>/Native/src 下有 .cpp, 就把构建需要的一切补齐。
 func _ensure_scaffold() -> void:
 	# 多插件: 每个 addons/<Plugin>/Native/src 有 .cpp 就算一个插件, 各编一个库(共用 godot-cpp)。
 	var scaf: GDScript = load(GDExtensionProbeTool.SCAFFOLD_PATH) as GDScript
@@ -147,9 +147,10 @@ func _precheck(source_dir: String) -> bool:
 	if not FileAccess.file_exists(abs.path_join("CMakeLists.txt")):
 		_host._log("该扩展暂仅支持 CMake 构建(未找到 CMakeLists.txt)。")
 		return false
-	if not FileAccess.file_exists(abs.path_join("godot-cpp/SConstruct")):
-		_host._log("godot-cpp 尚未获取(不入库), 请执行:")
-		_host._log("    git clone --depth 1 https://github.com/godotengine/godot-cpp gdextension/godot-cpp")
+	var proj_abs := ProjectSettings.globalize_path("res://").simplify_path()
+	if not GDExtensionProbeTool.godot_cpp_ready(proj_abs):
+		_host._log("共享 godot-cpp 未就绪(约定位置: 项目同级的 godot-cpp), 请执行:")
+		_host._log("    git clone --depth 1 https://github.com/godotengine/godot-cpp ../godot-cpp")
 		return false
 	var out: Array = []
 	if OS.execute("cmake", ["--version"], out, true) != 0:
@@ -188,7 +189,7 @@ func _sync_godot_cpp(source_dir: String) -> void:
 		_host._log("godot-cpp 本地有可用回退快照(引擎 ", engine_api, " 无对应钉版), 无需同步 —— 纯增量。")
 		return
 	_host._log("godot-cpp 本地无任何可用绑定快照(仓库钉版异常/引擎过新), 一次性对齐引擎 ", engine_api, " ……")
-	var gcpp: String = _host._abs(source_dir).path_join("godot-cpp")
+	var gcpp: String = GDExtensionProbeTool.godot_cpp_abs(ProjectSettings.globalize_path("res://").simplify_path())
 	var out: Array = []
 	if OS.execute(_git_exe(), ["-C", gcpp, "rev-parse", "--is-inside-work-tree"], out) != 0:
 		_host._log("godot-cpp 不是 git 工作树, 跳过自动更新。")
@@ -289,10 +290,28 @@ func _wipe_dir(dir_path: String) -> void:
 		entry = d.get_next()
 	d.list_dir_end()
 
+## 清掉源目录已不存在的构建缓存(改过目录名/挪过工程后会留下几百 MB 死缓存)。
+## 判据只看 CMAKE_HOME_DIRECTORY: 那是 CMake 记下的 -S, 它没了这份缓存就永远不可能再被复用。
+## 构建目录名固定: 构建中间产物已统一住 .godot/gdextension_build/src/, 缓存目录不再按源目录名区分。
+const CACHE_NAME := "gdextension"
+
+func _prune_orphan_caches() -> void:
+	var root: String = _host._abs("res://.godot/gdextension_build")
+	for cache in _cache_files():
+		var src := _cache_value(cache, "CMAKE_HOME_DIRECTORY")
+		if src == "" or DirAccess.dir_exists_absolute(src):
+			continue
+		var dir := cache.get_base_dir()
+		if not dir.begins_with(root):
+			continue
+		_host._log("清理孤儿构建缓存(源目录已不存在): ", dir.get_file())
+		_wipe_dir(dir)
+
 ## 构建缓存统一放 res://.godot/gdextension_build/(引擎自带全局忽略, 不入库、不污染工程)。
-func _pick_build_dir(source_dir: String, type: String, arch: String) -> String:
+## 其中 src/ 是生成出来的 CMakeLists + generated/*.cmake —— 项目特有的构建中间产物, 同样不该进版本库。
+func _pick_build_dir(type: String, arch: String) -> String:
 	var cache_root: String = _host._abs("res://.godot/gdextension_build")
-	var dir := cache_root.path_join("%s-%s-%s-%s" % [source_dir.get_file(), _probe._os_label(), arch, type])
+	var dir := cache_root.path_join("%s-%s-%s-%s" % [CACHE_NAME, _probe._os_label(), arch, type])
 	if not FileAccess.file_exists(dir.path_join("CMakeCache.txt")):
 		_host._log("未发现(%s.%s)已配置构建缓存, 将新建: " % [type, arch], dir)
 	return dir
@@ -352,8 +371,26 @@ func _ready_build_dir(build_dir: String, source_dir: String, info: Dictionary, t
 	return true
 
 ## 决定 GODOTCPP_API_VERSION 是否传 -D 及传什么:
+## godot-cpp 的"最新版"快照没有版本后缀(godotcpp.cmake:267-273:
+## API_VERSION == LATEST 时用 extension_api.json, 否则用 extension_api-<M>-<m>.json)。
+## 旧实现只拼后一种名字, 于是 4.7 永远"找不到快照" → 一路降到 4.6, 等于用旧绑定编新引擎。
+func _api_file(gext_dir: String, api: String) -> String:
+	var latest := _latest_api_version(gext_dir.get_base_dir().path_join("cmake/godotcpp.cmake"))
+	if latest != "" and api == latest:
+		return gext_dir.path_join("extension_api.json")
+	return gext_dir.path_join("extension_api-%s.json" % api.replace(".", "-"))
+
+## 从 godot-cpp 的 cmake 里读出它认的最新 API 版本(""=读不到)。
+func _latest_api_version(cmake_path: String) -> String:
+	if not FileAccess.file_exists(cmake_path):
+		return ""
+	var re := RegEx.new()
+	re.compile("set\\s*\\(\\s*GODOTCPP_LATEST_API_VERSION\\s+\"([0-9.]+)\"")
+	var m := re.search(FileAccess.get_file_as_string(cmake_path))
+	return m.get_string(1) if m != null else ""
+
 func _api_version_to_pass(source_dir: String, api_default: String) -> String:
-	var gext_dir: String = _host._abs(source_dir).path_join("godot-cpp/gdextension")
+	var gext_dir: String = GDExtensionProbeTool.godot_cpp_abs(ProjectSettings.globalize_path("res://").simplify_path()).path_join("gdextension")
 	if api_default != "" and FileAccess.file_exists(_api_file(gext_dir, api_default)):
 		return ""
 	var vi: Dictionary = Engine.get_version_info()
@@ -361,6 +398,13 @@ func _api_version_to_pass(source_dir: String, api_default: String) -> String:
 	var e_minor := int(vi.get("minor", 0))
 	var best := ""
 	var best_key := Vector2i(-1, -1)
+	# 先看无后缀的 extension_api.json(它代表 godot-cpp 自带的最新版), 再看带后缀的快照。
+	var latest := _latest_api_version(gext_dir.get_base_dir().path_join("cmake/godotcpp.cmake"))
+	if latest != "" and FileAccess.file_exists(gext_dir.path_join("extension_api.json")):
+		var lp := latest.split(".")
+		if lp.size() == 2 and int(lp[0]) == e_major and int(lp[1]) <= e_minor:
+			best = latest
+			best_key = Vector2i(int(lp[0]), int(lp[1]))
 	var re := RegEx.new()
 	re.compile("^extension_api-(\\d+)-(\\d+)\\.json$")
 	var dir := DirAccess.open(gext_dir)
@@ -379,9 +423,6 @@ func _api_version_to_pass(source_dir: String, api_default: String) -> String:
 		dir.list_dir_end()
 	return best
 
-func _api_file(gext_dir: String, api: String) -> String:
-	return gext_dir.path_join("extension_api-%s.json" % api.replace(".", "-"))
-
 ## CMakeLists 里钉的 GODOTCPP_API_VERSION 默认值(无则 "")
 func _cmake_api_default(source_dir: String) -> String:
 	var p: String = _host._abs(source_dir).path_join("CMakeLists.txt")
@@ -398,7 +439,7 @@ func _cmake_api_default(source_dir: String) -> String:
 func _has_snapshot(source_dir: String, api: String) -> bool:
 	if api == "":
 		return false
-	return FileAccess.file_exists(_api_file(_host._abs(source_dir).path_join("godot-cpp/gdextension"), api))
+	return FileAccess.file_exists(_api_file(GDExtensionProbeTool.godot_cpp_abs(ProjectSettings.globalize_path("res://").simplify_path()).path_join("gdextension"), api))
 
 ## 编译缓存工具(ccache): 存在即用, 不存在就静默跳过 —— 纯加速选项, 不改变构建结果。
 static func _ccache_exe() -> String:

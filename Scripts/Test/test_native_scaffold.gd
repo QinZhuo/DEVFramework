@@ -1,7 +1,7 @@
 extends TestCase
 
-## 零配置骨架的契约: 只要 gdextension/src 下有 .cpp, 构建脚本就能补齐
-## CMakeLists / generated/sources.cmake / generated/register_types.cpp / *.gdextension。
+## 零配置骨架的契约: 只要 addons/<插件>/Native/src 下有 .cpp, 构建脚本就能补齐
+## .godot/gdextension_build/src/ 下的 CMakeLists 与 generated/*, 以及插件自己的 *.gdextension。
 ##
 ## 单独测渲染函数 + 临时目录落地(不碰真实工程), 因为这层一旦出错会写坏别人的仓库。
 
@@ -107,22 +107,22 @@ func test_filter_targets_by_plugin() -> void:
 	assert_eq(REBUILD.filter_targets(targets, "nope").size(), 0, "不存在的名字 → 空(调用方据此报错)")
 
 
-## 单插件源清单: 路径要能相对 gdextension/generated/ 解析(.. 回到项目根再进插件目录)。
+## 单插件源清单: CMakeLists 不在项目资源树里, 所以必须用项目根绝对路径拼。
 func test_render_plugin_sources() -> void:
 	var text: String = SCAFFOLD.render_plugin_sources("probe", PackedStringArray(["a.cpp", "sub/b.cpp"]), "/addons/A/Native/src")
 	assert_true(text.contains("set(PROBE_SOURCES"), "变量名必须是 <TARGET>_SOURCES")
-	assert_true(text.contains("${CMAKE_CURRENT_SOURCE_DIR}/../addons/A/Native/src/a.cpp"), "绝对/相对拼法要一致")
+	assert_true(text.contains("${DEV_PROJECT_ROOT}/addons/A/Native/src/a.cpp"), "用项目根绝对路径拼")
 	assert_true(text.contains("sub/b.cpp"), "子目录也要覆盖")
 
 
 ## 自带入口(手写 register_types.cpp)时不能再挂生成的入口文件, 否则符号定义两次。
 func test_render_cmake_multi_entry_switch() -> void:
 	var p_own := [{"target": "own", "src_res": "/addons/O/Native/src", "native_res": "/addons/O/Native", "with_entry": false}]
-	var text: String = SCAFFOLD.render_cmake_multi(p_own, "4.7")
+	var text: String = SCAFFOLD.render_cmake_multi(p_own, "4.7", "D:/P")
 	assert_false(text.contains("own_register_types.cpp"), "自带入口时不得引用生成的入口")
 	assert_true(text.contains("add_library(own SHARED ${OWN_SOURCES})"), "只用源清单")
 	var p_gen := [{"target": "gen", "src_res": "/addons/G/Native/src", "native_res": "/addons/G/Native"}]
-	assert_true(SCAFFOLD.render_cmake_multi(p_gen, "4.7").contains("gen_register_types.cpp"), "默认应挂生成的入口")
+	assert_true(SCAFFOLD.render_cmake_multi(p_gen, "4.7", "D:/P").contains("gen_register_types.cpp"), "默认应挂生成的入口")
 
 
 ## 骨架幂等 + 不覆盖手写文件。
@@ -138,15 +138,15 @@ func test_ensure_project_idempotent_and_respects_handwritten() -> void:
 	assert_true((r1.get("created", []) as Array).size() > 0, "首次应生成骨架")
 	var r2: Dictionary = SCAFFOLD.ensure_project(abs, "4.7", false)
 	assert_true((r2.get("created", []) as Array).is_empty(), "第二次运行不应再写任何文件(幂等)")
-	assert_false(FileAccess.file_exists(abs.path_join("gdextension/generated/P_register_types.cpp")),
+	assert_false(FileAccess.file_exists(abs.path_join(".godot/gdextension_build/src/generated/P_register_types.cpp")),
 			"插件自带 register_types.cpp 时不应再生成入口")
 	# 手写 CMakeLists(无生成标记) → **直接接管**(统一构建规则), 且**不再生成 .bak**
 	var hand := "# my own build\nadd_library(P SHARED x)\n"
-	_write(abs.path_join("gdextension/CMakeLists.txt"), hand)
+	_write(abs.path_join(".godot/gdextension_build/src/CMakeLists.txt"), hand)
 	SCAFFOLD.ensure_project(abs, "4.7", false)
-	assert_true(FileAccess.get_file_as_string(abs.path_join("gdextension/CMakeLists.txt")).contains("DEVFramework 生成"),
+	assert_true(FileAccess.get_file_as_string(abs.path_join(".godot/gdextension_build/src/CMakeLists.txt")).contains("DEVFramework 生成"),
 			"接管后应换成统一生成的构建文件")
-	assert_false(FileAccess.file_exists(abs.path_join("gdextension/CMakeLists.handwritten.bak")),
+	assert_false(FileAccess.file_exists(abs.path_join(".godot/gdextension_build/src/CMakeLists.handwritten.bak")),
 			"不应再生成 .handwritten.bak 备份(版本库已有历史)")
 	_clean_probe()
 
@@ -157,11 +157,11 @@ func test_render_cmake_multi() -> void:
 		{"target": "alpha", "src_res": "/addons/A/Native/src", "native_res": "/addons/A/Native"},
 		{"target": "beta", "src_res": "/addons/B/Native/src", "native_res": "/addons/B/Native"},
 	]
-	var text: String = SCAFFOLD.render_cmake_multi(plugins, "4.7")
+	var text: String = SCAFFOLD.render_cmake_multi(plugins, "4.7", "D:/Proj")
 	assert_eq(text.count("add_subdirectory"), 1, "godot-cpp 只能引入一次(共享构建树)")
 	assert_true(text.contains("add_library(alpha SHARED"), "alpha 目标")
 	assert_true(text.contains("add_library(beta SHARED"), "beta 目标")
-	assert_true(text.contains("/addons/A/Native") and text.contains("/addons/B/Native"), "各插件产物目录")
+	assert_true(text.contains("${DEV_PROJECT_ROOT}/addons/A/Native") and text.contains("${DEV_PROJECT_ROOT}/addons/B/Native"), "各插件产物目录")
 	# 多扩展同进程: 必须隐藏非入口符号, 否则 godot-cpp 的 inline weak 符号互相抢占
 	assert_true(text.contains("CMAKE_CXX_VISIBILITY_PRESET hidden"), "必须隐藏符号可见性")
 	assert_true(text.contains("add_subdirectory"), "引入 godot-cpp")
@@ -194,13 +194,13 @@ func test_ensure_project_multi_plugin() -> void:
 	assert_eq(plugins.size(), 2, "应发现 2 个原生插件")
 	assert_eq((r.get("conflicts", []) as Array).size(), 0, "无同名类")
 
-	var cmake := abs.path_join("gdextension/CMakeLists.txt")
+	var cmake := abs.path_join(".godot/gdextension_build/src/CMakeLists.txt")
 	assert_true(FileAccess.file_exists(cmake), "项目级构建区应生成 CMakeLists")
 	var text := FileAccess.get_file_as_string(cmake)
 	assert_eq(text.count("add_subdirectory"), 1, "godot-cpp 只编一次")
 	assert_eq(text.count("add_library("), 2, "两个插件两个 target")
-	assert_true(FileAccess.file_exists(abs.path_join("gdextension/generated/A_sources.cmake")), "A 的源清单")
-	assert_true(FileAccess.file_exists(abs.path_join("gdextension/generated/B_register_types.cpp")), "B 的注册表")
+	assert_true(FileAccess.file_exists(abs.path_join(".godot/gdextension_build/src/generated/A_sources.cmake")), "A 的源清单")
+	assert_true(FileAccess.file_exists(abs.path_join(".godot/gdextension_build/src/generated/B_register_types.cpp")), "B 的注册表")
 	assert_true(FileAccess.file_exists(abs.path_join("addons/A/Native/A.gdextension")), "A 的声明")
 	# 插件源码不得被搬走
 	assert_true(FileAccess.file_exists(abs.path_join("addons/A/Native/src/node.cpp")), "源码留在插件目录")

@@ -5,11 +5,11 @@
 # 加密导出模板产物（export_templates/）**必须入库**：
 # 工作流是 Windows 编 Windows 模板 → 提交 → Mac 编 macOS 模板 → 提交 → 回 Windows 一键导出两个平台。
 # 不入库的话另一台机器上没有模板，导出会直接失败。
-# GDExtension 开发目录（gdextension/：C++ 源码 + CMakeLists + godot-cpp submodule）
-# 构建缓存与中间产物统一由工具放在 res://.godot/gdextension_build/（已随 .godot/ 忽略），不入库
-# godot-cpp 以 git submodule 引入（gdextension/godot-cpp/），
-# 固定 commit 于官方仓库，内部文件不直接纳入本仓库管理
-# （克隆后执行: git submodule update --init）
+# GDExtension：C++ 源码在 addons/<插件>/Native/src/，最终产物在同一 Native/ 目录（都要入库）。
+# 项目特有的构建中间产物（CMakeLists.txt、generated/*.cmake）由工具生成在
+# res://.godot/gdextension_build/src/ —— 已随 .godot/ 忽略，不入库，删掉会自动重建
+# godot-cpp **不在本仓库内**：它是与 ../godot_source 同级的共享目录（项目外的 ../godot-cpp），
+# 由 DEVFramework 的 GDExtension 构建工具按绝对路径引入，三项目共用一份
 
 # addons/DEVFramework/Native/ 是发布目录（框架级共享原生库）：
 # 带平台后缀的动态库（.macos.debug.arm64 等）必须提交，用户拿到即用

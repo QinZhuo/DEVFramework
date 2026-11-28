@@ -2,9 +2,8 @@
 class_name GDExtensionRebuild
 extends EditorScript
 
-const KEY_UPDATE_SUBMODULE := "dev_framework/gdextension_build/auto_update_submodule"
-const KEY_RELOAD_EDITOR := "dev_framework/gdextension_build/auto_reload_editor"
-const KEY_SYNC_GDEXT := "dev_framework/gdextension_build/sync_gdextension"   # 部署后把实盘产物路径回写 *.gdextension([libraries])
+## 三条行为都是"恒开": 同步 godot-cpp / 回写 .gdextension 声明 / 构建后重载编辑器。
+## 关掉任何一条只会留下一个"编完了但没生效"的状态, 没有合理用途 —— 故不留设置项。
 
 static var _me: GDExtensionRebuild   # 异步构建期间持有自身(菜单调用方不持有实例)
 
@@ -23,6 +22,7 @@ var _stall_killed := false  # 已自动终止卡死进程树
 var _synced: Array[String] = []   # 本次运行同步的声明条目(最终摘要展示)
 var _build_types: Array[String] = []   # 本次实际要构建的构建类型(由配置决定, 部署保活/清理据此收敛)
 var _plugin_filter := "all"   # 只构建某个原生目标(插件 target 名); "all"/"" = 全部
+var _reload_after_build := true   # 构建成功后是否自动重载编辑器(CLI/headless 由 build_now 的 restart 决定)
 
 # 四个实现切片(@tool + RefCounted, 不是菜单脚本): 只由 _init_tools() 惰性装配。
 var _probe: GDExtensionProbeTool
@@ -45,6 +45,8 @@ func _run() -> void:
 	_log("━━━━ GDExtension 一键构建 ━━━━")
 	# 零配置: gdextension/src 下只要有 .cpp, 就把 CMakeLists / godot-cpp / 自动注册 /…
 	_cmake._ensure_scaffold()
+	# 顺手清掉源目录已不存在的旧缓存(改名/挪工程后会留下几百 MB 死缓存)
+	_cmake._prune_orphan_caches()
 	_state_write("构建进行中: 定位扩展…")
 	var loc := _probe._locate()
 	if loc.is_empty():
@@ -68,9 +70,8 @@ func _run() -> void:
 	# 编译器 PATH 引导: 编辑器进程常不带 MinGW, 探测常见安装并注入本次进程环境
 	_cmake._ensure_toolchain_env()
 	# 自动同步 godot-cpp(仅当本地缺少所需绑定快照时才走网络, 避免每次拉取/全量重建)
-	if _opt(KEY_UPDATE_SUBMODULE, true):
-		_state_write("构建进行中: 同步 godot-cpp…")
-		await _cmake._sync_godot_cpp(source_dir)
+	_state_write("构建进行中: 同步 godot-cpp…")
+	await _cmake._sync_godot_cpp(source_dir)
 	# 双版本 × 架构依次: 配置 → 编译 → 部署验证 (当前编辑器类型+本机架构先行, 编辑器尽快可用)
 	var info: Dictionary = loc.get("info")
 	var gdext_by_target: Dictionary = loc.get("gdext_by_target", {})
@@ -86,7 +87,7 @@ func _run() -> void:
 		var out_dir := String(tg.get("out_dir", ""))
 		var target_res := String(tg.get("artifact"))
 		_log("──── %s / %s / %s ────" % [tgt, type, arch])
-		var build_dir := _cmake._pick_build_dir(source_dir, type, arch)
+		var build_dir := _cmake._pick_build_dir(type, arch)
 		if build_dir.is_empty():
 			return _finish()
 		_state_write("构建进行中(%s.%s): 配置 CMake…" % [type, arch])
@@ -128,10 +129,7 @@ func _run() -> void:
 		var uni := _deploy._lipo_merge(odir, tname, btype, files)
 		if uni != "":
 			done.append(uni)
-			if _opt(KEY_SYNC_GDEXT, true):
-				_deploy._gdext_adopt_universal(gd, platform, btype, uni)
-			else:
-				_log("警告: 声明未指向 universal(%s.%s), 请切换 %s.%s.universal 键或开启 sync_gdextension。" % [btype, btype, platform, btype])
+			_deploy._gdext_adopt_universal(gd, platform, btype, uni)
 			continue
 		for f in files:
 			var fname := String(f)
@@ -140,10 +138,7 @@ func _run() -> void:
 			if fa == "":
 				fa = _probe._arch()
 			var canon := _probe._canonical_file(tname, btype, fa)
-			if _opt(KEY_SYNC_GDEXT, true):
-				_deploy._gdext_sync(gd, _probe._abs_to_res(odir).path_join(fname), platform, btype, fname, canon)
-			else:
-				_deploy._gdext_verify(gd, platform, btype, fname)
+			_deploy._gdext_sync(gd, _probe._abs_to_res(odir).path_join(fname), platform, btype, fname, canon)
 	# 终清: 逐插件清理(白名单取并集, 绝不跨插件误删)
 	_deploy._final_cleanup(targets, gdext_by_target)
 	var elapsed := (Time.get_ticks_msec() - _start_ms) / 1000.0
@@ -153,7 +148,7 @@ func _run() -> void:
 	var summary := "构建成功(%s, 用时 %.1fs)\n产物: %s\n日志: res://.godot/gdextension_build/build.log" % [" + ".join(types_txt), elapsed, ", ".join(done)]
 	if not _synced.is_empty():
 		summary += "\n声明同步: " + ", ".join(_synced)
-	if _opt(KEY_RELOAD_EDITOR, true):
+	if _reload_after_build:
 		summary += "\n下一步: 2 秒后自动重载当前项目。"
 	else:
 		summary += "\n下一步: 项目→重新加载当前项目 生效。"
@@ -161,7 +156,7 @@ func _run() -> void:
 	_state_write("构建完成(用时 %.1fs)" % elapsed)
 	_log("构建完成。")
 	_toast("GDExtension 构建成功(用时 %.1fs)" % elapsed)
-	if _opt(KEY_RELOAD_EDITOR, true):
+	if _reload_after_build:
 		_log("2 秒后自动重载当前项目使新扩展生效……")
 		await _proc._restart_editor()
 	else:
@@ -171,12 +166,10 @@ func _run() -> void:
 ## 跑完整流程并等它结束: {ok, summary, state}。
 static func build_now(restart := false, plugin := "all") -> Dictionary:
 	var started := int(Time.get_unix_time_from_system())
-	var prev_reload := bool(ProjectSettings.get_setting(KEY_RELOAD_EDITOR, true))
-	ProjectSettings.set_setting(KEY_RELOAD_EDITOR, restart)
 	var inst := GDExtensionRebuild.new()
 	inst._plugin_filter = plugin
+	inst._reload_after_build = restart
 	await inst._run()
-	ProjectSettings.set_setting(KEY_RELOAD_EDITOR, prev_reload)
 	var summary := FileTool.read_text(SUMMARY_PATH)
 	# 摘要必须是**本次**构建写的: 卡死/异常退出时旧摘要还留在盘上,
 	var ts := 0
@@ -286,9 +279,6 @@ static func parse_target_outputs(text: String, cmake_dir_abs: String) -> Diction
 
 static func filter_targets(targets: Array, plugin: String) -> Array:
 	return GDExtensionProcessTool.filter_targets(targets, plugin)
-
-func _opt(key: String, def_val: bool) -> bool:
-	return bool(ProjectSettings.get_setting(key, def_val))
 
 func _res(p: String) -> String:
 	return FileTool.to_res_path(p)

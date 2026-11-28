@@ -4,8 +4,12 @@ extends RefCounted
 
 ## 原生工程骨架自动生成 —— 目标是"项目里只要有 gdextension/src/*.cpp, 构建脚本就能跑起来"。
 
+const GODOT_CPP_DIR_NAME := "godot-cpp"
 const MARKER := "由 DEVFramework 生成"
 const GEN_DIR := "generated"
+## 构建中间产物的落点(相对项目根): .godot/ 下, 引擎与 git 都当缓存。
+const BUILD_ZONE_REL := ".godot/gdextension_build/src"
+const SRC_DIR := "src"
 
 # 纯渲染函数(无副作用, 可单测)
 
@@ -41,10 +45,20 @@ static func render_register_types(classes: Array, target: String, api_hint := ""
 	out += "\treturn init_obj.init();\n}\n}\n"
 	return out
 
-static func render_cmake_multi(plugins: Array, api_default: String) -> String:
+static func render_cmake_multi(plugins: Array, api_default: String, project_abs := "") -> String:
+	var root := project_abs
+	if root == "":
+		root = ProjectSettings.globalize_path("res://").simplify_path()
+	root = root.replace("\\", "/").trim_suffix("/")
 	var out := "# %s: 每个原生插件一个 target, 共用一份 godot-cpp 构建\n" % MARKER
 	out += "cmake_minimum_required(VERSION 3.17)\n\n"
 	out += "project(dev_native LANGUAGES CXX)\n\n"
+	# 本文件在 <项目>/.godot/gdextension_build/src/ —— 项目特有的构建中间产物都住在这里,
+	# 不进版本库、不占项目目录。源码与最终产物仍在项目里, 所以项目根要写成绝对路径。
+	out += "set(DEV_PROJECT_ROOT \"%s\" CACHE PATH \"Godot 项目根\")\n\n" % root
+	out += "# 共享 godot-cpp 路径(项目外); 允许 -DGODOTCPP_SHARED_DIR 覆盖\n"
+	out += "if(NOT DEFINED GODOTCPP_SHARED_DIR)\n\tset(GODOTCPP_SHARED_DIR \"%s\")\nendif()\n" % root.get_base_dir().path_join(GODOT_CPP_DIR_NAME)
+	out += "get_filename_component(GODOTCPP_SHARED_DIR \"${GODOTCPP_SHARED_DIR}\" REALPATH)\n\n"
 	out += "if(NOT DEFINED GODOTCPP_API_VERSION)\n\tset(GODOTCPP_API_VERSION \"%s\")\nendif()\n\n" % api_default
 	out += "# 多扩展同进程加载: 必须隐藏非入口符号, 否则 godot-cpp 的 inline weak 符号会互相抢占\n"
 	out += "# (interposing), 表现为某个扩展把另一个扩展的函数指针覆盖成空 → 崩在 _bind_methods。\n"
@@ -52,18 +66,21 @@ static func render_cmake_multi(plugins: Array, api_default: String) -> String:
 	out += "# 性能: 仅本机架构开 -march=native(允许自动向量化); fp 融合关掉, 保证与 GDScript 结果 bit 级一致\n"
 	out += "# 交叉/多架构必须禁用: native 按**主机** CPU 展开(arm64 主机 → -march=apple-m1), 目标却是\n"
 	out += "# x86_64 时 clang 直接 unknown target CPU 'apple-m1'。\n"
-	out += "# 去掉 .dll 里的绝对构建路径: __FILE__ 会把 D:/Work/.../QZ 这样的本机路径写进 .rdata;\n"
-	out += "# -ffile-prefix-map 把源码目录改写成 /build, 泄漏面归零(GCC 8+ / Clang 10+)。\n"
+	out += "# 去掉 .dll 里的绝对构建路径: __FILE__ 会把本机路径写进 .rdata;\n"
+	out += "# -ffile-prefix-map 把源码目录改写成 /build 与 /godot-cpp, 泄漏面归零(GCC 8+ / Clang 10+)。\n"
 	out += "if(NOT MSVC)\n"
 	out += "\tadd_compile_options(-ffp-contract=off)\n"
-	out += "\tget_filename_component(_dev_src_root \"${CMAKE_SOURCE_DIR}/..\" REALPATH)\n"
+	out += "\tget_filename_component(_dev_src_root \"${DEV_PROJECT_ROOT}\" REALPATH)\n"
 	out += "\tadd_compile_options(-ffile-prefix-map=${_dev_src_root}=/build)\n"
+	out += "\tadd_compile_options(-ffile-prefix-map=${GODOTCPP_SHARED_DIR}=/godot-cpp)\n"
 	out += "\tset(_dev_archs \"${CMAKE_OSX_ARCHITECTURES}\")\n"
 	out += "\tif(NOT _dev_archs)\n\t\tset(_dev_archs \"${CMAKE_HOST_SYSTEM_PROCESSOR}\")\n\tendif()\n"
 	out += "\tif(NOT _dev_archs MATCHES \";\" AND _dev_archs STREQUAL CMAKE_HOST_SYSTEM_PROCESSOR)\n"
 	out += "\t\tadd_compile_options(-march=native)\n\tendif()\n"
 	out += "endif()\n\n"
-	out += "add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/godot-cpp ${CMAKE_CURRENT_BINARY_DIR}/godot-cpp)\n\n"
+	# godot-cpp 放在**项目外**共享(与 ../godot_source 同一套约定), 用绝对路径引入:
+	# 不进 git、不占项目目录、三份合成一份。
+	out += "add_subdirectory(\"${GODOTCPP_SHARED_DIR}\" \"${CMAKE_CURRENT_BINARY_DIR}/godot-cpp\")\n\n"
 	for p in plugins:
 		var t := String(p.get("target", ""))
 		if t == "":
@@ -79,24 +96,24 @@ static func render_cmake_multi(plugins: Array, api_default: String) -> String:
 			out += "add_library(%s SHARED ${%s_SOURCES})\n" % [t, t.to_upper()]
 		out += "target_link_libraries(%s PRIVATE godot-cpp)\n" % t
 		out += "set_target_properties(%s PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)\n" % t
-		out += "if(NOT MSVC)\n\ttarget_compile_options(%s PRIVATE -ffp-contract=off)\n\ttarget_compile_options(%s PRIVATE -ffile-prefix-map=${_dev_src_root}=/build)\nendif()\n" % [t, t]
+		out += "if(NOT MSVC)\n\ttarget_compile_options(%s PRIVATE -ffp-contract=off)\n\ttarget_compile_options(%s PRIVATE -ffile-prefix-map=${_dev_src_root}=/build)\n\ttarget_compile_options(%s PRIVATE -ffile-prefix-map=${GODOTCPP_SHARED_DIR}=/godot-cpp)\nendif()\n" % [t, t, t]
 		# 不设 PREFIX: 全平台统一 lib 前缀(官方模板/CMake 默认), 与规范名保持同前缀
 
 		out += "# 产物直出到该插件自己的 Native 目录(声明就在旁边, 引擎直接加载)\n"
 		out += "set_target_properties(%s PROPERTIES\n" % t
 		for kind in ["LIBRARY", "RUNTIME", "ARCHIVE"]:
-			out += "\t%s_OUTPUT_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/..%s\n" % [kind, native_res]
+			out += "\t%s_OUTPUT_DIRECTORY ${DEV_PROJECT_ROOT}%s\n" % [kind, native_res]
 		out += ")\n\n"
 		if src_res == "":
 			out += "# 警告: 该插件未提供源码目录\n\n"
 	return out
 
-## 单个插件的源清单: 本文件在 gdextension/generated/, 所以用 ../<插件 Native/src> 定位。
+## 单个插件的源清单: 全部用项目根绝对路径拼(本文件不在项目资源树里, 无法用相对路径)。
 static func render_plugin_sources(target: String, rel_paths: PackedStringArray, src_res: String) -> String:
 	var out := "# %s: %s 的源文件清单(每次构建刷新, 请勿手改)\n" % [MARKER, target]
 	out += "set(%s_SOURCES\n" % target.to_upper()
 	for p in rel_paths:
-		out += "\t\"${CMAKE_CURRENT_SOURCE_DIR}/..%s/%s\"\n" % [src_res, p]
+		out += "\t\"${DEV_PROJECT_ROOT}%s/%s\"\n" % [src_res, p]
 	return out + ")\n"
 
 ## 跨插件类名冲突: 两个 GDCLASS 同名会让引擎在加载时报难以定位的错, 这里提前判出。
@@ -203,21 +220,17 @@ static func _header_for(root_abs: String, rel: String) -> String:
 # 落地(只补缺失项)
 
 ## 该目录是不是"共享过来的"(junction / symlink)。
+## 用 DirAccess.is_link: 它对 Windows junction 同样返回 true(实测 4.7.2), 且不需要
+## 起子进程探测 —— 旧实现走 `cmd /c dir /AL`, 传 globalize_path 给出的正斜杠路径时
+## cmd 报「参数格式不正确 - Work」并返回 1, junction 全被判成普通目录, 归属过滤失效,
+## 结果是每个项目都把 junction 进来的别人的插件重编一遍。
 static func is_shared_dir(abs_path: String) -> bool:
 	if abs_path == "":
 		return false
-	if OS.get_name() != "Windows":
-		var o: Array = []
-		return OS.execute("sh", PackedStringArray(["-c", "test -L '%s'" % abs_path]), o) == 0
-	var out: Array = []
-	if OS.execute("cmd", PackedStringArray(["/c", "dir", "/AL", abs_path.get_base_dir()]), out, true) != 0:
+	var d := DirAccess.open(abs_path)
+	if d == null:
 		return false
-	var leaf := abs_path.get_file()
-	for line in out:
-		var s := String(line)
-		if s.contains(leaf) and (s.contains("<JUNCTION>") or s.contains("<SYMLINKD>")):
-			return true
-	return false
+	return d.is_link(abs_path)
 
 static func discover_plugins(project_abs: String) -> Array:
 	var out: Array = []
@@ -269,10 +282,12 @@ static func ensure_project(project_abs: String, api_default: String, fetch_deps 
 	var created: Array[String] = []
 	if plugins.is_empty():
 		return {"created": created, "plugins": [], "conflicts": []}
-	var build_abs := project_abs.path_join("gdextension")
-	if fetch_deps and not FileAccess.file_exists(build_abs.path_join("godot-cpp/SConstruct")):
-		if _fetch_godot_cpp(build_abs, log_fn):
-			created.append("gdextension/godot-cpp")
+	# 构建中间产物(CMakeLists + generated/*.cmake)全部住 res://.godot/gdextension_build/src/:
+	# 这些文件每个项目一份、且每次构建都会刷新 —— 属于缓存, 不该占项目目录、更不该进版本库。
+	var build_abs := project_abs.path_join(".godot").path_join("gdextension_build").path_join(SRC_DIR)
+	# godot-cpp 走**项目外共享**: 不再克隆进项目(gdextension/godot-cpp 会变成遗留副本)。
+	if fetch_deps and not _cpp_ready(project_abs):
+		_fetch_godot_cpp(project_abs, log_fn)
 	# 构建规则统一: 所有项目的 CMakeLists 都由这里生成(带 MARKER), 手写的那份**直接接管**。
 	var cmake_path := build_abs.path_join("CMakeLists.txt")
 	var own := true
@@ -301,10 +316,10 @@ static func ensure_project(project_abs: String, api_default: String, fetch_deps 
 		if own:
 			if _write_if_changed(gen_abs.path_join("%s_sources.cmake" % target),
 					render_plugin_sources(target, scan_sources(src_abs), src_res)):
-				created.append("%s/%s_sources.cmake" % [GEN_DIR, target])
+				created.append("%s/%s/%s_sources.cmake" % [BUILD_ZONE_REL, GEN_DIR, target])
 			if gen_entry and _write_if_changed(gen_abs.path_join("%s_register_types.cpp" % target),
 					render_register_types(classes, target, api_default)):
-				created.append("%s/%s_register_types.cpp" % [GEN_DIR, target])
+				created.append("%s/%s/%s_register_types.cpp" % [BUILD_ZONE_REL, GEN_DIR, target])
 		# src/ 加 .gdignore: 源码不必进编辑器面板(也不该被当资源扫)。
 		var gi := src_abs.path_join(".gdignore")
 		if not FileAccess.file_exists(gi):
@@ -317,8 +332,8 @@ static func ensure_project(project_abs: String, api_default: String, fetch_deps 
 		cmake_plugins.append({"target": target, "src_res": src_res, "native_res": native_res,
 				"with_entry": gen_entry})
 
-	if own and _write_if_changed(cmake_path, render_cmake_multi(cmake_plugins, api_default)):
-		created.append("gdextension/CMakeLists.txt")
+	if own and _write_if_changed(cmake_path, render_cmake_multi(cmake_plugins, api_default, project_abs)):
+		created.append("%s/CMakeLists.txt" % BUILD_ZONE_REL)
 	return {"created": created, "plugins": plugins, "conflicts": find_class_conflicts(plugins)}
 
 ## 绝对路径 -> "/addons/X/Native/src" 形式(供 CMake 用…
@@ -340,19 +355,26 @@ static func _write_if_changed(path: String, text: String) -> bool:
 	FileTool.atomic_write_text(path, text)
 	return true
 
-## godot-cpp 获取: 浅克隆到 gdextension/godot-cpp(不入库, 已在 .gitignore 里)。
-static func _fetch_godot_cpp(root_abs: String, log_fn: Callable) -> bool:
-	var gcpp := root_abs.path_join("godot-cpp")
+## 共享 godot-cpp(项目同级)的绝对路径。
+static func _cpp_abs(project_abs: String) -> String:
+	return project_abs.replace("\\", "/").trim_suffix("/").get_base_dir().path_join(GODOT_CPP_DIR_NAME)
+
+static func _cpp_ready(project_abs: String) -> bool:
+	return FileAccess.file_exists(_cpp_abs(project_abs).path_join("SConstruct"))
+
+## godot-cpp 获取: 浅克隆到**项目外**的共享位置(../godot-cpp), 与 ../godot_source 同一套约定。
+static func _fetch_godot_cpp(project_abs: String, log_fn: Callable) -> bool:
+	var gcpp := _cpp_abs(project_abs)
+	if DirAccess.dir_exists_absolute(gcpp) and not FileAccess.file_exists(gcpp.path_join("SConstruct")):
+		DirAccess.remove_absolute(gcpp)   # 空/半残目录挡路: 清掉再克隆
+	_note(log_fn, "共享 godot-cpp 未就绪(%s), 浅克隆中(需要网络)…" % gcpp)
 	var out: Array = []
-	if DirAccess.dir_exists_absolute(gcpp) and DirAccess.open(gcpp) != null and DirAccess.open(gcpp).get_files().is_empty():
-		DirAccess.remove_absolute(gcpp)   # 空目录挡路: 清掉再克隆
-	_note(log_fn, "godot-cpp 未就绪, 浅克隆中(需要网络)…")
 	if OS.execute("git", ["clone", "--depth", "1", "https://github.com/godotengine/godot-cpp", gcpp], out) != 0:
-		_note(log_fn, "自动获取失败: 请手动执行 `git clone --depth 1 https://github.com/godotengine/godot-cpp gdextension/godot-cpp`。")
+		_note(log_fn, "自动获取失败: 请手动执行 `git clone --depth 1 https://github.com/godotengine/godot-cpp ../godot-cpp`。")
 		for line in out:
 			_note(log_fn, String(line))
 		return false
-	_note(log_fn, "已克隆 godot-cpp(浅克隆, 后续由构建工具对齐版本)。")
+	_note(log_fn, "已克隆共享 godot-cpp: %s" % gcpp)
 	return true
 
 static func _note(log_fn: Callable, msg: String) -> void:

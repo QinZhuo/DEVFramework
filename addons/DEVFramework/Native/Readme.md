@@ -9,7 +9,9 @@ C++ 能力集中在一个共享扩展（`devframework`）：GDScript 侧统一�
 | `Native/devframework.gdextension` | 扩展描述：`entry_symbol` 与各平台产物路径 |
 | `Native/src/register_types.cpp` | 注册原生类（`GDREGISTER_CLASS`），只在 SCENE 初始化层生效 |
 | `Native/src/ecs_core.h` | `ECSCore` 的 C++ 实现（SoA 列存储） |
-| `gdextension/` | 构建区：CMakeLists、godot-cpp、`generated/`；源码目录是各插件的 `<plugin>/Native/src` |
+| 构建中间产物 | `res://.godot/gdextension_build/src/`（CMakeLists + `generated/*.cmake`，每次构建刷新，**不进版本库**） |
+| 构建缓存/日志 | `res://.godot/gdextension_build/<平台-架构-类型>/`（`build.log`、`last_build.txt`、`state.txt`） |
+| godot-cpp | **项目外**的 `../godot-cpp/`（与 `../godot_source` 同级，三项目共用一份，无需 submodule） |
 
 ```gdscript
 if not FrameworkNative.is_extension_loaded(&"ECSCore"):
@@ -33,3 +35,44 @@ FrameworkNative.refresh_all()                   # 换库 / 重编后全清
 4. `debug` 条目实际指向 release 产物（`windows.debug` / `macos.debug` 都写的是 release 文件名），用 debug 模板跑也拿不到带调试符号的库；`linux` 两个条目已声明，但目录里没有对应 `.so`。
 5. 失败是 `push_error` 而不是警告：检查 `compatibility_minimum`（4.3）、`entry_symbol`（`devframework_library_init`）与产物是否匹配当前平台/架构。
 6. 类名与方法名是硬契约：GDScript 侧靠 `required_methods` 列表校验，改 C++ 方法签名不更新这份清单会在运行时炸；新增类必须写进 `register_types.cpp` 的 `GDREGISTER_CLASS`，否则 `ClassDB` 里没有。`register_types.h` 里还留着旧入口声明 `initialize_dev_module`（与实际入口名不符），一律以源码和实际文件名为准。
+
+
+## 构建入口
+
+三种入口走同一份实现（`GDExtensionRebuild`）：
+
+| 入口 | 用法 | 适合 |
+|---|---|---|
+| MCP 工具 | `build_native`（`action=status` 只比时间戳 / `action=build` 必带 `plugin=<target>`，`restart=true` 完成后自动重载） | AI / 自动化，改完 C++ 的首选 |
+| 编辑器菜单 | 项目 → 工具 → EditorScript → `GDExtensionRebuild` | 人手点一下（构建全部 target） |
+| 原始 CMake | 下面两行 + 按 `[libraries]` 手动改名 | 排障 |
+
+```bash
+# 构建中间产物由工具生成在 .godot 下; godot-cpp 在项目同级(../godot-cpp), 首次使用会自动浅克隆
+cmake -S .godot/gdextension_build/src -B .godot/gdextension_build/gdextension-windows-x86_64-release \
+      -G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=Release -DGODOTCPP_API_VERSION:STRING=4.7
+cmake --build .godot/gdextension_build/gdextension-windows-x86_64-release --config Release --target devframework
+```
+
+`-DGODOTCPP_API_VERSION` 可省略（CMakeLists 默认取引擎版本）。这条链路上**没有任何项目设置项**：源码位置、构建类型、并行度、超时全部内置。
+
+## 产物命名
+
+CMake 的 `*_OUTPUT_DIRECTORY` 已把库直出到 `addons/DEVFramework/Native/`，但**链接器直出的是默认名**，必须改成 `.gdextension` 声明的规范名：
+
+| 平台 | 默认名 | 规范名 |
+|---|---|---|
+| Windows | `devframework.dll` | `libdevframework.windows.release.x86_64.dll` |
+| macOS | `libdevframework.dylib` | `libdevframework.macos.release.universal.dylib` |
+| Linux | `libdevframework.so` | `libdevframework.linux.release.x86_64.so` |
+
+规范名规则 `lib<target>.<平台>.<debug|release>.<架构>.<ext>`；唯一硬约束是 `[libraries]` 与磁盘文件名一字不差。编辑器一键构建会自动改名。
+**不要在 CMakeLists 里加 `OUTPUT_NAME` 去直接产出规范名**：部署工具靠"默认名 + 本次链接时间"识别新产物，改了会让探测失效。
+
+## 坑
+
+1. 引擎只在启动时加载 `.gdextension`：部署后必须重启编辑器（或项目 → 重新加载当前项目）才生效；Windows 上编辑器锁住已加载的 dll，覆盖失败时工具会打印手动复制指引。
+2. 项目同级的 `../godot-cpp` 不存在时无法构建（构建工具会自动浅克隆；也可手动 `git clone --depth 1 https://github.com/godotengine/godot-cpp ../godot-cpp`）。
+3. `build_native action=build` 必须指定 `plugin`（target 名，如 `devframework`）；只构建一个 target 时不要传 `all`，否则没改的插件也会被重链、产物时间戳跟着变。
+4. 过期检测：`action=status` 比较"该 target 自己的源码目录"与"该 target 自己的产物"时间戳，`test_framework_compile` 的 `test_native_library_is_fresh` 会在源码比库新时判红。
+5. 构建中间产物（`CMakeLists.txt`、`generated/*.cmake`）住在 `.godot/gdextension_build/src/`：**每个项目一份、每次构建刷新**，属于缓存，删掉也能自动重建；项目目录里只为最终产物（`Native/*.dll`）留位置。
