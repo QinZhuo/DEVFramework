@@ -3,7 +3,7 @@ class_name ExportTemplatePresetFilter
 extends EditorExportPlugin
 
 ## 导出时做三件事, 目标都是"用户不用去导出面板手填模板路径或密钥":
-## 1. 把 custom_template/release 指向本模块编好的模板;
+## 1. 把 custom_template/release 与 /debug 指向本模块编好的模板;
 ## 2. 把密钥临时注入进程环境变量 GODOT_SCRIPT_ENCRYPTION_KEY, 导出后撤回;
 ## 3. 模板缺失 / 预设不对 / 模板与密钥不一致时给出可读警告, 而不是让导出甩一句引擎原始错误。
 ##
@@ -26,8 +26,6 @@ extends EditorExportPlugin
 ## 所以 debug 槽位空着会让 项目→导出(Debug) 回落到官方模板(不加密), 这里一并接管。
 const OPTION_RELEASE := "custom_template/release"
 const OPTION_DEBUG := "custom_template/debug"
-## 警告挂靠的选项: 用引擎自己就有的这个选项, 避免再往 export_presets.cfg 里塞自定义键
-## (自己声明的选项会被引擎写进预设文件, editor_export.cpp:491-496 与 :119)
 
 ## 导出插件的 platform 名(get_os_name) → 本模块平台名。
 ## Windows Desktop 是 "Windows"(platform/windows/export/export.cpp:56)、 Linux 是 "Linux"(:46)、
@@ -50,7 +48,7 @@ func _supports_platform(p_platform):
 		return false
 	return OS_NAME_TO_PLATFORM.has(String(p_platform.get_os_name()).to_lower())
 
-## 覆写值: { "custom_template/release": <绝对路径> }
+## 覆写值: { "custom_template/release": <绝对路径>, "custom_template/debug": <同一路径> }
 ## 只在"本机就是目标平台"且模板已存在时覆写 —— 跨平台导出(在 Windows 上导 macOS)拿不到
 ## 本机编译的模板, 也不该去猜, 交给预设里原有的路径(editor_export_platform_pc.cpp:113-118:
 ## custom 路径不存在会直接判失败, 所以不能硬塞)。
@@ -60,7 +58,7 @@ func _get_export_options_overrides(p_platform) -> Dictionary:
 	var plat := String(OS_NAME_TO_PLATFORM.get(String(p_platform.get_os_name()).to_lower(), ""))
 	if plat == "" or plat != ExportTemplateBuildTool.host_platform():
 		return {}
-	var name := ExportTemplateDeployTool.file_name(plat, "template_release", ExportTemplateBuildTool.host_arch())
+	var name := ExportTemplateDeployTool.file_name(plat, ExportTemplateBuildTool.TARGET_LABEL, ExportTemplateBuildTool.host_arch())
 	if name == "":
 		return {}
 	var path := _abs_dir().path_join(name)
@@ -70,7 +68,7 @@ func _get_export_options_overrides(p_platform) -> Dictionary:
 		return {}
 	return {OPTION_RELEASE: path, OPTION_DEBUG: path}
 
-## 警告贴在 custom_template/release 上(编辑器 inspector 用 property warning 展示,
+## 警告贴在 custom_template/release 与 /debug 上(编辑器 inspector 用 property warning 展示,
 ## editor_export_preset.cpp:140-162), 同时进 can_export 的错误串
 ## (editor_export_platform.cpp:2550-2580) —— 这是导出前唯一能说话的钩子。
 func _get_export_option_warning(p_platform, p_option: String) -> String:
@@ -82,10 +80,10 @@ func _get_export_option_warning(p_platform, p_option: String) -> String:
 	var msgs: Array[String] = []
 	var overriding := false
 	if plat == ExportTemplateBuildTool.host_platform():
-		var name := ExportTemplateDeployTool.file_name(plat, "template_release", ExportTemplateBuildTool.host_arch())
+		var name := ExportTemplateDeployTool.file_name(plat, ExportTemplateBuildTool.TARGET_LABEL, ExportTemplateBuildTool.host_arch())
 		var path := _abs_dir().path_join(name)
 		if not FileAccess.file_exists(path):
-			msgs.append("加密导出模板尚未编译: 底部面板 ExportTemplate 里点「编译加密模板」, 否则这次导出用的是官方模板(未加密)。")
+			msgs.append("加密导出模板尚未编译: 项目→工具→EditorScript→「编译加密导出模板」点一下, 否则这次导出用的是官方模板(未加密)。")
 		else:
 			overriding = true
 			# 模板与当前密钥/引擎版本对不上: 导出会成功但游戏启动崩 MD5, 必须提前说
@@ -97,10 +95,10 @@ func _get_export_option_warning(p_platform, p_option: String) -> String:
 	# 只在"我们没有接管"时才提预设里的旧路径: 接管之后预设值根本不参与导出,
 	# 再报"旧模板失效"就是误报
 	if not overriding:
-		for p in ExportTemplateBuildTool.preset_template_paths():
+		for p in ExportTemplatePresetTool.template_paths():
 			if not FileAccess.file_exists(p):
 				msgs.append("预设里的 custom_template/release 指向已失效的旧模板: %s" % p)
-	var problem := ExportTemplateBuildTool.preset_problem()
+	var problem := ExportTemplatePresetTool.problem()
 	if problem != "":
 		msgs.append(problem)
 	return "\n".join(msgs)

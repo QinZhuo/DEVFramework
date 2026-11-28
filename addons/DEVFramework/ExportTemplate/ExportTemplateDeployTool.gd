@@ -20,9 +20,16 @@ const TARGET_SEGMENT := {"template_release": "release", "template_debug": "debug
 ## 模板体积下限(MB): 低于它基本等于链接失败或残留旧文件
 const MIN_TEMPLATE_MB := 10.0
 
-## 在 bin/ 里找本次构建产物: godot.<platform>.<target>.<arch>[.console].exe
-## console 产物两种写法都要认: SCons 出 ".console.", 官方模板是 "_console"
-## (editor_export_platform_pc.cpp:177-184 的 wrapper_extensions 两种都收)。
+## bin/ 里属于 <platform>/<target>/<arch> 的产物文件。返回 {main, console}, 找不到返回空字典。
+## - 精确到段边界: 只认 bin/godot.<platform>.<target>.<arch> 开头、后面紧跟 "." 或结束的文件名。
+##   否则同一平台带 .llvm / .double 后缀的另一套产物也会被当成本次的(实测本机 bin/ 里同时有
+##   godot.windows.template_release.x86_64.llvm.exe 与去掉 .llvm 的 .exe)。
+## - 取最新: 同名变体多条时按 mtime 取最新的一条。
+## - console 两种写法都认: SCons 出 ".console.", 官方模板是 "_console"
+##   (editor_export_platform_pc.cpp:177-184 的 wrapper_extensions 两种都收)。
+##
+## 早期版本还有个 start_ms 参数(只收本次构建之后修改的文件), 已删除: SCons 认为无需重链接时
+## 不会碰产物, 那个过滤会把"其实好好的产物"判成不存在, 让一次成功构建变成失败。
 static func find_output(source_dir: String, platform: String, target: String, arch: String) -> Dictionary:
 	var bin_dir := source_dir.path_join("bin")
 	var want := "godot.%s.%s" % [platform, target]
@@ -40,8 +47,7 @@ static func find_output(source_dir: String, platform: String, target: String, ar
 		if not dir.current_is_dir():
 			var full := bin_dir.path_join(entry)
 			var low := entry.to_lower()
-			if low.begins_with(want):
-				# 先判 console: ".console." 与 "_console." 都算
+			if low.begins_with(want) and (low.length() == want.length() or low[want.length()] == "." or low.begins_with(want + "_console")):
 				if low.contains(".console.") or low.contains("_console."):
 					if console == "" or FileAccess.get_modified_time(full) > FileAccess.get_modified_time(console):
 						console = full
@@ -79,25 +85,23 @@ static func deploy(copy_spec: Dictionary, out_dir: String, platform: String, tar
 	# 导出的 pck 里就会带上几十 MB 模板(官方模板目录自己也放了一份,
 	# editor/export/export_template_manager.cpp:1453)。
 	write_gdignore(out_dir)
-	var base := name.get_basename() if name.get_extension() != "" else name
-	var ext := name.substr(base.length())
+	var ext := name.get_extension()
+	var base := name.trim_suffix("." + ext) if ext != "" else name
 	var files: Array = []
-	var main_src := String(copy_spec["main"])
-	var main_dst := out_dir.path_join(name)
-	var r := _copy(main_src, main_dst)
+	var r := _copy(String(copy_spec["main"]), out_dir.path_join(name))
 	if not r["ok"]:
 		return {"ok": false, "reason": "复制主产物失败: %s" % r.get("reason", "")}
 	files.append(r)
 	var console_src := String(copy_spec.get("console", ""))
 	if console_src != "":
-		var rc := _copy(console_src, out_dir.path_join(base + "_console" + ext))
+		var rc := _copy(console_src, out_dir.path_join(base + "_console" + ("." + ext if ext != "" else "")))
 		if rc["ok"]:
 			files.append(rc)
 	var mb := float(r["mbytes"])
 	if mb < MIN_TEMPLATE_MB:
 		return {
 			"ok": false, "files": files,
-			"reason": "产物仅 %.1f MB, 正常模板应 ≥ %.0f MB(链接失败或 SCons 缓存残留)" % [mb, MIN_TEMPLATE_MB],
+			"reason": "产物仅 %.1f MB, 正常模板应 >= %.0f MB(链接失败或 SCons 缓存残留)" % [mb, MIN_TEMPLATE_MB],
 		}
 	return {"ok": true, "files": files, "name": name}
 
@@ -111,19 +115,18 @@ static func write_gdignore(dir: String) -> void:
 	if f != null:
 		f.close()
 
-## 单文件复制 + 体积校验
+## 单文件复制 + 体积校验。
+## 体积直接问源文件, 不再 get_buffer(get_length()) 把 90 MB 读进 GDScript 内存只为换算 MB。
 static func _copy(src: String, dst: String) -> Dictionary:
 	var fsrc := FileAccess.open(src, FileAccess.READ)
 	if fsrc == null:
 		return {"ok": false, "reason": "打不开源文件: %s" % src}
-	var bytes := fsrc.get_buffer(fsrc.get_length())
+	var size := fsrc.get_length()
 	fsrc.close()
-	# 用引擎自己的 DirAccess::copy_absolute(沿 FileTool 里 atomic_write 的思路),
-	# 90 MB 逐字节走 GDScript buffer 会明显拖慢构建收尾
+	# 用引擎自己的 DirAccess::copy_absolute: 逐字节走 GDScript buffer 会明显拖慢构建收尾
 	var err := DirAccess.copy_absolute(src, dst)
 	if err != OK:
 		return {"ok": false, "reason": "复制失败(%d): %s -> %s" % [err, src, dst]}
 	if not FileAccess.file_exists(dst):
 		return {"ok": false, "reason": "写入后目标文件不存在: %s" % dst}
-	var mb := bytes.size() / 1048576.0
-	return {"ok": true, "src": src, "dst": dst, "mbytes": snappedf(mb, 0.1)}
+	return {"ok": true, "src": src, "dst": dst, "mbytes": snappedf(size / 1048576.0, 0.1)}

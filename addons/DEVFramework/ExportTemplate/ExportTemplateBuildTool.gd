@@ -2,13 +2,17 @@
 class_name ExportTemplateBuildTool
 extends RefCounted
 
-## 加密导出模板一键构建: 探测环境 → 定密钥 → 打加固补丁 → SCons 编译 → 还原补丁 → 落地产物 → 写摘要。
-## 入口是底部面板的构建按钮, 以及任何编辑器工具里的 await build_now()。
+## 加密导出模板一键构建: 探测环境 → 定密钥 → 打加固补丁 → SCons 编译 → 还原补丁 → 落地产物。
+## 入口是 项目→工具→EditorScript→编译加密导出模板 (ExportTemplate/Tool/ExportTemplateBuild.gd)。
 ## 不写成 EditorScript: 项目→工具→EditorScript 菜单只扫 Tool/ 与 Editor/ 目录
 ## (Core/Editor/EditorScriptMenuTool.gd:111), 扁平模块放不进菜单; RefCounted 还能在 headless 里跑。
 ##
+## 只有一条构建路径。没有"强制重编"开关: 该不该重编由构建指纹决定 —— 源码 HEAD、密钥、
+## 工具链、并行度任何一项变了指纹就变, 自动重编; 全都没变就跳过。留一个"强制"入口只会
+## 让人在什么都没改的时候重跑一遍 20 分钟, 还得为它单独处理"SCons 认为无需重链"的边界。
+##
 ## Reset: 进程级 —— static var _running 只是"当前是否有构建在跑"的互斥锁, 不属于会话状态,
-## 切场景不该把它清零(否则构建途中的面板会再启动第二个构建踩坏源码树)。
+## 切场景不该把它清零(否则构建途中会再启动第二个构建踩坏源码树)。
 
 ## 源码树固定约定在项目同一级目录: <项目根>/../godot_source
 ## (老 Python 工具也是 `source_dir = "../godot_source"`)。不做设置项: 源码本来就只有一份,
@@ -18,39 +22,44 @@ const SOURCE_DIR_NAME := "godot_source"
 ## 产物目录固定为项目根下的 export_templates(与官方模板目录同名, 语义直白)
 const OUTPUT_DIR := "export_templates"
 
-const STATE_PATH := "res://.godot/export_template/state.txt"
-const SUMMARY_PATH := "res://.godot/export_template/last_build.txt"
 const LOG_PATH := "res://.godot/export_template/build.log"
+## 构建指纹: 输入没变就不重编(同参数重跑从 7 分钟变 1 秒)
+const FINGERPRINT_PATH := "res://.godot/export_template/fingerprint.txt"
 
 ## 本机可编译的宿主平台映射(跨平台编译需要目标平台工具链, 不在本期范围)
 const HOST_PLATFORM := {"Windows": "windows", "Linux": "linuxbsd"}
+const TARGET_LABEL := "template_release"
 
-static var _running := false   # 同一时刻只允许一个构建(并发会互相踩源码树与 bin/)
+## 跨进程构建锁: 源码树是整个机器共用的一份, 两个项目同时点构建会互相把补丁还原掉。
+## 锁文件放系统临时目录(不进仓库、不污染源码树), 名字带源码树路径的哈希。
+const LOCK_PREFIX := "devframework_export_template_"
+const LOCK_STALE_SEC := 12 * 60 * 60
+
+static var _running := false   # 进程内互斥(并发会互相踩源码树与 bin/)
 
 var _start_ms := 0
-var _harden_applied := false
+var _lock_path := ""
+var _env_prev := {}
+var _env_had := {}
 
-## 可编程入口(面板、MCP 工具共用): 返回 {ok, summary, state, log}
+## 可编程入口: 返回 {ok, summary, skipped}
 static func build_now(platform := "") -> Dictionary:
 	if _running:
-		return {"ok": false, "summary": "已有构建在跑, 等它结束再启动新的。", "state": FileTool.read_text(STATE_PATH), "log": LOG_PATH}
+		return {"ok": false, "summary": "已有构建在跑, 等它结束再启动新的。", "skipped": false}
+	var plat := platform if platform != "" else host_platform()
+	if plat == "":
+		return {"ok": false, "summary": "当前系统不在支持范围(仅 Windows / Linux 可编译宿主平台模板)。", "skipped": false}
+	# 输入没变就直接告诉我, 省掉一次 7 分钟编译
+	var why := skip_reason(plat)
+	if why == "":
+		var text := "无变化, 跳过编译(指纹已记录)\n产物: %s" % output_dir().path_join(ExportTemplateDeployTool.file_name(plat, TARGET_LABEL, host_arch()))
+		return {"ok": true, "summary": text, "skipped": true}
 	_running = true
 	var inst := ExportTemplateBuildTool.new()
 	inst._start_ms = Time.get_ticks_msec()
-	var started_unix := int(Time.get_unix_time_from_system())
-	var summary: Dictionary
-	summary = await inst._execute(platform)
-	inst._summary_write(summary["text"])
-	inst._state_write("完成" if bool(summary["ok"]) else "失败: " + String(summary["text"]).split("\n")[0])
+	var summary: Dictionary = await inst._execute(plat)
 	_running = false
-	# 摘要必须是本次写的: 异常退出时旧摘要还留在盘上, 用时间戳把旧摘要挡掉
-	var fresh := FileAccess.file_exists(SUMMARY_PATH) and int(FileAccess.get_modified_time(SUMMARY_PATH)) >= started_unix
-	return {
-		"ok": bool(summary["ok"]) and fresh,
-		"summary": summary["text"],
-		"state": FileTool.read_text(STATE_PATH),
-		"log": LOG_PATH,
-	}
+	return {"ok": bool(summary["ok"]), "summary": String(summary["text"]), "skipped": false}
 
 ## 源码树根目录: <项目根>/../godot_source, 没有设置项也不做模糊搜索
 static func source_dir() -> String:
@@ -70,19 +79,109 @@ static func host_platform() -> String:
 static func host_arch() -> String:
 	return Engine.get_architecture_name()
 
-## 本机宿主平台的产物是否已经编好(面板与导出插件都用它判断)
+## 本机宿主平台的产物是否已经编好(导出插件与体检都用它判断)
 static func template_ready(platform := "") -> bool:
 	var plat := platform if platform != "" else host_platform()
 	if plat == "":
 		return false
-	var name := ExportTemplateDeployTool.file_name(plat, "template_release", host_arch())
+	var name := ExportTemplateDeployTool.file_name(plat, TARGET_LABEL, host_arch())
 	if name == "":
 		return false
 	return FileAccess.file_exists(output_dir().path_join(name))
 
+## 构建指纹: 决定这次能不能跳过编译的全部输入。
+## 少记任何一项都会留下"源码换了 commit 却复用旧模板"的坑。
+## 并行度也要记: MinGW 下 -j>1 会让 SCons 加 -flto=<N>(platform/windows/detect.py:781),
+## 产物因此不同; 加了构建缓存(cache_path)同理。
+static func fingerprint(platform: String) -> String:
+	var src_dir := source_dir()
+	var py := ExportTemplateProbeTool.find_python()
+	var parts := PackedStringArray([
+		"target=" + TARGET_LABEL,
+		"platform=" + platform,
+		"arch=" + host_arch(),
+		"source_head=" + ExportTemplateProbeTool.source_head(src_dir),
+		"source_version=" + ExportTemplateProbeTool.source_version(src_dir),
+		"key=" + ExportTemplateMetaTool.fingerprint(String(ExportTemplateKeyTool.peek().get("key", ""))),
+		"python=" + py,
+		"scons=" + ExportTemplateProbeTool.scons_version(py),
+		"compiler=" + ExportTemplateProbeTool.compiler_on_path(),
+		"jobs=" + str(ExportTemplateProbeTool.resolve_jobs(0)),
+		"tool=1.1",
+	])
+	return "\n".join(parts).sha256_text()
+
+## 指纹命中且产物存在 → 返回空串(可以跳过); 否则返回不能跳过的原因
+static func skip_reason(platform: String) -> String:
+	if not template_ready(platform):
+		return "产物还不存在"
+	var recorded := FileTool.read_text(FINGERPRINT_PATH).strip_edges().split("\n")[0].strip_edges()
+	if recorded == "":
+		return "还没有构建指纹"
+	if recorded != fingerprint(platform):
+		return "输入已变化(源码/密钥/工具链)"
+	# sidecar 也要在, 否则导出时对不了账
+	var name := ExportTemplateDeployTool.file_name(platform, TARGET_LABEL, host_arch())
+	if not FileAccess.file_exists(output_dir().path_join(name + ExportTemplateMetaTool.SUFFIX)):
+		return "模板缺少指纹文件"
+	return ""
+
+# ── 跨进程构建锁 ─────────────────────────────────────────────────────
+## 锁文件路径: 系统临时目录 + 源码树路径哈希(同一份源码树 → 同一把锁)
+static func lock_path() -> String:
+	var h := source_dir().replace("\\", "/").to_lower().sha256_text().substr(0, 16)
+	return OS.get_temp_dir().path_join(LOCK_PREFIX + h + ".lock")
+
+## 抢锁: 成功返回空串, 失败返回"谁占着"的说明
+func _acquire_lock() -> String:
+	_lock_path = lock_path()
+	if FileAccess.file_exists(_lock_path):
+		var text := FileTool.read_text(_lock_path).strip_edges()
+		var pid := int(text.split("\n")[0]) if text != "" else 0
+		var age := int(Time.get_unix_time_from_system()) - int(FileAccess.get_modified_time(_lock_path))
+		var alive := pid > 0 and OS.is_process_running(pid)
+		# 进程已死 或 锁太老(进程被强杀时来不及删锁) → 回收
+		if alive and age < LOCK_STALE_SEC and pid != OS.get_process_id():
+			return "另一个编辑器正在编译这份源码树(PID %d, %d 分钟前)。等它结束再点。" % [pid, maxi(age / 60, 0)]
+		DirAccess.remove_absolute(_lock_path)
+	FileTool.ensure_dir(_lock_path)
+	var f := FileAccess.open(_lock_path, FileAccess.WRITE)
+	if f == null:
+		return "无法写入构建锁 %s(磁盘只读?)" % _lock_path
+	f.store_string("%d\n%s\n%s" % [OS.get_process_id(), source_dir(), Time.get_datetime_string_from_system()])
+	f.close()
+	return ""
+
+func _release_lock() -> void:
+	if _lock_path == "":
+		return
+	if FileAccess.file_exists(_lock_path):
+		var text := FileTool.read_text(_lock_path).strip_edges()
+		# 只删自己的锁, 别把别人刚抢到的锁删了
+		if text != "" and int(text.split("\n")[0]) == OS.get_process_id():
+			DirAccess.remove_absolute(_lock_path)
+	_lock_path = ""
+
+# ── 环境变量记账 ─────────────────────────────────────────────────────
+## 注入前先记下原值: 直接 unset 会把用户自己的同名变量一起抹掉
+func _env_push(name: String, value: String) -> void:
+	if not _env_had.has(name):
+		_env_had[name] = OS.has_environment(name)
+		_env_prev[name] = OS.get_environment(name) if bool(_env_had[name]) else ""
+	OS.set_environment(name, value)
+
+func _env_restore_all() -> void:
+	for name in _env_had:
+		if bool(_env_had[name]):
+			OS.set_environment(String(name), String(_env_prev[name]))
+		else:
+			OS.unset_environment(String(name))
+	_env_had.clear()
+	_env_prev.clear()
+
 ## 主线: 任何一步失败都返回可读原因, 绝不静默跳过
 func _execute(platform: String) -> Dictionary:
-	_log("", "━━━━ 加密导出模板构建 ━━━━")
+	_log("━━━━ 加密导出模板构建 ━━━━")
 	var plat := platform if platform != "" else host_platform()
 	if plat == "":
 		return _fail("当前系统不在支持范围(仅 Windows / Linux 可编译宿主平台模板)。")
@@ -94,26 +193,36 @@ func _execute(platform: String) -> Dictionary:
 		return _fail("找不到 Python。SCons 是 Python 程序, 必须能调用 python 或 python3。")
 	if not ExportTemplateProbeTool.scons_ok(python):
 		return _fail("SCons 不可用。请先安装: %s -m pip install scons>=%s , 装完再点一次构建。" % [python, ExportTemplateProbeTool.SCONS_MIN])
-	_log("", "源码: ", src_dir)
-	_log("", "版本: ", ExportTemplateProbeTool.version_tag(), " / 源码记录: ", ExportTemplateProbeTool.source_version(src_dir))
+	_log("源码: " + src_dir)
+	var editor_tag := ExportTemplateProbeTool.version_tag()
+	var src_tag := ExportTemplateProbeTool.source_version(src_dir)
+	_log("版本: 编辑器 %s / 源码树 %s" % [editor_tag, src_tag])
+	if src_tag != "" and src_tag != editor_tag:
+		_log("注意: 源码树是 %s, 编辑器是 %s —— 模板按源码树版本编, 用当前编辑器导出可能不匹配。" % [src_tag, editor_tag])
 
 	# 密钥: 项目优先(项目 export_credentials.cfg 里那把就是 .pck 已经用的钥匙)
 	var resolved := ExportTemplateKeyTool.resolve()
 	var key := String(resolved.get("key", ""))
 	if key == "":
 		return _fail("密钥不可用: 生成后写入 %s 失败。" % ExportTemplateKeyTool.STORE_PATH)
-	_log("", "密钥: ", ExportTemplateKeyTool.mask(key), " (来源: ", ExportTemplateKeyTool.describe_source(String(resolved.get("source", ""))), ")")
+	_log("密钥: %s (来源: %s)" % [ExportTemplateKeyTool.mask(key), ExportTemplateKeyTool.describe_source(String(resolved.get("source", "")))])
 	var multi := ExportTemplateKeyTool.project_keys()
 	if multi.size() > 1:
-		_log("", "警告: 项目里有 %d 把不同密钥, 本模块用第一把。加密模板只能对上一把钥匙。" % multi.size())
+		_log("警告: 项目里有 %d 把不同密钥, 本模块用第一把。加密模板只能对上一把钥匙。" % multi.size())
+
+	# 抢跨进程锁: 源码树是机器共用的一份, 两个项目同时编会互相还原补丁
+	var busy := _acquire_lock()
+	if busy != "":
+		return _fail(busy)
 
 	# 上一轮补丁若因异常没还原, 先兜底还原, 否则编出来的模板行为不可预期
 	var dirty := ExportTemplateSourceTool.dirty_patched_files(src_dir)
 	if not dirty.is_empty():
-		_log("", "源码树残留未还原的补丁: ", ", ".join(dirty), " —— 先还原")
+		_log("源码树残留未还原的补丁: " + ", ".join(dirty) + " —— 先还原")
 		for rel in dirty:
 			if not ExportTemplateSourceTool.checkout(src_dir, rel):
 				return _fail("还原 %s 失败(源码树可能被占用)。请手工 git checkout 后重试。" % rel)
+	# 构建前也清一次: 上一轮若在收尾前被打断, 明文密钥还留在源码树里
 	ExportTemplateSourceTool.clean_generated(src_dir)
 
 	# 编译前加固(恒开): 隐藏明文密钥 + 两处 memcpy 改运行时还原
@@ -124,85 +233,93 @@ func _execute(platform: String) -> Dictionary:
 	var patched: Dictionary = ExportTemplateHardenTool.apply(src_dir, key)
 	if not bool(patched.get("ok", false)):
 		return _fail("密钥加固失败: %s" % patched.get("reason", "未知原因"))
-	_harden_applied = true
-	_log("", "密钥加固: 已改 ", ", ".join(patched.get("patched", [])), " (明文密钥不进二进制)")
+	_log("密钥加固: 已改 " + ", ".join(patched.get("patched", [])) + " (明文密钥不进二进制)")
 
 	var arch := host_arch()
-	var out_dir := output_dir()
 	var cmd := _scons_command(python, plat, arch)
-	_log("", "命令: ", cmd)
-	_state_write("编译中: 启动 SCons…")
+	_log("命令: " + cmd)
 	# 密钥只走环境变量: core/SCsub:190 只认 env, 命令行传 script_encryption_key= 无效
-	var env := {ExportTemplateKeyTool.ENV_BUILD_KEY: key}
+	_env_push(ExportTemplateKeyTool.ENV_BUILD_KEY, key)
+	# PATH: 只有系统 PATH 上根本没有编译器时才把探到的 MinGW 前置, 见 build_path() 的注释
+	var build_env := {ExportTemplateKeyTool.ENV_BUILD_KEY: key}
+	var path_now := ExportTemplateProbeTool.build_path()
+	if path_now != "" and path_now != OS.get_environment("PATH"):
+		_env_push("PATH", path_now)
+		build_env["PATH"] = path_now
+		_log("PATH: 已前置 " + ExportTemplateProbeTool.mingw_bin())
 	var proc := ExportTemplateProcessTool.new(self)
-	var result: Dictionary = await proc.run_scons(src_dir, cmd, _abs(LOG_PATH), env)
-	# 密钥用完即摘, 不留到后续命令
-	OS.unset_environment(ExportTemplateKeyTool.ENV_BUILD_KEY)
+	var result: Dictionary = await proc.run_scons(src_dir, cmd, _abs(LOG_PATH), build_env)
+	# 环境用完即还, 不留到后续命令
+	_env_restore_all()
 
 	# 无论成败都还原源码树, 否则下次构建会以为源码脏了
-	if _harden_applied:
-		_restore_source(src_dir)
+	_restore_source(src_dir)
 
 	if not bool(result.get("ok", false)):
 		var reason := String(result.get("reason", "SCons 退出码 %s" % result.get("exit_code", "?")))
 		return _fail("编译失败: %s\n日志: %s" % [reason, LOG_PATH])
 
-	_state_write("编译完成, 正在落地产物…")
-	var found := ExportTemplateDeployTool.find_output(src_dir, plat, "template_release", arch)
-	var deployed := ExportTemplateDeployTool.deploy(found, out_dir, plat, "template_release", arch)
+	_log("编译完成, 正在落地产物…")
+	var found := ExportTemplateDeployTool.find_output(src_dir, plat, TARGET_LABEL, arch)
+	if found.is_empty():
+		return _fail("bin/ 下没有 %s 的产物, 编译似乎没有真正产出文件。" % plat)
+	var deployed := ExportTemplateDeployTool.deploy(found, output_dir(), plat, TARGET_LABEL, arch)
 	if not bool(deployed.get("ok", false)):
 		return _fail("产物落地失败: %s" % deployed.get("reason", ""))
-	# 记下这份模板的身份: 引擎版本 / 密钥指纹 / 是否加固。
+	# 记下这份模板的身份: 源码树版本 / 密钥指纹 / 是否加固。
 	# 导出时拿它对账, 免得"导出成功、启动崩 MD5"(模板与 .pck 用的不是同一把钥匙)。
-	var hardened := ExportTemplateHardenTool.enabled()
-	ExportTemplateMetaTool.write(out_dir, String(deployed.get("name", "")), plat, arch, key, hardened)
+	var tpl_name := String(deployed.get("name", ""))
+	ExportTemplateMetaTool.write(output_dir(), tpl_name, plat, arch, key, src_tag)
+	# 构建指纹: 下次输入不变就直接跳过
+	FileTool.write_text(_abs(FINGERPRINT_PATH), fingerprint(plat) + "\n")
 	var names: Array[String] = []
 	for f in deployed.get("files", []):
 		names.append("%s (%.1f MB)" % [String((f as Dictionary)["dst"]).get_file(), float((f as Dictionary)["mbytes"])])
 	var elapsed := (Time.get_ticks_msec() - _start_ms) / 1000.0
 	var tail := ""
-	if preset_problem() != "":
-		tail = "\n注意: " + preset_problem()
-	var text := "构建成功(%s template_release %s, 用时 %.1f 分)\n产物: %s\n目录: %s\n密钥: %s (来源: %s)\n加固: %s\n日志: %s\n下一步: 导出时 custom_template/release 由 ExportTemplatePresetFilter 自动接管。%s" % [
-		plat, arch, elapsed / 60.0, ", ".join(names), out_dir,
+	if ExportTemplatePresetTool.problem() != "":
+		tail = "\n注意: " + ExportTemplatePresetTool.problem()
+	var text := "构建成功(%s %s %s, 用时 %.1f 分)\n产物: %s\n目录: %s\n密钥: %s (来源: %s)\n日志: %s\n下一步: 导出时 custom_template/release 与 /debug 都由 ExportTemplatePresetFilter 自动接管。%s" % [
+		plat, TARGET_LABEL, arch, elapsed / 60.0, ", ".join(names), output_dir(),
 		ExportTemplateKeyTool.mask(key), ExportTemplateKeyTool.describe_source(String(resolved.get("source", ""))),
-		"已启用(明文不落二进制)" if hardened else "未启用",
 		LOG_PATH, tail,
 	]
-	_toast("加密导出模板已生成: %s (%.1f 分钟)" % [String(deployed.get("name", "")), elapsed / 60.0])
+	toast("加密导出模板已生成: %s (%.1f 分钟)" % [tpl_name, elapsed / 60.0])
 	return {"ok": true, "text": text}
 
-## 还原加固补丁(尽力而为, 失败要吼出来)
+## 还原加固补丁 + 清掉源码树里的明文密钥 + 放锁(尽力而为, 失败要吼出来)
 func _restore_source(src_dir: String) -> void:
 	var bad: Array[String] = []
 	for rel in ExportTemplateSourceTool.PATCHED_FILES:
 		if ExportTemplateSourceTool.is_dirty(src_dir, rel):
 			if not ExportTemplateSourceTool.checkout(src_dir, rel):
 				bad.append(rel)
-	_harden_applied = false
+	# 关键: core/SCsub:196 的 env.CommandNoCache 会把 SCRIPT_AES256_ENCRYPTION_KEY 展开成
+	# core/script_encryption_key.gen.cpp 里的明文数组, 而且就写在**源码树**里。
+	# 谎言之下的加固等于白做 —— 编译一结束立刻删掉它。
+	ExportTemplateSourceTool.clean_generated(src_dir)
+	_release_lock()
 	if bad.is_empty():
-		_log("", "源码已还原: ", ", ".join(ExportTemplateSourceTool.PATCHED_FILES))
+		_log("源码已还原: " + ", ".join(ExportTemplateSourceTool.PATCHED_FILES) + " (并清掉生成的密钥源文件)")
 	else:
-		_log("", "警告: 这些文件没能自动还原, 请手工 git checkout: ", ", ".join(bad))
+		_log("警告: 这些文件没能自动还原, 请手工 git checkout: " + ", ".join(bad))
 
 ## SCons 命令行: 只发 4.7 真实存在的参数。
 ## 旧版工具里的 pch=yes / ccache=yes / cache_dir= / strip=yes / script_encryption_key= 在 4.7 的
 ## SConstruct 里根本不存在(见 SConstruct:161-310 的选项表), 会被静默忽略。
-## tools= 也不再发: 4.7 没有这个选项, TOOLS_ENABLED 由 target 决定(SConstruct:549)。
+## tools= 也不再发: 4.7 没有这个选项, TOOLS_ENABLED 由 target 决定(SConstruct:548-549)。
+## d3d12 也不再发: platform/windows/detect.py:294 的 Defaults 里本来就是 True。
 func _scons_command(python: String, platform: String, arch: String) -> String:
 	# 启动器 + site 目录: 用 sys.path.append 而不是 PYTHONPATH, 见 ExportTemplateProbeTool.SCONS_LAUNCHER 的注释
-	var launcher := _q(_abs(ExportTemplateProbeTool.LAUNCHER_PATH))
-	var site := _q(ExportTemplateProbeTool.scons_site(python))
-	var args: Array[String] = [launcher, site]
+	var args: Array[String] = [_q(_abs(ExportTemplateProbeTool.LAUNCHER_PATH)), _q(ExportTemplateProbeTool.scons_site(python))]
 	args.append("platform=" + platform)
-	args.append("target=template_release")
+	args.append("target=" + TARGET_LABEL)
 	if arch != "":
 		args.append("arch=" + arch)
 	# production=yes 展开为 use_static_cpp + debug_symbols=no + lto=auto(SConstruct:674-680)
 	args.append("production=yes")
 	if platform == "windows":
 		args.append("use_mingw=yes")
-		args.append("d3d12=yes")
 	args.append("-j%d" % ExportTemplateProbeTool.resolve_jobs(0))
 	return "%s %s" % [_q(python), " ".join(args)]
 
@@ -215,8 +332,13 @@ func _q(s: String) -> String:
 func _abs(p: String) -> String:
 	return ProjectSettings.globalize_path(p)   # user:// 与 res:// 都可 globalize
 
-## 编辑器顶部提示(非模态); 非编辑器进程静默跳过
-func _toast(text: String) -> void:
+## 静态上下文用的同一个转换(静态函数里不能调实例方法)
+static func _absp(p: String) -> String:
+	return ProjectSettings.globalize_path(p)
+
+## 编辑器顶部提示(非模态); 非编辑器进程静默跳过。
+## 做成 static: 三个入口 + 构建本体原本各抄了一份 8 行的同款函数
+static func toast(text: String) -> void:
 	# 非编辑器进程(headless 脚本、导出的游戏)里 get_singleton("EditorInterface") 会直接报错,
 	# 必须先用 is_editor_hint() 把门关住
 	if not Engine.is_editor_hint():
@@ -229,22 +351,23 @@ func _toast(text: String) -> void:
 		toaster.push_text(text)
 
 func _fail(reason: String) -> Dictionary:
-	_log("", "失败: ", reason)
-	# 失败也要还原源码树, 免得用户随手再点一次时源码还是脏的
+	_log("失败: " + reason)
+	# 失败也要还原源码树并放锁, 免得用户随手再点一次时源码还是脏的、锁还占着。
+	# 注意不能只看 _harden_applied: 加固可能只写成功一半就失败返回, 那时源码同样是脏的。
 	var src_dir := source_dir()
-	if _harden_applied and src_dir != "":
+	if src_dir != "" and ExportTemplateProbeTool.source_ok(src_dir):
 		_restore_source(src_dir)
+	else:
+		_env_restore_all()
+		_release_lock()
 	return {"ok": false, "text": "构建失败\n" + reason + "\n修复后再次运行即可重试。"}
 
-func _state_write(text: String) -> void:
-	FileTool.write_text(_abs(STATE_PATH), text)
-
-func _summary_write(text: String) -> void:
-	FileTool.write_text(_abs(SUMMARY_PATH), text)
+## 心跳: 编译静默期也要让日志看见"还活着"(之前写 state.txt, 但没有任何读者)
+func _beat(text: String) -> void:
+	_log(text)
 
 ## 输出实时回显 + 追加镜像到 build.log(编辑器重启后仍可查)
-func _log(tag: String, ...parts) -> void:
-	var text := " ".join(parts.map(str))
+func _log(text: String) -> void:
 	if text == "":
 		return
 	print(text)
@@ -257,101 +380,3 @@ func _log(tag: String, ...parts) -> void:
 		f.seek_end()
 		f.store_string(text + "\n")
 		f.close()
-
-# ── 导出预设检查: 本模块只诊断, 绝不改写 ────────────────────────────────
-## encrypt_pck / encryption_include_filters 在 4.7 里既没有 setter 也没有暴露成属性
-## (EditorExportPreset 只绑了 get_encrypt_pck, editor_export_preset.cpp:116),
-## 而 EditorExport 单例不注册给脚本(editor/register_editor_types.cpp:177-182) ——
-## 所以插件无法把 encrypt_pck 打开, 也不打算偷偷改项目文件(用户明确要求)。
-## 这里只做体检, 把"哪里不对、怎么点"讲清楚。
-
-const PRESET_FILE := "res://export_presets.cfg"
-## 导出插件的 platform 名 → 本模块平台名
-const PRESET_PLATFORM_OS := {"Windows Desktop": "windows", "Linux": "linuxbsd", "macOS": "macos"}
-
-## 预设体检: 有问题返回一句可读说明, 没问题返回空串
-static func preset_problem() -> String:
-	var abs_path := ProjectSettings.globalize_path(PRESET_FILE)
-	if not FileAccess.file_exists(abs_path):
-		return ""   # 还没有预设不算问题
-	var cfg := ConfigFile.new()
-	if cfg.load(abs_path) != OK:
-		return "读不了 %s。" % PRESET_FILE
-	var i := 0
-	var issues: Array[String] = []
-	while cfg.has_section("preset.%d" % i):
-		var sec := "preset.%d" % i
-		i += 1
-		var plat := String(cfg.get_value(sec, "platform", ""))
-		if not PRESET_PLATFORM_OS.has(plat):
-			continue
-		var name := String(cfg.get_value(sec, "name", sec))
-		if not bool(cfg.get_value(sec, "encrypt_pck", false)):
-			issues.append("%s 未勾选 Encrypt Exported PCK" % name)
-		var filters := String(cfg.get_value(sec, "encryption_include_filters", "")).strip_edges()
-		if filters == "":
-			issues.append("%s 的加密过滤器为空(空的等于一个字节都不加密)" % name)
-		var custom := String(cfg.get_value(sec + ".options", "custom_template/release", "")).strip_edges()
-		if custom != "" and not FileAccess.file_exists(custom):
-			issues.append("%s 指向的 custom_template/release 已不存在(%s)" % [name, custom])
-		elif custom != "":
-			# 模板里嵌的是哪把钥匙, 只能靠 sidecar 对账: 密钥换过之后旧模板必须重编
-			var why := ExportTemplateMetaTool.mismatch(custom)
-			if why != "":
-				issues.append("%s 的模板 %s" % [name, why])
-	return "" if issues.is_empty() else "导出预设有问题: " + "; ".join(issues) + "。在 项目→导出 里修正后重新导出。"
-
-## 预设中登记的 custom_template/release 路径(用于发现旧模板)
-static func preset_template_paths() -> Array[String]:
-	var out: Array[String] = []
-	var abs_path := ProjectSettings.globalize_path(PRESET_FILE)
-	if not FileAccess.file_exists(abs_path):
-		return out
-	var cfg := ConfigFile.new()
-	if cfg.load(abs_path) != OK:
-		return out
-	var i := 0
-	while cfg.has_section("preset.%d.options" % i):
-		var p := String(cfg.get_value("preset.%d.options" % i, "custom_template/release", "")).strip_edges()
-		if p != "" and not out.has(p):
-			out.append(p)
-		i += 1
-	return out
-
-## 每个平台预设各自的模板情况(跨平台体检用): [{platform, name, template, exists, note}]
-static func preset_platforms() -> Array:
-	var out: Array = []
-	var abs_path := ProjectSettings.globalize_path(PRESET_FILE)
-	if not FileAccess.file_exists(abs_path):
-		return out
-	var cfg := ConfigFile.new()
-	if cfg.load(abs_path) != OK:
-		return out
-	var i := 0
-	while cfg.has_section("preset.%d" % i):
-		var sec := "preset.%d" % i
-		var opt := sec + ".options"
-		i += 1
-		var plat := String(cfg.get_value(sec, "platform", ""))
-		if not PRESET_PLATFORM_OS.has(plat):
-			continue
-		var custom := String(cfg.get_value(opt, "custom_template/release", "")).strip_edges()
-		var os_name := String(PRESET_PLATFORM_OS[plat])
-		var note := ""
-		if custom == "":
-			note = "未指定 custom_template/release(会回落到官方模板, 不加密)"
-		elif not FileAccess.file_exists(custom):
-			note = "模板文件不存在"
-		elif os_name != host_platform():
-			# 非宿主平台的模板只能由那台机器上的本模块产出; 没有 sidecar 就无法对账
-			note = ExportTemplateMetaTool.mismatch(custom)
-			if note == "":
-				note = "无法在本机校验(需在 %s 上用本模块编译才有指纹)" % plat
-		out.append({
-			"platform": plat,
-			"name": String(cfg.get_value(sec, "name", sec)),
-			"template": custom,
-			"exists": custom != "" and FileAccess.file_exists(custom),
-			"note": note,
-		})
-	return out

@@ -2,12 +2,20 @@
 class_name ExportTemplateSourceTool
 extends RefCounted
 
-## 引擎源码树的前置处理: 构建前确认干净、构建后还原加固补丁、清掉本轮生成的中间文件。
+## 引擎源码树的前置与收尾处理: 构建前确认干净、构建后还原加固补丁、清掉本轮生成的密钥源文件。
 
 ## 会被加固补丁改到的文件(构建前若仍有未提交改动, 说明上一轮没还原干净)
 ## - core/core_builders.py: 让密钥数组生成成全零
 ## - core/io/file_access_pack.cpp: 两处 memcpy 换成运行时还原
 const PATCHED_FILES := ["core/core_builders.py", "core/io/file_access_pack.cpp"]
+
+## 构建过程中会生成、且**含明文密钥**的文件。
+## core/SCsub:196 用 env.CommandNoCache 把 SCRIPT_AES256_ENCRYPTION_KEY 展开进
+## core/script_encryption_key.gen.cpp(4.7 的生成位置就在源码树, 不在构建目录),
+## 内容是 uint8_t script_encryption_key[32] = { 163, 210, ... } 的明文十进制数组。
+## .gitignore:33 的 *.gen.* 只挡住提交, 挡不住"能读这个目录的人/备份/同步盘"。
+## 所以构建收尾必须删掉它 —— 否则加固只抹了二进制, 源码树里留了一份更易读的。
+const GENERATED_KEY_FILES := ["core/script_encryption_key.gen.cpp"]
 
 ## 源码树里仍有未提交改动的补丁文件
 static func dirty_patched_files(source_dir: String) -> Array[String]:
@@ -39,11 +47,22 @@ static func checkout(source_dir: String, rel: String) -> bool:
 	var out: Array = []
 	return OS.execute(git, PackedStringArray(["-C", source_dir, "checkout", "--", rel]), out, true) == 0
 
-## 清掉上一轮可能残留的密钥源文件(4.7 实际生成在构建目录, 此处只兜底历史产物)
-static func clean_generated(source_dir: String) -> void:
-	var stale := source_dir.path_join("core/script_encryption_key.gen.cpp")
-	if FileAccess.file_exists(stale):
-		DirAccess.remove_absolute(stale)
+## 删掉构建生成的明文密钥源文件(构建前后都该调)。返回删掉了几个。 */
+static func clean_generated(source_dir: String) -> int:
+	var n := 0
+	for rel in GENERATED_KEY_FILES:
+		var p := source_dir.path_join(rel)
+		if FileAccess.file_exists(p):
+			if DirAccess.remove_absolute(p) == OK:
+				n += 1
+	return n
+
+## 源码树里是否还残留明文密钥源文件(体检用)
+static func has_generated_key(source_dir: String) -> bool:
+	for rel in GENERATED_KEY_FILES:
+		if FileAccess.file_exists(source_dir.path_join(rel)):
+			return true
+	return false
 
 ## git 可执行文件(Windows 常见安装路径兜底), 找不到返回空
 static func git_binary() -> String:

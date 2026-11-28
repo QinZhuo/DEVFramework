@@ -21,7 +21,6 @@ extends RefCounted
 ## AES-256 = 32 字节 = 64 个十六进制字符
 const KEY_BYTES := 32
 const HEX_LEN := 64
-const HEX_CHARS := "0123456789abcdef"
 ## 兜底保存位置: 项目里没有密钥时才用(按项目隔离, 不随仓库分发)
 const STORE_PATH := "user://dev_framework/export_template_key.txt"
 ## 模块改名前的旧位置: 读到就迁移, 免得用户以为密钥丢了
@@ -41,40 +40,22 @@ static var _env_active := false
 ## 来源标记
 const SRC_PROJECT := "project"
 const SRC_STORE := "store"
-const SRC_NEW := "new"
 const SRC_NONE := "none"
 
-## 64 位十六进制才算合法密钥
+## 64 位十六进制才算合法密钥。
+## 用引擎自带的判定: String::is_valid_hex_number(false)(core/ustring.cpp:4762),
+## pck_packer.cpp:59 校验导出密钥用的就是它 —— 与引擎保持同一套规则, 别自己写循环。
 static func is_valid(key: String) -> bool:
-	var k := key.strip_edges().to_lower()
-	if k.length() != HEX_LEN:
-		return false
-	for c in k:
-		if not HEX_CHARS.contains(c):
-			return false
-	return true
+	var k := key.strip_edges()
+	return k.length() == HEX_LEN and k.is_valid_hex_number(false)
 
 ## 生成新密钥(Crypto 走系统 CSPRNG)
 static func generate() -> String:
 	var crypto := Crypto.new()
 	return crypto.generate_random_bytes(KEY_BYTES).hex_encode()
 
-## 从项目 export_credentials.cfg 里取密钥(取第一个合法的)。
-## 多个预设理论上可能各存一把; 实际项目里都是同一把, 这里按段顺序取首个合法值。
-static func load_project_key() -> String:
-	var path := ProjectSettings.globalize_path("res://.godot/export_credentials.cfg")
-	if not FileAccess.file_exists(path):
-		return ""
-	var cfg := ConfigFile.new()
-	if cfg.load(path) != OK:
-		return ""
-	for sec in cfg.get_sections():
-		var v := String(cfg.get_value(sec, "script_encryption_key", "")).strip_edges().to_lower()
-		if is_valid(v):
-			return v
-	return ""
-
-## 项目里登记了几把不同的合法密钥(用于报告"不一致")
+## 项目 export_credentials.cfg 里的所有合法密钥, 按段顺序去重。
+## 多个预设理论上可能各存一把; 实际项目里都是同一把。
 static func project_keys() -> Array[String]:
 	var out: Array[String] = []
 	var path := ProjectSettings.globalize_path("res://.godot/export_credentials.cfg")
@@ -88,6 +69,11 @@ static func project_keys() -> Array[String]:
 		if is_valid(v) and not out.has(v):
 			out.append(v)
 	return out
+
+## 项目里的第一把合法密钥; 没有返回空串
+static func load_project_key() -> String:
+	var keys := project_keys()
+	return keys[0] if not keys.is_empty() else ""
 
 ## 读回兜底保存的密钥; 不存在或已损坏返回空串。旧路径里有则顺手迁移过来。
 static func load_saved() -> String:
@@ -107,32 +93,41 @@ static func save(key: String) -> Error:
 	return FileTool.write_text(STORE_PATH, k + "\n")
 
 ## 当前应该用的密钥: 项目优先, 其次本地保存, 都没有再生成。
-## 返回 {key, source, created}
+## 返回 {key, source}。这是**唯一**会把密钥落盘的入口 —— 只在真正要编译时调用。
 static func resolve() -> Dictionary:
 	var proj := load_project_key()
 	if proj != "":
-		# 项目有就用项目的; 顺手同步到 user://, 免得面板显示与实际不一致
+		# 项目有就用项目的; 顺手同步到 user://, 保证下次 peek 与 resolve 看到同一个答案
 		if load_saved() != proj:
 			save(proj)
-		return {"key": proj, "source": SRC_PROJECT, "created": false}
+		return {"key": proj, "source": SRC_PROJECT}
 	var saved := load_saved()
 	if saved != "":
-		return {"key": saved, "source": SRC_STORE, "created": false}
+		return {"key": saved, "source": SRC_STORE}
 	var fresh := generate()
 	if save(fresh) != OK:
-		return {"key": "", "source": SRC_NONE, "created": false}
-	return {"key": fresh, "source": SRC_NEW, "created": true}
+		return {"key": "", "source": SRC_NONE}
+	return {"key": fresh, "source": SRC_STORE}
 
-## 只要密钥字符串(没有就生成)。失败返回空串。
-static func ensure() -> String:
-	return String(resolve().get("key", ""))
+## 只看不改: 报告当前会用哪把钥匙, 但不生成、不保存、不迁移。
+## 体检与模板对账都必须走这个 —— 否则打开 项目→导出 或点一下菜单就会凭空生出一把密钥。
+## 返回 {key, source}
+static func peek() -> Dictionary:
+	var proj := load_project_key()
+	if proj != "":
+		return {"key": proj, "source": SRC_PROJECT}
+	# 直接读文件而不是走 load_saved(): 后者会顺手把旧路径的密钥迁移过来(也是一次写盘)
+	for p in [STORE_PATH, LEGACY_STORE_PATH]:
+		var text := FileTool.read_text(p).strip_edges().to_lower()
+		if is_valid(text):
+			return {"key": text, "source": SRC_STORE}
+	return {"key": "", "source": SRC_NONE}
 
 ## 来源的中文说明
 static func describe_source(src: String) -> String:
 	match src:
 		SRC_PROJECT: return "项目 export_credentials.cfg"
 		SRC_STORE: return "本机 user:// 保存"
-		SRC_NEW: return "本次新生成"
 		_: return "不可用"
 
 ## 显示用脱敏: 只留首尾各 4 位
@@ -147,7 +142,7 @@ static func mask(key: String) -> String:
 static func push_to_env() -> bool:
 	if _env_active:
 		return true
-	var key := ensure()
+	var key := String(resolve().get("key", ""))
 	if key == "":
 		return false
 	_env_had = OS.has_environment(ENV_EXPORT_KEY)

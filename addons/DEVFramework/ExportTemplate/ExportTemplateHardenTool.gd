@@ -18,6 +18,9 @@ extends RefCounted
 ##
 ## 局限(必须诚实): 这只是提高静态扫描成本, 不是不可破解 —— 密文与掩码种子都在
 ## 同一个二进制里, 逆向者还原算法就能重建密钥。真正的抗破解要靠加壳/自定义加载器。
+##
+## 没有开关: 关掉等于把明文密钥写进二进制, 而这条路径本来就是"要加密才用它",
+## 不存在"不要加固"的合理场景。
 
 ## 被补丁的源码文件(相对源码树根)
 const BUILDER_FILE := "core/core_builders.py"
@@ -25,12 +28,12 @@ const PACK_FILE := "core/io/file_access_pack.cpp"
 
 const MARK := "[DEVFramework key hardening]"
 
-## 加固恒开。做成开关没有意义: 关掉等于把明文密钥写进二进制,
-## 而这条路径本来就是"要加密才用它", 没有"不要加固"的合理场景。
-static func enabled() -> bool:
-	return true
-
 ## 给源码树打补丁。返回 {ok, reason, seed, patched}
+##
+## **全有或全无**: 先把两个文件的锚点全部校验通过, 再一起写盘。
+## 早期实现是"校验通过就写 builder, 然后才去查 pack 的锚点", 一旦 pack 的锚点对不上,
+## builder 已经被改脏, 而调用方拿到的 patched 是空 —— 还原逻辑据此认为"没打过补丁",
+## 于是脏源码留在源码树里, 下一次构建要等兜底 git checkout 才恢复。
 static func apply(source_dir: String, key_hex: String) -> Dictionary:
 	var key := key_hex.strip_edges().to_lower()
 	if not ExportTemplateKeyTool.is_valid(key):
@@ -46,52 +49,47 @@ static func apply(source_dir: String, key_hex: String) -> Dictionary:
 
 	var seed := random_seed()
 	var seg := _masked_segments(key, seed)
+	var old_builder := FileTool.read_text(builder)
+	var old_pack := FileTool.read_text(pack)
+	if old_builder == "" or old_pack == "":
+		return {"ok": false, "reason": "读不了 %s" % (BUILDER_FILE if old_builder == "" else PACK_FILE)}
+	for text in [old_builder, old_pack]:
+		if text.contains(MARK):
+			return {"ok": false, "reason": "源码树里已有上次未还原的加固补丁, 先 git checkout 再重试"}
 
-	# ── 1) core_builders.py: 让生成的数组全零, 明文不进二进制 ──
+	# ── 校验 1) core_builders.py: 让生成的数组全零, 明文不进二进制 ──
 	# 锚点必须唯一: "with methods.generated_wrapper" 在这个文件里有 8 处(每个 builder 一个),
 	# 用它做 replace 会把别的 generated 源文件也一起毁掉(实测: AUTHORS_* 未定义, engine.cpp 编译失败)。
 	# 所以锚在 encryption_key_builder 自己的那行 buffer = bytes.fromhex(src) 上。
 	var anchor := "        buffer = bytes.fromhex(src)"
-	var builder_text := FileTool.read_text(builder)
-	if builder_text == "":
-		return {"ok": false, "reason": "读不了 %s" % builder}
-	if builder_text.contains(MARK):
-		return {"ok": false, "reason": "%s 里已有上次未还原的加固补丁" % BUILDER_FILE}
-	if builder_text.count(anchor) != 1:
-		return {"ok": false, "reason": "%s 里预期 1 处 %s, 实际 %d 处(引擎版本不同?)" % [BUILDER_FILE, anchor.strip_edges(), builder_text.count(anchor)]}
-	# 仍然校验一次: buffer 变量必须就在密钥 builder 里
-	var fn_at := builder_text.find("def encryption_key_builder(target, source, env):")
-	var anchor_at := builder_text.find(anchor)
-	if fn_at < 0 or anchor_at < fn_at or anchor_at > builder_text.find("def make_certs_header"):
+	if old_builder.count(anchor) != 1:
+		return {"ok": false, "reason": "%s 里预期 1 处 %s, 实际 %d 处(引擎版本不同?)" % [BUILDER_FILE, anchor.strip_edges(), old_builder.count(anchor)]}
+	var fn_at := old_builder.find("def encryption_key_builder(target, source, env):")
+	var anchor_at := old_builder.find(anchor)
+	if fn_at < 0 or anchor_at < fn_at or anchor_at > old_builder.find("def make_certs_header"):
 		return {"ok": false, "reason": "%s 的锚点不在 encryption_key_builder 内(引擎版本不同?)" % BUILDER_FILE}
-	var zero_line := "        buffer = bytes(32)  # %s 明文密钥不写入二进制, 见 file_access_pack.cpp 的运行时还原\n" % MARK
-	var new_builder := builder_text.replace(anchor, zero_line + anchor)
-	if FileTool.write_text(builder, new_builder) != OK:
-		return {"ok": false, "reason": "写不了 %s" % builder}
 
-	# ── 2) file_access_pack.cpp: 两处 memcpy 换成运行时还原 + 用后清零 ──
-	var pack_text := FileTool.read_text(pack)
-	if pack_text == "":
-		return {"ok": false, "reason": "读不了 %s" % pack}
-	if pack_text.contains(MARK):
-		return {"ok": false, "reason": "%s 里已有上次未还原的加固补丁" % PACK_FILE}
+	# ── 校验 2) file_access_pack.cpp: 两处 memcpy + 两处 open_and_parse ──
 	var old_block := "\t\t{\n\t\t\tkey.resize(32);\n\t\t\tmemcpy(key.ptrw(), script_encryption_key, 32);\n\t\t}"
-	var count := pack_text.count(old_block)
-	if count != 2:
-		return {"ok": false, "reason": "%s 里预期 2 处 memcpy 站点, 实际找到 %d 处(引擎版本不同?)" % [PACK_FILE, count]}
-	var new_block := _decode_block(seed, seg)
-	var new_pack := pack_text.replace(old_block, new_block)
+	if old_pack.count(old_block) != 2:
+		return {"ok": false, "reason": "%s 里预期 2 处 memcpy 站点, 实际找到 %d 处(引擎版本不同?)" % [PACK_FILE, old_pack.count(old_block)]}
+	var open_line := "\t\tError err = fae->open_and_parse(f, key, FileAccessEncrypted::MODE_READ, false);"
+	if old_pack.count(open_line) != 2:
+		return {"ok": false, "reason": "%s 里预期 2 处 open_and_parse, 实际找到 %d 处(引擎版本不同?)" % [PACK_FILE, old_pack.count(open_line)]}
 
+	# ── 全部校验通过, 开始写 ──
+	var zero_line := "        buffer = bytes(32)  # %s 明文密钥不写入二进制, 见 file_access_pack.cpp 的运行时还原\n" % MARK
+	var new_pack := old_pack.replace(old_block, _decode_block(seed, seg))
 	# 用完立刻清零: open_and_parse 内部会把 key 拷进 FileAccessEncrypted::key
 	# (core/io/file_access_encrypted.cpp:76), 所以这里清掉局部 buffer 是安全的
-	var open_line := "\t\tError err = fae->open_and_parse(f, key, FileAccessEncrypted::MODE_READ, false);"
-	if new_pack.count(open_line) != 2:
-		return {"ok": false, "reason": "%s 里预期 2 处 open_and_parse, 数量不符" % PACK_FILE}
-	var wipe := open_line + "\n" + _wipe_block()
-	new_pack = new_pack.replace(open_line, wipe)
+	new_pack = new_pack.replace(open_line, open_line + "\n" + _wipe_block())
 
+	if FileTool.write_text(builder, old_builder.replace(anchor, zero_line + anchor)) != OK:
+		return {"ok": false, "reason": "写不了 %s" % BUILDER_FILE}
 	if FileTool.write_text(pack, new_pack) != OK:
-		return {"ok": false, "reason": "写不了 %s" % pack}
+		# 写了一半: 把 builder 复原, 不留脏源码
+		FileTool.write_text(builder, old_builder)
+		return {"ok": false, "reason": "写不了 %s(已回滚 %s)" % [PACK_FILE, BUILDER_FILE]}
 
 	return {"ok": true, "reason": "", "seed": seed, "patched": [BUILDER_FILE, PACK_FILE]}
 

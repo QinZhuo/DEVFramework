@@ -36,6 +36,9 @@ static var _python_done := false
 static var _site_cache := {}
 static var _mingw_cache := ""
 static var _mingw_done := false
+static var _scons_ver_cache := {}
+static var _compiler_cache := ""
+static var _compiler_done := false
 
 ## 当前编辑器版本的官方源码标签(4.7.2 + stable → "4.7.2-stable")
 static func version_tag() -> String:
@@ -66,7 +69,9 @@ static func source_ok(dir: String) -> bool:
 			return false
 	return true
 
-## 源码树自身记录的版本(version.py 的 major/minor/patch/status), 读不出返回空
+## 源码树自身记录的版本(version.py 的 major/minor/patch/status), 读不出返回空。
+## 模板是从**源码树**编出来的, 所以对账要用这个版本, 而不是编辑器版本 ——
+## 两者不同(源码树落后一个补丁)时只比编辑器版本会得出错误结论。
 static func source_version(dir: String) -> String:
 	var text := FileTool.read_text(dir.path_join("version.py"))
 	if text == "":
@@ -85,6 +90,17 @@ static func source_version(dir: String) -> String:
 		str(parts.get("major", "0")), str(parts.get("minor", "0")),
 		str(parts.get("patch", "0")), str(parts.get("status", "stable")),
 	]
+
+## 源码树的 git HEAD(用于构建指纹: 源码换了 commit 就必须重编)
+static func source_head(dir: String) -> String:
+	var out: Array = []
+	if OS.execute("git", PackedStringArray(["-C", dir, "rev-parse", "HEAD"]), out, true) != 0:
+		return ""
+	for line in out:
+		var s := String(line).strip_edges()
+		if s != "":
+			return s
+	return ""
 
 ## 可用 Python 解释器; 找不到返回空串。结果缓存, 一次构建只探一遍。
 static func find_python() -> String:
@@ -121,6 +137,29 @@ static func scons_ok(python: String) -> bool:
 	if python == "":
 		return false
 	return _runs_scons(python, scons_site(python))
+
+## SCons 版本号(如 4.10.1); 取不到返回空串。按解释器缓存: 构建指纹要用它, 但每点一次菜单都起一次
+## Python 会把"能不能跳过"这点收益吃光(冷启动解释器要几百毫秒到一秒)。
+static func scons_version(python: String) -> String:
+	if python == "":
+		return ""
+	if _scons_ver_cache.has(python):
+		return String(_scons_ver_cache[python])
+	var launcher := ProjectSettings.globalize_path(LAUNCHER_PATH)
+	if not write_launcher(launcher):
+		return ""
+	var out: Array = []
+	if OS.execute(python, PackedStringArray([launcher, scons_site(python), "--version"]), out, true) != 0:
+		return ""
+	var found := ""
+	for line in out:
+		var s := String(line)
+		var at := s.find("script: v")
+		if at >= 0:
+			found = s.substr(at + 9).strip_edges()
+			break
+	_scons_ver_cache[python] = found
+	return found
 
 ## 写 SCons 启动器到指定路径(已存在且内容一致就不重写), 返回写入是否成功
 static func write_launcher(path: String) -> bool:
@@ -184,21 +223,44 @@ static func mingw_bin() -> String:
 	_mingw_cache = GDExtensionProbeTool._find_exe_dir("g++.exe")
 	return _mingw_cache
 
+## PATH 上已有的 g++ 的版本横幅第一行; 没有可用的编译器返回空串。
+## 进构建指纹: 换一套工具链(比如从 MinGW 切到 LLVM-MinGW)必须重编 —— 否则会拿着
+## 上一套工具链的产物当成本次结果。
+static func compiler_on_path() -> String:
+	if _compiler_done:
+		return _compiler_cache
+	_compiler_done = true
+	var out: Array = []
+	if OS.execute("g++", PackedStringArray(["--version"]), out, true) == 0:
+		for line in out:
+			var s := String(line).strip_edges()
+			if s != "":
+				_compiler_cache = s
+				break
+	return _compiler_cache
+
+## 构建用的 PATH。
+## 规则: **PATH 上已经有能跑的 g++ 就一个字节都不动**。
+## 曾经无条件把探测到的 MinGW bin 前置, 结果在本机把 PATH 里更好的工具链(LLVM-MinGW)挤掉,
+## 换上的 w64devkit GCC 是关掉 LTO 编的 —— production=yes 会解析成 lto=full, 于是
+## 'cc1plus.exe: error: LTO support has not been enabled in this configuration' 全军覆没。
+## 只有当 PATH 上根本没有编译器时, 才把探测到的 bin 前置(并保留原 PATH, 免得挤掉 python/git)。
+static func build_path() -> String:
+	var cur := OS.get_environment("PATH")
+	if OS.get_name() != "Windows":
+		return cur
+	if compiler_on_path() != "":
+		return cur
+	var bin := mingw_bin()
+	if bin == "":
+		return cur
+	var sep := ";"
+	if cur == "":
+		return bin
+	return bin + sep + cur
+
 ## 本次构建的并行度: 0=自动(核数, 限制在 [2,16])
 static func resolve_jobs(want: int) -> int:
 	if want > 0:
 		return want
 	return clampi(OS.get_processor_count(), 2, 16)
-
-## 一句话描述当前环境(面板直接显示)
-static func describe(source_dir: String) -> String:
-	var bits: Array[String] = []
-	bits.append("Godot %s" % version_tag())
-	bits.append("源码: %s" % ("就绪" if source_ok(source_dir) else "未找到"))
-	var py := find_python()
-	bits.append("Python: %s" % (py if py != "" else "未找到"))
-	bits.append("SCons: %s" % ("就绪" if scons_ok(py) else "未安装"))
-	if OS.get_name() == "Windows":
-		var mb := mingw_bin()
-		bits.append("MinGW: %s" % (mb if mb != "" else "未找到"))
-	return " · ".join(bits)

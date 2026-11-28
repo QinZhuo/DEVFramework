@@ -24,8 +24,6 @@ var _camera_viewfinder: Control
 var _camera_viewfinder_button: Button
 var _pack_mcp_filter: EditorExportPlugin
 var _template_filter: ExportTemplatePresetFilter
-var _template_panel: Control
-var _template_panel_button: Button
 
 func _enter_tree() -> void:
 	_register("dev_framework/log/enabled", TYPE_BOOL, true)
@@ -69,7 +67,6 @@ func _enter_tree() -> void:
 	_setup_def_table()
 	_setup_camera_gizmo()
 	_setup_camera_viewfinder()
-	_setup_export_template_panel()
 	# 编辑器保存/重扫后递增脚本代次；真正清缓存由 TestRunner/显式调用触发，避免误清。
 	var fs := get_editor_interface().get_resource_filesystem()
 	if fs != null and not fs.filesystem_changed.is_connected(_on_filesystem_changed):
@@ -81,7 +78,6 @@ func _on_filesystem_changed() -> void:
 	ScriptEpoch.bump("editor_filesystem_changed")
 
 func _exit_tree() -> void:
-	_teardown_export_template_panel()
 	_teardown_camera_viewfinder()
 	_teardown_camera_gizmo()
 	_teardown_def_table()
@@ -150,23 +146,9 @@ func _teardown_camera_viewfinder() -> void:
 	_camera_viewfinder = null
 	_camera_viewfinder_button = null
 
-## 加密模板构建面板(底部): 环境探测 + 一键构建 + 准备预设 + 实时日志
-func _setup_export_template_panel() -> void:
-	if _template_panel != null:
-		return
-	_template_panel = ExportTemplatePanelView.new()
-	_template_panel_button = add_control_to_bottom_panel(_template_panel, "ExportTemplate")
-
-func _teardown_export_template_panel() -> void:
-	if _template_panel == null:
-		return
-	remove_control_from_bottom_panel(_template_panel)
-	if is_instance_valid(_template_panel):
-		_template_panel.queue_free()
-	_template_panel = null
-	_template_panel_button = null
-
-## 加密模板: 预设过滤器负责把 custom_template/release 指向本模块产物, 并在导出期注入密钥
+## 加密模板: 预设过滤器负责把 custom_template/release 与 /debug 指向本模块产物,
+## 并在导出期注入密钥。构建入口不是面板, 而是 项目→工具→EditorScript→ExportTemplateBuild
+## (ExportTemplate/Tool/ExportTemplateBuild.gd, 由 EditorScriptMenuTool 自动扫描注册)。
 func _setup_export_template_filter() -> void:
 	if _template_filter != null:
 		return
