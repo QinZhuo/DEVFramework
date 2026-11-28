@@ -153,13 +153,36 @@ static func scons_version(python: String) -> String:
 		return ""
 	var found := ""
 	for line in out:
-		var s := String(line)
-		var at := s.find("script: v")
-		if at >= 0:
-			found = s.substr(at + 9).strip_edges()
+		found = _parse_scons_version(String(line))
+		if found != "":
 			break
 	_scons_ver_cache[python] = found
 	return found
+
+## 从 --version 输出里取版本号。两种横幅都要认:
+##   SCons 4.6+ : "SCons: v4.10.1.055b01f429..., 2025-..."
+##   旧版本     : "script: v4.5.2.f29f8d5a..."
+## 只留前三段(4.10.1): 版本串里的长哈希在不同安装里会变, 进指纹会让每次都判输入变了而重编。
+static func _parse_scons_version(line: String) -> String:
+	for mark in ["SCons: v", "script: v"]:
+		var at := line.find(mark)
+		if at < 0:
+			continue
+		var rest := line.substr(at + mark.length()).strip_edges()
+		var raw := ""
+		for ch in rest:
+			if ch.is_valid_int() or ch == ".":
+				raw += ch
+			else:
+				break
+		var segs := Array(raw.trim_suffix(".").split("."))
+		while segs.size() > 0 and String(segs[segs.size() - 1]) == "":
+			segs.remove_at(segs.size() - 1)
+		if segs.size() > 3:
+			segs = segs.slice(0, 3)
+		if segs.size() > 0:
+			return ".".join(PackedStringArray(segs))
+	return ""
 
 ## 写 SCons 启动器到指定路径(已存在且内容一致就不重写), 返回写入是否成功
 static func write_launcher(path: String) -> bool:
@@ -208,7 +231,7 @@ static func _runs_scons(python: String, site: String) -> bool:
 	# 光看退出码不够: 被 PATH 抢先命中的假解释器也可能返回 0, 必须看到 SCons 自己的版本标识
 	for line in out:
 		var s := String(line)
-		if s.contains("SCons by") or s.contains("script: v"):
+		if s.contains("SCons by") or s.contains("script: v") or s.contains("SCons: v"):
 			return true
 	return false
 

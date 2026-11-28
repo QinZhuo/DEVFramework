@@ -25,6 +25,16 @@ const MAX_JOBS := 16                                          # 自动并行度�
 ## 判死时数"还有没有编译器在跑"要认的进程名(编译慢 vs 构建系统在等不存在的子进程)
 const COMPILER_NAMES := ["cc1plus", "g++.exe", "python"]
 
+## 构建后自动重载当前项目(引擎只在启动时加载 GDExtension, 必须换进程才生效)。
+## 2 秒延迟留给摘要/日志先落盘与回显; 非编辑器进程(CI/headless)直接跳过。
+func _restart_editor() -> void:
+	await (Engine.get_main_loop() as SceneTree).create_timer(2.0).timeout
+	if not Engine.has_singleton(&"EditorInterface"):
+		return
+	var ei = Engine.get_singleton(&"EditorInterface")
+	if ei != null:
+		ei.restart_editor(true)
+
 ## 存活编译器子进程数(cc1plus/g++/python); 查询失败返回 -1
 func _active_compile_procs() -> int:
 	return BuildProcessTool.active_compilers(PackedStringArray(COMPILER_NAMES))

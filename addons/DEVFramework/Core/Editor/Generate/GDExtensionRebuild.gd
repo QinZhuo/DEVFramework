@@ -103,13 +103,15 @@ func _run() -> void:
 		if not _cmake._ready_build_dir(build_dir, source_dir, info, type, arch):
 			return _finish_with("CMake 配置失败(%s.%s)" % [type, arch])
 		# 断点续跑: 上次"编译完成但没走到部署"(编辑器脚本重载会取消挂起的协程, state 会停在
-		if _deploy._up_to_date(target_res, out_dir, tgt):
+		if _deploy._up_to_date(target_res, out_dir, tgt, arch):
 			# 无源码变更: 不调 cmake/make —— 否则会因"直出产物已被改名"而必然重链,
 			_log("源码与构建配置均未变更, 跳过编译(产物保持原样): ", _probe._canonical_file(tgt, type, arch))
 		elif _deploy._artifact_ready(info, type, arch, target_res, out_dir, tgt):
 			_log("产物已是最新(上次构建未完成部署), 跳过编译: ", _probe._canonical_file(tgt, type, arch))
 		else:
 			var only := "" if String(_plugin_filter).strip_edges().to_lower() in ["", "all"] else tgt
+			# 共享输出目录: 先清掉另一架构留下的同名直出库, 否则 make 不重链、部署会张冠李戴
+			_deploy._drop_foreign_artifact(out_dir, tgt, arch)
 			var ok := await _proc._build(build_dir, type, only)
 			if not ok:
 				return _finish_with("编译失败(%s.%s, 查看 build.log)" % [type, arch])
@@ -273,6 +275,11 @@ func _res(p: String) -> String:
 
 func _abs(p: String) -> String:
 	return ProjectSettings.globalize_path(_res(p))
+
+## 回显一次同步子进程(OS.execute)的全部输出行(配置/ccache 探测等短命令用)
+func _print_out(out: Array) -> void:
+	for line in out:
+		_log_raw(String(line))
 
 func _log(...parts) -> void:
 	_log_raw(" ".join(parts.map(str)))

@@ -67,7 +67,7 @@ func _print_report() -> void:
 	if multi.size() > 1:
 		print("警告: 项目里有 %d 把不同密钥, 本模块用第一把" % multi.size())
 	if ExportTemplateBuildTool.template_ready():
-		print("本机产物: 已编好 (%s)" % ExportTemplateBuildTool.host_arch())
+		print("本机产物: 已编好 (%s)" % ExportTemplateBuildTool.template_arch())
 		var why := ExportTemplateBuildTool.skip_reason(ExportTemplateBuildTool.host_platform())
 		print("是否需要重编: " + ("不需要, 输入未变化" if why == "" else why))
 	else:

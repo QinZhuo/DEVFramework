@@ -27,7 +27,7 @@
 |---|---|
 | `Editor/ExportTemplateBuildTool` | 编排：探测 → 定密钥 → 抢跨进程锁 → 打加固补丁 → 编译 → 还原补丁 + 清密钥源文件 → 落地产物 → 写指纹与摘要；另有构建指纹跳过 |
 | `Editor/ExportTemplateProcessTool` | 子进程：拼 SCons 命令行、按 SCons 输出协议过滤日志；起进程/轮询/杀树走公共壳 `Core/Editor/Generate/BuildProcessTool` |
-| `Editor/ExportTemplateDeployTool` | 产物发现与命名：`bin/godot.<platform>.<target>.<arch>` → `windows_release_x86_64.exe`；段边界匹配 + 按 mtime 取最新；顺手写 `.gdignore` |
+| `Editor/ExportTemplateDeployTool` | 产物发现与命名：`bin/godot.<platform>.<target>.<arch>` → `windows_release_x86_64.exe` / `linux_release.x86_64`；macOS 则是两片 `lipo -create` 成 universal，再连 `misc/dist/macos_template.app` 外壳打成 `godot.macos.template_release.universal.zip`；段边界匹配 + 按 mtime 取最新；顺手写 `.gdignore` |
 | `Editor/ExportTemplateProbeTool` | 环境探测：源码树 / 版本 / git HEAD、Python、SCons、MinGW、构建 PATH、并行度（进程内缓存）；持有 SCons 启动器 |
 | `Editor/ExportTemplateHardenTool` | **密钥加固**：让明文不进二进制 + 两处 `memcpy` 改运行时还原 + 用后清零；含 GDScript 侧算法自检 |
 | `Editor/ExportTemplateSourceTool` | 源码树：`git status` 检测残留补丁、`git checkout` 还原、清 `script_encryption_key.gen.cpp` |
@@ -41,7 +41,7 @@
 
 1. **什么都不用配**。源码固定取 `<项目根>/../godot_source`（和旧 Python 工具 `source_dir = "../godot_source"` 一个约定）。
 2. 装 SCons：`python -m pip install "scons>=4.4"`（引擎 `SConstruct:4-5` 要求 SCons 4.4 / Python 3.9）。
-3. 菜单 **项目→工具→EditorScript→编译加密导出模板** 点一下。本机实测：源码树已有编译产物时 **5.6 分钟**；全新源码树首次全量编译 15 分钟以上。
+3. 菜单 **项目→工具→EditorScript→编译加密导出模板** 点一下。本机实测：源码树已有编译产物时 **5.6 分钟**；全新源码树首次全量编译 15 分钟以上。macOS 的模板是 universal，要按 arm64 与 x86_64 各编一遍再 `lipo -create` 合成，所以在这台机器上大约是这个数字翻倍（两遍仍各自受益于 `bin/` 里的增量缓存）。
 4. 它先打印一份体检（源码 / Python / SCons / MinGW / 密钥来源 / 本机产物 / 各平台预设模板），只读不改；然后开始构建，日志直接进输出面板。
 5. 之后再点同一次，若源码 HEAD、密钥、Python 与 SCons 版本、架构都没变，**1 秒内返回「跳过」**。
 6. 之后正常 项目→导出。模板路径与密钥都已自动接管。
@@ -71,7 +71,7 @@ var bad := ExportTemplatePresetTool.problem()         # "" 表示预设没问题
 | 硬超时 | 7200 秒（另有 900 秒零推进 + 无编译器进程判死） | 对任何机器都够 |
 | Python 解释器 | 自动探测 PATH 上的 `python`/`python3` | 多解释器是极少数情况 |
 
-| 架构 | `Engine.get_architecture_name()` | 跟着编辑器走，不会错 |
+| 架构 | 非 macOS：`Engine.get_architecture_name()`；macOS：恒为 `universal` | 跟着编辑器走，不会错；macOS 的模板本来就要两个架构都带 |
 | 密钥加固 | **恒开** | 关掉等于把明文密钥写进二进制，没有"不要加固"的合理场景 |
 引擎侧的环境变量（不归项目设置管）：导出期 `GODOT_SCRIPT_ENCRYPTION_KEY`（`editor_export_platform.h:49`）、构建期 `SCRIPT_AES256_ENCRYPTION_KEY`（`core/SCsub:190`）。构建结束会把这两个连同被前置的 `PATH` 一起**还原成用户原来的样子**（不是裸 unset）。
 
@@ -110,13 +110,17 @@ var bad := ExportTemplatePresetTool.problem()         # "" 表示预设没问题
 
 ## 坑
 
-1. **只支持宿主平台 + `template_release`**。跨平台编模板要目标平台工具链（Android SDK/NDK、Xcode），不在本模块范围。非宿主平台的预设只做「无法在本机校验」的提示。
+1. **只支持宿主平台 + `template_release`**。跨平台编模板要目标平台工具链（Android SDK/NDK、Xcode），不在本模块范围。非宿主平台的预设只做「无法在本机校验」的提示。宿主平台是 Windows / Linux / macOS 三个（`HOST_PLATFORM`），不在这张表里的系统直接返回「不在支持范围」，不会静默什么都不做。
 2. **加固补丁的锚点是位置敏感的**。`core_builders.py` 里 `with methods.generated_wrapper(...)` 出现 **8 次**（`:11`/`:19`/`:38`/`:63`/`:79`/`:105`/`:140`/`:222`），拿它当锚点会顺手毁掉 authors/donors/disabled_classes/license/version 五个生成器，编出来报 `use of undeclared identifier 'AUTHORS_LEAD_DEVELOPERS'`。现在锚在 `        buffer = bytes.fromhex(src)`（全文件唯一）并校验落在 `def encryption_key_builder` 与 `def make_certs_header` 之间，数量不是 1 就报「引擎版本不同」并中止。
 3. **只发真实存在的 SCons 参数**。`pch=yes` / `ccache=yes` / `cache_dir=` / `strip=yes` / `script_encryption_key=` / `tools=no` / `d3d12=yes` 要么在 4.7 的 `SConstruct` 里不存在（选项表 `SConstruct:161-310`），要么本来就是默认值（`platform/windows/detect.py:294`），发了也只是噪音。密钥只认环境变量。要缓存用 `cache_path` + `cache_limit`。
-4. **`create_process` 不建管道**，输出必须显式重定向到日志，否则 `build.log` 根本不生成。收尾要补读几轮（退出码先到、刷盘后到）。
+4. **`create_process` 不建管道**，输出必须显式重定向到日志，否则日志根本不生成。收尾要补读几轮（退出码先到、刷盘后到）。
+   **子进程日志与本进程日志必须是两个文件**：子进程用 cmd 的 `>>` 独占持有句柄，本进程再写同一文件时 Windows 拿不到写权限；而编辑器默认开着
+   `filesystem/on_save/safe_save_on_backup_then_rename`（`drivers/windows/file_access_windows.cpp:197-217`），`FileAccess::open(WRITE)` 会先建
+   `build.log<ticks>.tmp` 再 `ReplaceFileW`，替换失败就留下 .tmp 并抛引擎错误 —— 表现为编辑器反复弹"无法写入文件…文件正被使用、被锁定或权限不足"，
+   一次构建能留下 22 个 .tmp。所以子进程写 `raw_scons.log`、本进程写 `build.log`，且 `_log()` 写不进去时静默降级只警告一次。
 5. **启动器为什么存在**：Windows 应用商店版 Python 把 `pip --user` 的包装进 `%LOCALAPPDATA%\Packages\PythonSoftwareFoundation.Python.*\LocalCache\local-packages\Python3xx\site-packages`，该目录带着陈旧的 `pathlib.py` 等标准库副本。用 `PYTHONPATH` 前置会遮蔽 stdlib（`ImportError: cannot import name 'Sequence' from 'collections'`）；`scons_launcher.py` 用 `sys.path.append` 只做追加，再 `runpy.run_module("SCons")`。启动器写在 `res://.godot/export_template/scons_launcher.py`。
 6. **命令里的路径必须加引号**：项目路径含空格时 `cmd` 会在空格处截断。
-7. **命名分隔符按平台不同**：Windows `windows_release_x86_64.exe`，Linux `linux_release.x86_64`（点号，`export_template_manager.cpp:403`/`:425`）。架构取自 `Engine.get_architecture_name()`，ARM64 机器上自动变 `windows_release_arm64.exe`。
+7. **命名分隔符按平台不同**：Windows `windows_release_x86_64.exe`，Linux `linux_release.x86_64`（点号，`export_template_manager.cpp:403`/`:425`）。架构取自 `Engine.get_architecture_name()`，ARM64 机器上自动变 `windows_release_arm64.exe`。macOS 又不一样：产物本身就是整包 `godot.macos.template_release.universal.zip`，因为 macOS 的自定义模板必须是带 `macos_template.app/` 前缀的 zip，不是单个可执行文件。
 8. **console 产物两种写法都要认**：SCons 出 `.console.exe`，官方模板是 `_console.exe`（`editor_export_platform_pc.cpp:177-184` 的 wrapper_extensions 两种都收）。
 9. **产物发现必须做段边界匹配**。`x86_64` 前缀会同时命中 `...x86_64.llvm.exe`、`...x86_64.double.exe` 这类变体。现在要求前缀后面紧跟 `.` 或文件名结束（或 `_console`），再按 mtime 取最新。早期还要求 `mtime >= 本次构建开始时间`，这是错的：SCons 认为无需重链接时不会碰产物，那个过滤会把好好的产物判成不存在。
 10. **空的加密过滤器等于不加密**。`encrypt_pck=true` 但 `encryption_include_filters` 为空时，`_encrypt_and_store_data` 里 `r_encrypt` 恒为 false（`editor_export_platform.cpp:377-391`），一个字节都不会加密。
@@ -127,6 +131,15 @@ var bad := ExportTemplatePresetTool.problem()         # "" 表示预设没问题
 15. **不要给 `JobTool` 加任务**：它的看门狗上限 10 分钟（`Core/Tool/JobTool.gd:14` `MAX_JOB_MS := 600000`），模板构建要 15 分钟以上，套进去会被判超时。
 16. **加固补丁是「改源码」且不可关**。补丁文件在构建前后都会被 `git status` 检查，异常中断留下的脏改动下一次构建会自动 `git checkout` 还原。加固补丁必须**全有或全无**：两个文件的锚点全部校验通过才写盘，写第二个失败就把第一个回滚 —— 早期是"校验一个写一个"，锚点对不上时源码已脏而调用方以为没打过补丁，得靠兜底 checkout 救。
 17. **对账必须是纯只读的**。`mismatch()` 会被导出面板的 inspector 反复调用；早期它内部调了 `ensure()`，结果只是打开 项目→导出 就凭空生成并落盘一把密钥。现在只用 `peek()`。
+19. **跨平台预设不能在本机判"文件不存在"**：macOS / Linux 预设里存的是**出包那台机器**的路径
+   （Showdown 的 macOS 预设写的是 `/Users/hyher/Documents/...`，在 Windows 上永远为假）。而工作流本来就是
+   "Win 端一键导出 Win + Mac" —— 导出时 `ExportTemplatePresetFilter` 会跨平台覆写 `custom_template/*`，
+   预设里那条旧路径根本不参与导出。所以体检对跨平台预设看的是**本机 `export_templates/` 里那份**能不能用
+   （`ExportTemplatePresetTool.local_template()`），而不是预设字符串。早期版本在这里误报"已不存在"，让每次导出都顶一条红字。
 18. **多把密钥要说出来**：项目里若有多个预设各存不同密钥，`project_keys()` 会返回多于一个，构建日志会给警告——加密模板只能对上一把钥匙。
 19. **不要无条件把探测到的 MinGW 前置到 PATH**。早期版本无条件前置 `GDExtensionProbeTool._find_exe_dir("g++.exe")` 的结果，本机把 `C:/Users/QZ/w64devkit/bin` 顶到了 PATH 最前面，挤掉了原本更好的 LLVM-MinGW，于是 `production=yes` → `lto=full` 直接炸：`cc1plus.exe: error: LTO support has not been enabled in this configuration`（w64devkit 的 GCC 是关掉 LTO 编的）。现在的规则是：**PATH 上已经有能跑的 `g++` 就一个字节都不动**；只有根本没有编译器时才前置探测到的 bin，并在构建结束随其他环境变量一起还原。编译器版本横幅也进了构建指纹，换工具链会自动重编。
 20. **子进程看门狗必须用真实时钟**。静默时长原来是"轮询次数 × 0.5 秒"累加，而计时器可能提前返回（编辑器忙、Phantom 场景树未开始跑帧），结果一次正常编译在 2 秒内被判成"卡死 900 秒并终止"（实测踩到）。现在一律用 `Time.get_ticks_msec()` 差值。
+21. **macOS 没有 `arch=universal`**。`platform/macos/detect.py:96-98` 的 `supported_arches` 只有 `x86_64` / `arm64`，`platform_methods.py:51-57` 的 `validate_arch` 碰到别的值直接 `print_error` + `sys.exit(255)`（`detect.py:218-220` 那段 universal 分支实际到不了）。所以 universal 模板必须按两个架构各编一遍，再用 `lipo -create` 合并；`ExportTemplateDeployTool.assemble_macos` 会校验合并结果里两片都在、体积不小于 10 MB 才算数。
+22. **macOS 模板是整包 zip**。引擎只认 `macos_template.app/Contents/...` 这种条目前缀（`platform/macos/export/export_plugin.cpp:1890-2050`，先 `file.replace_first("macos_template.app/", "")`），`Contents/Info.plist` 里的 `$binary` / `$bundle_identifier` 等占位符由导出期 `_fix_plist` 替换，而 `Contents/MacOS/godot_macos_release.universal` 这个名字必须和预设 `binary_format/architecture` 拼出来的 `binary_to_use` 一致（`export_plugin.cpp:1673`、`:1924`）。外壳取 `misc/dist/macos_template.app`，用 `ZIPPacker` 逐文件写条目即可（`start_file` 会自动补父目录条目，`zip_packer.cpp:73-75`，导出插件对 0 字节条目 `make_dir_recursive` 后跳过）。导出期其实不看 zip 里的权限位 ——`is_executable` 是按文件内容判 Mach-O / lipo 的（`:1595-1597`、`:2034-2036`），但还是按 `rw-r--r--` / `rwxr-xr-x` 写，手工解压才正常。
+23. **SCons 4.6+ 换了版本横幅格式**。老解析只认 `script: v4.x`，4.6 起输出的是 `SCons: v4.10.1.055b01f429...`（后面还拖一长串 commit hash），于是体检误报「SCons 未安装」、指纹里的 `scons=` 跟着变空（换了 SCons 版本也不会触发重编）。现在两种前缀都认，超过三段的版本号截到 `major.minor.patch`，避免每次构建因为 hash 变化而白白重编。
+24. **`ZIPPacker.start_file` 的 permissions 不是 POSIX 八进制字面量**。GDScript 里 `0644` / `0755` 是**十进制** 644 / 755（GDScript 没有 C 那样的八进制字面量），而参数类型是 `FileAccess.UnixPermissionFlags` 位域（`core/io/file_access.h:65-78`：`READ_OWNER=0x100`、`WRITE_OWNER=0x080`、`EXECUTE_OWNER=0x040`、`READ_GROUP=0x020` …）。直接写 `0755` 会被 `zip_packer.cpp:96-102` 再 `|0100000` 后左移 16 位当 `st_mode`，实测 `zipinfo` 显示成 `--w----r--`，手工解压出来的可执行文件连 `lipo -archs` 都打不开（`Permission denied`）。现在用 `PERM_FILE` / `PERM_EXEC` 两个常量拼枚举值。注意 Godot 导出不受影响，因为它自己 `FileAccess::open(WRITE)` 写文件再按内容 `chmod 0755`。

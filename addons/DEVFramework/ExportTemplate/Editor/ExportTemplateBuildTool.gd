@@ -23,12 +23,26 @@ const SOURCE_DIR_NAME := "godot_source"
 const OUTPUT_DIR := "export_templates"
 
 const LOG_PATH := "res://.godot/export_template/build.log"
+## SCons 子进程自己写的那份日志(用 cmd 的 >> 重定向, 句柄被子进程独占)。
+## **绝不能与 LOG_PATH 用同一个文件**: 子进程持有 >> 句柄期间本进程再写同一文件,
+## Windows 上 _wfsopen 拿不到写权限, 而编辑器开着
+## filesystem/on_save/safe_save_on_backup_then_rename(默认开),
+## FileAccess 会先建 build.log<ticks>.tmp 再 ReplaceFile → 失败 → 每次心跳留一个 .tmp,
+## 同时弹"无法写入文件…文件正被使用、被锁定或权限不足"。实测一次构建留下 22 个 .tmp。
+const RAW_LOG_PATH := "res://.godot/export_template/raw_scons.log"
 ## 构建指纹: 输入没变就不重编(同参数重跑从 7 分钟变 1 秒)
 const FINGERPRINT_PATH := "res://.godot/export_template/fingerprint.txt"
 
 ## 本机可编译的宿主平台映射(跨平台编译需要目标平台工具链, 不在本期范围)
-const HOST_PLATFORM := {"Windows": "windows", "Linux": "linuxbsd"}
+const HOST_PLATFORM := {"Windows": "windows", "Linux": "linuxbsd", "macOS": "macos"}
 const TARGET_LABEL := "template_release"
+
+## macOS 模板是 universal 二进制, 但 universal 不是合法的 SCons arch:
+## platform/macos/detect.py:96-98 的 supported_arches 只有 x86_64/arm64,
+## platform_methods.py:51-57 的 validate_arch 对别的值直接 sys.exit(255)。
+## 所以产物架构是合成的 universal, 实际要按 MACOS_BUILD_ARCHES 各编一遍再 lipo 合并。
+const MACOS_TEMPLATE_ARCH := "universal"
+const MACOS_BUILD_ARCHES := ["arm64", "x86_64"]
 
 ## 跨进程构建锁: 源码树是整个机器共用的一份, 两个项目同时点构建会互相把补丁还原掉。
 ## 锁文件放系统临时目录(不进仓库、不污染源码树), 名字带源码树路径的哈希。
@@ -47,7 +61,9 @@ const RECIPE_FILES := [
 const LOCK_PREFIX := "devframework_export_template_"
 const LOCK_STALE_SEC := 12 * 60 * 60
 
-static var _running := false   # 进程内互斥(并发会互相踩源码树与 bin/)
+static var _running := false
+## 日志写失败只警告一次(每次心跳都 push_warning 会刷屏)
+static var _log_warned := false   # 进程内互斥(并发会互相踩源码树与 bin/)
 
 var _start_ms := 0
 var _lock_path := ""
@@ -60,11 +76,11 @@ static func build_now(platform := "") -> Dictionary:
 		return {"ok": false, "summary": "已有构建在跑, 等它结束再启动新的。", "skipped": false}
 	var plat := platform if platform != "" else host_platform()
 	if plat == "":
-		return {"ok": false, "summary": "当前系统不在支持范围(仅 Windows / Linux 可编译宿主平台模板)。", "skipped": false}
+		return {"ok": false, "summary": "当前系统不在支持范围(仅 Windows / Linux / macOS 可编译宿主平台模板)。", "skipped": false}
 	# 输入没变就直接告诉我, 省掉一次 7 分钟编译
 	var why := skip_reason(plat)
 	if why == "":
-		var text := "无变化, 跳过编译(指纹已记录)\n产物: %s" % output_dir().path_join(ExportTemplateDeployTool.file_name(plat, TARGET_LABEL, host_arch()))
+		var text := "无变化, 跳过编译(指纹已记录)\n产物: %s" % output_dir().path_join(ExportTemplateDeployTool.file_name(plat, TARGET_LABEL, template_arch(plat)))
 		return {"ok": true, "summary": text, "skipped": true}
 	_running = true
 	var inst := ExportTemplateBuildTool.new()
@@ -91,12 +107,30 @@ static func host_platform() -> String:
 static func host_arch() -> String:
 	return Engine.get_architecture_name()
 
+## 产物架构: macOS 固定是合成出来的 universal, 其余平台跟着本机引擎走。
+## 模板文件名、构建指纹、导出插件的覆写路径三处必须用同一个值, 否则导出时找不到模板。
+static func template_arch(platform := "") -> String:
+	var plat := platform if platform != "" else host_platform()
+	if plat == "macos":
+		return MACOS_TEMPLATE_ARCH
+	return host_arch()
+
+## 这次构建要跑几遍 SCons, 每遍一个 arch。macOS 两遍(arm64 + x86_64), 其余平台一遍。
+static func build_arches(platform: String) -> Array[String]:
+	var out: Array[String] = []
+	if platform == "macos":
+		for a in MACOS_BUILD_ARCHES:
+			out.append(String(a))
+	else:
+		out.append(host_arch())
+	return out
+
 ## 本机宿主平台的产物是否已经编好(导出插件与体检都用它判断)
 static func template_ready(platform := "") -> bool:
 	var plat := platform if platform != "" else host_platform()
 	if plat == "":
 		return false
-	var name := ExportTemplateDeployTool.file_name(plat, TARGET_LABEL, host_arch())
+	var name := ExportTemplateDeployTool.file_name(plat, TARGET_LABEL, template_arch(plat))
 	if name == "":
 		return false
 	return FileAccess.file_exists(output_dir().path_join(name))
@@ -111,7 +145,7 @@ static func fingerprint(platform: String) -> String:
 	var parts := PackedStringArray([
 		"target=" + TARGET_LABEL,
 		"platform=" + platform,
-		"arch=" + host_arch(),
+		"arch=" + template_arch(platform),
 		"source_head=" + ExportTemplateProbeTool.source_head(src_dir),
 		"source_version=" + ExportTemplateProbeTool.source_version(src_dir),
 		"key=" + ExportTemplateMetaTool.fingerprint(String(ExportTemplateKeyTool.peek().get("key", ""))),
@@ -120,11 +154,19 @@ static func fingerprint(platform: String) -> String:
 		"compiler=" + ExportTemplateProbeTool.compiler_on_path(),
 		"jobs=" + str(ExportTemplateProbeTool.resolve_jobs(0)),
 		# 命令参数表: 改任何一个 scons 参数, 指纹立刻变; 不再靠人同步版本号
-		"args=" + _scons_args(platform, host_arch()).replace("\n", " "),
+		"args=" + _args_stamp(platform),
 		# 加固补丁动到的引擎源码: 内容或 mtime 变 = 补丁算法/引擎变了, 必须重编
 		"recipe=" + _recipe_stamp(src_dir),
 	])
 	return "\n".join(parts).sha256_text()
+
+## 所有 SCons 遍的参数拼成一个字符串。macOS 两遍各有自己的 arch,
+## 只记 host_arch 会让另一片架构的参数改了检测不到。
+static func _args_stamp(platform: String) -> String:
+	var parts := PackedStringArray()
+	for a in build_arches(platform):
+		parts.append("[" + a + "] " + _scons_args(platform, a).replace("\n", " "))
+	return " ".join(parts)
 
 ## 补丁相关引擎源码的"变更戳": 路径 + 大小 + mtime。不读全文(5.9 GB 源码树里
 ## file_access_pack.cpp 有 3 MB, 每次点构建都全读一遍纯属浪费)。
@@ -153,7 +195,7 @@ static func skip_reason(platform: String) -> String:
 	if recorded != fingerprint(platform):
 		return "输入已变化(源码/密钥/工具链)"
 	# sidecar 也要在, 否则导出时对不了账
-	var name := ExportTemplateDeployTool.file_name(platform, TARGET_LABEL, host_arch())
+	var name := ExportTemplateDeployTool.file_name(platform, TARGET_LABEL, template_arch(platform))
 	if not FileAccess.file_exists(output_dir().path_join(name + ExportTemplateMetaTool.SUFFIX)):
 		return "模板缺少指纹文件"
 	return ""
@@ -216,7 +258,7 @@ func _execute(platform: String) -> Dictionary:
 	_log("━━━━ 加密导出模板构建 ━━━━")
 	var plat := platform if platform != "" else host_platform()
 	if plat == "":
-		return _fail("当前系统不在支持范围(仅 Windows / Linux 可编译宿主平台模板)。")
+		return _fail("当前系统不在支持范围(仅 Windows / Linux / macOS 可编译宿主平台模板)。")
 	var src_dir := source_dir()
 	if not ExportTemplateProbeTool.source_ok(src_dir):
 		return _fail("源码树不可用: %s\n约定位置是「项目同级的 %s 目录」, 把 Godot 源码放在那里即可。" % [src_dir, SOURCE_DIR_NAME])
@@ -267,9 +309,8 @@ func _execute(platform: String) -> Dictionary:
 		return _fail("密钥加固失败: %s" % patched.get("reason", "未知原因"))
 	_log("密钥加固: 已改 " + ", ".join(patched.get("patched", [])) + " (明文密钥不进二进制)")
 
-	var arch := host_arch()
-	var cmd := _scons_command(python, plat, arch)
-	_log("命令: " + cmd)
+	var arch := template_arch(plat)
+	var arches := build_arches(plat)
 	# 密钥只走环境变量: core/SCsub:190 只认 env, 命令行传 script_encryption_key= 无效
 	_env_push(ExportTemplateKeyTool.ENV_BUILD_KEY, key)
 	# PATH: 只有系统 PATH 上根本没有编译器时才把探到的 MinGW 前置, 见 build_path() 的注释
@@ -280,7 +321,18 @@ func _execute(platform: String) -> Dictionary:
 		build_env["PATH"] = path_now
 		_log("PATH: 已前置 " + ExportTemplateProbeTool.mingw_bin())
 	var proc := ExportTemplateProcessTool.new(self)
-	var result: Dictionary = await proc.run_scons(src_dir, cmd, _abs(LOG_PATH), build_env)
+	var result: Dictionary = {}
+	# macOS 没有 arch=universal(见 MACOS_BUILD_ARCHES 的注释): 同一份已打补丁的源码
+	# 按架构各编一遍, 两遍只差 arch 参数, 任何一遍失败就整体失败。
+	for i in arches.size():
+		var pass_arch := arches[i]
+		var cmd := _scons_command(python, plat, pass_arch)
+		if arches.size() > 1:
+			_log("编译 %d/%d 遍: arch=%s" % [i + 1, arches.size(), pass_arch])
+		_log("命令: " + cmd)
+		result = await proc.run_scons(src_dir, cmd, _abs(RAW_LOG_PATH), build_env)
+		if not bool(result.get("ok", false)):
+			break
 	# 环境用完即还, 不留到后续命令
 	_env_restore_all()
 
@@ -292,10 +344,19 @@ func _execute(platform: String) -> Dictionary:
 		return _fail("编译失败: %s\n日志: %s" % [reason, LOG_PATH])
 
 	_log("编译完成, 正在落地产物…")
-	var found := ExportTemplateDeployTool.find_output(src_dir, plat, TARGET_LABEL, arch)
+	var found: Dictionary
+	if plat == "macos":
+		# 两片 per-arch 产物 → lipo → bin/godot.macos.<target>.universal, 再当主产物落地
+		var made := ExportTemplateDeployTool.assemble_macos(src_dir, TARGET_LABEL, arches)
+		if not bool(made.get("ok", false)):
+			return _fail("合并 universal 二进制失败: %s" % made.get("reason", ""))
+		_log("universal: 已合并 %s (%.1f MB)" % [", ".join(PackedStringArray(arches)), float(made.get("mbytes", 0.0))])
+		found = {"main": String(made.get("path", ""))}
+	else:
+		found = ExportTemplateDeployTool.find_output(src_dir, plat, TARGET_LABEL, arch)
 	if found.is_empty():
 		return _fail("bin/ 下没有 %s 的产物, 编译似乎没有真正产出文件。" % plat)
-	var deployed := ExportTemplateDeployTool.deploy(found, output_dir(), plat, TARGET_LABEL, arch)
+	var deployed := ExportTemplateDeployTool.deploy(found, output_dir(), plat, TARGET_LABEL, arch, src_dir)
 	if not bool(deployed.get("ok", false)):
 		return _fail("产物落地失败: %s" % deployed.get("reason", ""))
 	# 记下这份模板的身份: 源码树版本 / 密钥指纹 / 是否加固。
@@ -309,12 +370,15 @@ func _execute(platform: String) -> Dictionary:
 		names.append("%s (%.1f MB)" % [String((f as Dictionary)["dst"]).get_file(), float((f as Dictionary)["mbytes"])])
 	var elapsed := (Time.get_ticks_msec() - _start_ms) / 1000.0
 	var tail := ""
+	if plat == "macos":
+		# 说清耗时与形态: universal 是两遍编译 lipo 出来的, 产物是整包 zip 而不是单二进制
+		tail = "\nmacOS 模板 = arm64 + x86_64 各编一遍再 lipo 成 universal, 打成含 macos_template.app 外壳的整包 zip。"
 	if ExportTemplatePresetTool.problem() != "":
-		tail = "\n注意: " + ExportTemplatePresetTool.problem()
+		tail += "\n注意: " + ExportTemplatePresetTool.problem()
 	var text := "构建成功(%s %s %s, 用时 %.1f 分)\n产物: %s\n目录: %s\n密钥: %s (来源: %s)\n日志: %s\n下一步: 导出时 custom_template/release 与 /debug 都由 ExportTemplatePresetFilter 自动接管。%s" % [
 		plat, TARGET_LABEL, arch, elapsed / 60.0, ", ".join(names), output_dir(),
 		ExportTemplateKeyTool.mask(key), ExportTemplateKeyTool.describe_source(String(resolved.get("source", ""))),
-		LOG_PATH, tail,
+		LOG_PATH + " (SCons 原始输出: " + RAW_LOG_PATH + ")", tail,
 	]
 	toast("加密导出模板已生成: %s (%.1f 分钟)" % [tpl_name, elapsed / 60.0])
 	return {"ok": true, "text": text}
@@ -411,12 +475,19 @@ func _log(text: String) -> void:
 	if text == "":
 		return
 	print(text)
+	# 日志写不进去不该中断构建: 输出已经 print 到编辑器输出面板了, 文件只是方便事后查。
+	# 早期实现每次心跳都 FileAccess.open(WRITE), 一旦文件被别人占着就抛引擎错误 →
+	# 编辑器反复弹"无法写入文件"直到构建结束。现在静默降级 + 记一次警告。
 	var path := _abs(LOG_PATH)
 	FileTool.ensure_dir(path)
 	var f := FileAccess.open(path, FileAccess.READ_WRITE)
 	if f == null:
 		f = FileAccess.open(path, FileAccess.WRITE)   # 文件不存在时先创建(READ_WRITE 不建文件)
-	if f != null:
-		f.seek_end()
-		f.store_string(text + "\n")
-		f.close()
+	if f == null:
+		if not _log_warned:
+			_log_warned = true
+			push_warning("导出模板: build.log 暂时写不进去(已有其它进程占用), 后续日志只回显到编辑器输出面板。")
+		return
+	f.seek_end()
+	f.store_string(text + "\n")
+	f.close()

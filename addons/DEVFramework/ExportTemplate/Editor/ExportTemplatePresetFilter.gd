@@ -58,7 +58,7 @@ func _get_export_options_overrides(p_platform) -> Dictionary:
 	var plat := String(OS_NAME_TO_PLATFORM.get(String(p_platform.get_os_name()).to_lower(), ""))
 	if plat == "" or plat != ExportTemplateBuildTool.host_platform():
 		return {}
-	var name := ExportTemplateDeployTool.file_name(plat, ExportTemplateBuildTool.TARGET_LABEL, ExportTemplateBuildTool.host_arch())
+	var name := ExportTemplateDeployTool.file_name(plat, ExportTemplateBuildTool.TARGET_LABEL, ExportTemplateBuildTool.template_arch(plat))
 	if name == "":
 		return {}
 	var path := _abs_dir().path_join(name)
@@ -80,7 +80,7 @@ func _get_export_option_warning(p_platform, p_option: String) -> String:
 	var msgs: Array[String] = []
 	var overriding := false
 	if plat == ExportTemplateBuildTool.host_platform():
-		var name := ExportTemplateDeployTool.file_name(plat, ExportTemplateBuildTool.TARGET_LABEL, ExportTemplateBuildTool.host_arch())
+		var name := ExportTemplateDeployTool.file_name(plat, ExportTemplateBuildTool.TARGET_LABEL, ExportTemplateBuildTool.template_arch(plat))
 		var path := _abs_dir().path_join(name)
 		if not FileAccess.file_exists(path):
 			msgs.append("加密导出模板尚未编译: 项目→工具→EditorScript→「编译加密导出模板」点一下, 否则这次导出用的是官方模板(未加密)。")
@@ -91,7 +91,7 @@ func _get_export_option_warning(p_platform, p_option: String) -> String:
 			if why != "":
 				msgs.append("加密导出模板 %s , 请重新编译后再导出。" % why)
 	else:
-		msgs.append("当前平台(%s)的模板需在 %s 本机用本模块编译; 在 Windows 上无法代为校验。" % [plat, plat])
+		msgs.append("当前平台(%s)的模板需在 %s 本机用本模块编译; 本机是 %s, 无法代为校验。" % [plat, plat, ExportTemplateBuildTool.host_platform()])
 	# 只在"我们没有接管"时才提预设里的旧路径: 接管之后预设值根本不参与导出,
 	# 再报"旧模板失效"就是误报
 	if not overriding:

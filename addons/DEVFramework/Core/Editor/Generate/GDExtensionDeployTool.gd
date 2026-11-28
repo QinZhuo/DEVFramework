@@ -57,9 +57,16 @@ func _deploy(target_res: String, info: Dictionary, type: String, arch: String,
 	return actual
 
 ## 源码/构建配置都没变 → 本次可**完全跳过编译**。
-func _up_to_date(target_res: String, out_dir: String, tgt: String) -> bool:
+func _up_to_date(target_res: String, out_dir: String, tgt: String, arch := "") -> bool:
 	if not FileAccess.file_exists(_host._abs(target_res)):
 		return false
+	# 已部署的规范名产物必须是本架构: 共享输出目录下曾出现"arm64 名字里装 x86_64 代码",
+	# 那种文件时间再新也不能当可用产物复用。arch 为空(调用方未给)时不判。
+	if arch != "":
+		var real := _probe._binary_archs(_host._abs(target_res))
+		if not real.is_empty() and not real.has(arch):
+			_host._log("已部署产物实际架构是 %s(非 %s), 判定失效并重新构建: %s" % [", ".join(real), arch, target_res])
+			return false
 	var deployed: int = int(FileAccess.get_modified_time(_host._abs(target_res)))
 	# 源码(含 .h)比产物新 → 必须重编。
 	if GDExtensionProbeTool._native_src_mtime(PackedStringArray([".cpp", ".h", ".hpp", ".c"]), tgt) > deployed:
@@ -96,8 +103,14 @@ func _artifact_ready(info: Dictionary, type: String, arch: String, target_res: S
 		if cand == "":
 			continue
 		var p := out_dir.path_join(cand)
-		if FileAccess.file_exists(p):
-			best = maxi(best, int(FileAccess.get_modified_time(p)))
+		if not FileAccess.file_exists(p):
+			continue
+		# 共享输出目录: 直出库文件名不带架构, 另一架构的编译会把它覆盖成本架构以外的代码。
+		# 只比时间会把那份当成"上次编译好没部署"的产物, 故按内容确认。
+		var real := _probe._binary_archs(p)
+		if not real.is_empty() and not real.has(arch):
+			continue
+		best = maxi(best, int(FileAccess.get_modified_time(p)))
 	return best > 0 and best > deployed_ms and best >= src_ms
 
 ## 同目录改名。
@@ -112,6 +125,19 @@ func _rename_lib(dir_path: String, from_file: String, to_file: String) -> bool:
 			return false   # 连重命名都不行: 调用方回退到"按实盘名部署 + 改写声明"
 		_host._log("旧产物被占用, 已旁置: ", aside.get_file(), "(下次构建时清理)")
 	return DirAccess.rename_absolute(from_abs, to_abs) == OK
+
+## 共享输出目录里的同名直出库若是别的架构(上一轮编译刚覆盖), 删掉它再编 ——
+## 否则 make 认为"产物比目标文件新"不会重链, 部署阶段又把它改名成本架构产物。
+func _drop_foreign_artifact(out_dir_override: String, target: String, arch: String) -> void:
+	var def_file := _probe._default_out_file(target)
+	if def_file == "":
+		return
+	var p := String(out_dir_override).path_join(def_file)
+	var real := _probe._binary_archs(p)
+	if real.is_empty() or real.has(arch):
+		return
+	if DirAccess.remove_absolute(p) == OK:
+		_host._log("直出库实际架构是 %s(非本轮 %s), 已删除以强制重新链接。" % [", ".join(real), arch])
 
 ## 终清: 全部轮次与合并完成后执行一次(轮间零清理, 合并输入绝不误删)。
 func _final_cleanup(targets: Array, gdext_by_target: Dictionary) -> void:
@@ -163,23 +189,25 @@ func _lipo_merge(out_dir_override: String, target: String, type: String, files: 
 		_host._log("已删除合并输入架构产物 %d 项(universal 为最终形态)。" % removed)
 	return _probe._abs_to_res(out_dir).path_join(out_name)
 
-## 声明切换 universal: 合并成功后调用 —— 本平台+本类型的架构专属键改写/删除, 统一为
+## 声明切换 universal: 合并成功后调用 —— 本平台本类型统一到**无架构后缀的通用键**。
+## 引擎拼库名时只按 平台.类型[.架构](架构取 Engine.get_architecture_name()) 逐级回退,
+## 从不认识 "universal" 这种键名: 写成 macos.release.universal 等于没有这一条, 编辑器/导出包
+## 都会报 "Can't open GDExtension dynamic library"。所以 universal 的正确写法是去掉架构段。
 func _gdext_adopt_universal(gdext_res: String, platform: String, type: String, uni_res: String) -> void:
 	var parsed := _probe._gdext_parse(gdext_res)
 	if parsed.is_empty():
 		return
 	var lines: PackedStringArray = parsed["lines"]
-	var uni_key := "%s.%s.universal" % [platform, type]
+	var base_key := "%s.%s" % [platform, type]
 	var value := "\"%s\"" % uni_res
-	var uni_line := -1        # 已有 universal 键的行号
-	var first_arch_line := -1 # 首个架构专属键行号(无 universal 键时改写为 universal 键)
-	var remove_lines := {}    # 待删除的架构键行号
-	var covered := false      # 已有本平台本类型的**通用键**(macos.release)指向同一 universal 文件
+	var base_line := -1        # 通用键(macos.release)行号
+	var remove_lines := {}     # 待删除的架构专属键行号(指向的文件已被合并删除)
+	var siblings: Array = []   # 同平台其它键(典型: macOS 的 debug 复用 release 产物)
 	for ent in parsed["entries"]:
 		var key := String(ent.get("key"))
-		var tags := key.split(".")
-		if tags.is_empty() or tags[0] != platform:
+		if not key.begins_with(platform + "."):
 			continue
+		var tags := key.split(".")
 		var has_type := false
 		var has_arch := false
 		for t in tags:
@@ -188,57 +216,70 @@ func _gdext_adopt_universal(gdext_res: String, platform: String, type: String, u
 			elif GDExtensionProbeTool.GDEXT_ARCHS.has(t):
 				has_arch = true
 		if not has_type or not tags.has(type):
+			siblings.append([key, int(ent.get("line")), has_arch])
 			continue
-		if not has_arch:
-			# 通用键已指向 universal 产物 → 无需再加 universal 键(同类型两条键会触发重复库告警)
-			if String(parsed["values"].get(key, "")) == uni_res:
-				covered = true
+		if has_arch:
+			remove_lines[int(ent.get("line"))] = true
 			continue
-		var ln := int(ent.get("line"))
-		if tags.has("universal"):
-			uni_line = ln
-		elif first_arch_line < 0:
-			first_arch_line = ln
+		base_line = int(ent.get("line"))
+	var edits := {}
+	if base_line >= 0:
+		if String(lines[base_line]) == "%s = %s" % [base_key, value]:
+			_host._log("声明已一致, 无需同步: ", String(gdext_res).get_file(), " [", base_key, "]")
 		else:
-			remove_lines[ln] = true
-	var target_line := -1
-	var write_key := ""
-	if covered:
-		# 通用键(如 macos.release)已指向 universal → 架构键/universal 键都是多余的, 一并删除,
-		var dropped := 0
-		for ln: int in [uni_line, first_arch_line]:
-			if ln >= 0:
-				remove_lines[ln] = true
-				dropped += 1
-		if dropped > 0:
-			_host._log("通用键已覆盖 universal, 移除多余键 %d 条: " % dropped, String(gdext_res).get_file())
-	elif uni_line >= 0:
-		target_line = uni_line
-		write_key = uni_key
-		if first_arch_line >= 0:
-			remove_lines[first_arch_line] = true   # universal 键已存在时, 残留架构键一并删除(指向文件已合并删除)
-	elif first_arch_line >= 0:
-		target_line = first_arch_line
-		write_key = uni_key
-	if target_line >= 0:
-		if String(lines[target_line]) == "%s = %s" % [write_key, value]:
-			_host._log("声明已一致, 无需同步: ", String(gdext_res).get_file(), " [", uni_key, "]")
-		else:
-			lines[target_line] = "%s = %s" % [write_key, value]
-			_host._synced.append("%s → %s(切换 universal)" % [uni_key, uni_res])
-			_host._log("已同步声明(切换 universal): ", gdext_res, " [", uni_key, "] = ", value)
-	elif not covered:
-		lines.insert(int(parsed["lib_end"]), "%s = %s" % [uni_key, value])
-		_host._synced.append("%s → %s(新增)" % [uni_key, uni_res])
-		_host._log("已同步声明(新增): ", gdext_res, " [", uni_key, "] = ", value)
+			edits[base_line] = "%s = %s" % [base_key, value]
+			_host._synced.append("%s → %s(切换 universal)" % [base_key, uni_res])
+			_host._log("已同步声明(切换 universal): ", gdext_res, " [", base_key, "] = ", value)
+	# 同平台其它键若指向已被合并删除的文件(如 macOS 的 debug 复用 release 产物),
+	# 一并改指 universal, 否则编辑器(debug 库)启动就 dlopen 失败。
+	for pair in siblings:
+		var skey := String(pair[0])
+		var sln := int(pair[1])
+		var declared := String(parsed["values"].get(skey, ""))
+		if declared == "" or declared == uni_res or FileAccess.file_exists(declared):
+			continue
+		if bool(pair[2]):
+			# 架构专属的旁支键(如 macos.debug.arm64)指向的文件已合并删除 → 这是条死键, 删掉
+			remove_lines[sln] = true
+			_host._synced.append("%s → (删除, 架构产物已合并)" % skey)
+			_host._log("已删除死键(指向的架构产物已合并): ", gdext_res, " [", skey, "]")
+			continue
+		edits[sln] = "%s = %s" % [skey, value]
+		_host._synced.append("%s → %s(原架构产物已合并删除)" % [skey, uni_res])
+		_host._log("已同步声明(原架构产物已合并删除): ", gdext_res, " [", skey, "] = ", value)
 	var out: Array[String] = []
 	for i in lines.size():
 		if remove_lines.has(i):
-			continue   # 删除多余架构键行
-		out.append(String(lines[i]))
+			continue
+		out.append(String(edits.get(i, String(lines[i]))))
+	if base_line < 0:
+		var at := _lib_end_of(out)
+		out.insert(at, "%s = %s" % [base_key, value])
+		_host._synced.append("%s → %s(新增)" % [base_key, uni_res])
+		_host._log("已同步声明(新增): ", gdext_res, " [", base_key, "] = ", value)
 	if FileTool.atomic_write_text(gdext_res, "\n".join(out)) != OK:
 		_host._log("声明写回失败: ", gdext_res)
-		return
+
+## 在已过滤的行数组里找 [libraries] 段的插入位置(段内最后一行之后)。
+func _lib_end_of(lines: Array[String]) -> int:
+	var at := -1
+	for i in lines.size():
+		var s := String(lines[i]).strip_edges()
+		if s.begins_with("[") and s.ends_with("]"):
+			if at >= 0:
+				break                     # 已进入下一个段
+			if s.to_lower() == "[libraries]":
+				at = i + 1
+	if at < 0:
+		return lines.size()
+	while at < lines.size():
+		var s2 := String(lines[at]).strip_edges()
+		if s2 == "" or s2.begins_with("["):
+			break
+		at += 1
+	while at > 0 and String(lines[at - 1]).strip_edges() == "":
+		at -= 1
+	return at
 
 ## 声明同步: 以实盘产物为准, 把 [libraries] 里"本平台"的键值对齐到本次产物。
 func _gdext_sync(gdext_res: String, file_res: String, platform: String, type: String, file: String,
@@ -281,7 +322,7 @@ func _gdext_sync(gdext_res: String, file_res: String, platform: String, type: St
 		if String(ent.get("key")).begins_with(platform + "."):
 			return
 	var new_key := "%s.%s" % [platform, type]
-	if arch != "":
+	if arch != "" and arch != "universal":
 		new_key += "." + arch
 	var at: int = parsed["lib_end"]
 	while at > 0 and String(lines[at - 1]).strip_edges() == "":

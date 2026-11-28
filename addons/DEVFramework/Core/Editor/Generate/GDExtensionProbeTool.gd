@@ -542,6 +542,8 @@ static func _gdext_key_matches(key: String, platform: String, type: String, arch
 	if has_type and not tags.has(type):
 		return false
 	# 架构校验: 键含架构 tag → 必须与产物架构一致(杜绝 arm64 键被 x86_64 产物覆盖);
+	if arch == "universal":
+		return arch_tags.is_empty()   # universal 只对应无架构后缀的通用键(引擎不认 "universal" 键名)
 	if not arch_tags.is_empty():
 		return arch_tags.has(arch)
 	return true
@@ -552,6 +554,17 @@ static func _file_arch(file: String) -> String:
 	re.compile("\\.(arm64|x86_64|arm32|x86_32|universal)\\.")
 	var m := re.search(file)
 	return m.get_string(1) if m != null else ""
+
+## 二进制**内容**里的架构(不看文件名)。共享输出目录下同名直出库会被另一架构的编译覆盖,
+## 只凭文件名/时间会把它当成"本架构产物"。macOS 用 lipo -archs; 其他平台返回空(=不判)。
+func _binary_archs(path: String) -> PackedStringArray:
+	if _os_label() != "macos" or not FileAccess.file_exists(path):
+		return PackedStringArray()
+	var out: Array = []
+	if OS.execute("lipo", PackedStringArray(["-archs", path]), out, true) != 0:
+		return PackedStringArray()
+	var line := String(out[0]).strip_edges() if not out.is_empty() else ""
+	return line.split(" ", false)
 
 ## 清理白名单: [libraries] 全部键声明的文件名 —— 声明里没出现的库即规格外残留。
 func _gdext_keep_files(gdext_res: String) -> PackedStringArray:
