@@ -12,6 +12,9 @@ func _initialize() -> void:
 		var arg := str(a)
 		if arg.begins_with("--freshness="):
 			TestRunner.set_freshness_mode(arg.trim_prefix("--freshness="))
+	# 报告路径交给 TestRunner: 它据此决定"自己写一份"还是"由本入口写"。
+		# 子进程这条路由本入口写(带退出码/引擎版本), 所以这里必须告诉它别再写第二份。
+	TestRunner.set_report_path(_arg_value("--report="))
 	if _wants_game_mode():
 		_run_game()
 	else:

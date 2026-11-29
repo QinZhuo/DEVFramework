@@ -126,7 +126,7 @@ var bad := ExportTemplatePresetTool.problem()         # "" 表示预设没问题
 12. **`encrypt_pck` 无法用脚本打开**：`EditorExportPreset` 只绑了 `get_encrypt_pck`（`editor_export_preset.cpp:116`），没有 setter；`EditorExport` 单例没注册给脚本（`register_editor_types.cpp:177-182`）。所以只能由人去 项目→导出 勾，插件只做体检。
 13. **不要声明自定义导出选项**：`_get_export_options` 返回的选项会被引擎写进 `export_presets.cfg`（`editor_export.cpp:467-475`、`:488-496`、`:119` 的 `config->save`）。早期正是这样把 `devframework/auto_template=true` 写进了用户项目，与「不改项目文件」冲突，现已删除，警告改挂到引擎官方的 `custom_template/release` 上。
 14. **输出目录要 `.gdignore`**：否则 `.exe` / `.zip` 可能被收进资源树进而打进 `.pck`（官方模板目录自己也放一份，`export_template_manager.cpp:1453-1454`）。`deploy()` 每次都会补写。
-15. **不要给 `JobTool` 加任务**：它的看门狗上限 10 分钟（`Core/Tool/JobTool.gd:14` `MAX_JOB_MS := 600000`），模板构建要 15 分钟以上，套进去会被判超时。
+15. **不要给 `JobTool` 加任务**：它的判死是“无进展 300 秒”（`dev_framework/mcp/job_stall_sec`）加“总时长 3600 秒”兜底（`dev_framework/mcp/job_max_sec`），而模板构建要 15 分钟以上、且中间常有几分钟没有任何进度上报 —— 套进去会被判超时。
 16. **加固补丁是「改源码」且不可关**。补丁文件在构建前后都会被 `git status` 检查，异常中断留下的脏改动下一次构建会自动 `git checkout` 还原。加固补丁必须**全有或全无**：两个文件的锚点全部校验通过才写盘，写第二个失败就把第一个回滚 —— 早期是"校验一个写一个"，锚点对不上时源码已脏而调用方以为没打过补丁，得靠兜底 checkout 救。
 17. **对账必须是纯只读的**。`mismatch()` 会被导出面板的 inspector 反复调用；早期它内部调了 `ensure()`，结果只是打开 项目→导出 就凭空生成并落盘一把密钥。现在只用 `peek()`。
 19. **跨平台预设不能在本机判"文件不存在"**：macOS / Linux 预设里存的是**出包那台机器**的路径

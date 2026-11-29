@@ -43,8 +43,10 @@ godot --headless --path . -s res://addons/DEVFramework/Test/run_headless.gd -- -
 ## 坑
 
 1. `needs_game_process` 是"分进程"而不是"标记跳过"：`mode=editor` 不执行它，只记进 `skipped`；只有 game 模式或 headless `--game` 才真跑。
-2. 硬超时只能拦住会 await 的用例（上限 `JobTool.MAX_JOB_MS`）：纯死循环会把进程冻住；单进程也不允许并发跑。
+2. 硬超时只能拦住会 await 的用例（上限 `dev_framework/test/hard_timeout_sec`，默认 1800 秒）：纯死循环会把进程冻住；单进程也不允许并发跑。到点后**剩余方法记进 `not_run`（"未执行"，不算失败）并以 `aborted=true` 收尾** —— 没跑过的方法判失败只会让人去查没执行过的代码。
 3. **引擎报错也计入失败**：区间内新出现的 error 会被去重、带 `file:line` 记进 `failures`（最多 3 条）。别顺手触发错误看行为；headless 可用 `--allow-errors` 关掉。
 4. 每个 `test_` 方法之后运行器都会 `ResetTool.all()` 复位会话静态态并调 `cleanup()`：cleanup 必须幂等，用例之间不要依赖残留状态。
 5. 判定从严：0 个可执行用例、用例脚本解析失败都算失败；文件名/类名错了会直接红。
-6. 编辑器进程默认开新鲜度闸门（`dev_framework/test/freshness`，默认 `strict`）：磁盘脚本比编辑器缓存新时拒绝跑，`warn` 只警告，`off` 不检查；游戏进程与 headless 没有这层。用例目录写死 `res://Scripts/Test/`（递归扫 `test_*.gd`，跳过 `.` 开头目录）。
+6. **慢用例要用选择器点出来**：用例覆写 `is_slow() -> true`（分钟级：整场回放/实战对拍）。`script="all"` 只跑快用例，`"slow"` 只跑慢用例，`"all+slow"` 全跑。理由：慢用例能占掉一次全量八成时间，而日常回归不需要每次回放六分钟。
+7. **报告一律落盘**：子进程由 `run_headless` 用 `--report` 写；游戏进程 / `in_process` 由运行器自己写 —— `user://mcp_test_runs/<pid>_<mode>/report_<时间戳>.json`（每类保留 12 份）。job 超时/断线时这是唯一能取回明细的地方。
+8. 编辑器进程默认开新鲜度闸门（`dev_framework/test/freshness`，默认 `strict`）：磁盘脚本比编辑器缓存新时拒绝跑，`warn` 只警告，`off` 不检查；游戏进程与 headless 没有这层。用例目录写死 `res://Scripts/Test/`（递归扫 `test_*.gd`，跳过 `.` 开头目录）。

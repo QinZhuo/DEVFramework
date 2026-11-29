@@ -113,7 +113,21 @@ const BUILTIN_TESTS := """# run_tests: 默认在独立子进程里跑
 - `wait_sec`(0..25) 是"我愿意在这个调用里等多久"; 窗口内跑完 → 直接返回完整汇总;
 - 没跑完 → 返回 `{job_id, running: true, ...}`, 之后用 `job_wait(job_id)` 轮询 ——
   它**固定等 28 秒**且不会重跑任务, 完成即带完整结果返回; 别用 sleep 循环去猜。
-- `timeout_sec`(默认 1800, 0=不限)是子进程硬超时: 到点杀进程并判失败(附输出尾部), 不会拖住编辑器。
+- `timeout_sec`(默认 1800, 0=不限)是**子进程**硬超时: 到点杀进程并判失败(附输出尾部), 不会拖住编辑器。
+- 进程内的运行器另有整轮硬超时 `dev_framework/test/hard_timeout_sec`(默认 1800, 0=不限): 到点不再启动新方法,
+  余下的记进 `not_run`(**未执行, 不算失败**)并以 `aborted=true` 收尾。它不再复用 job 的判死常量。
+
+## 慢用例
+
+- 用例覆写 `is_slow() -> true` 标记分钟级用例(整场回放/实战对拍)。
+- `script="all"` 只跑快用例, `"slow"` 只跑慢用例, `"all+slow"` 全跑; 显式点名(`script="test_game_replay"`)不受影响。
+- 被跳过的慢用例在结果里单独列出(`SLOW` 段), 不算跳过也不算失败。
+
+## 报告
+
+子进程由 `run_headless` 用 `--report` 写; 游戏进程 / `in_process` 由运行器自己写。两者都落在
+`user://mcp_test_runs/<pid>_<mode>/report_<时间戳>.json`(每类保留 12 份) —— job 超时或客户端断线时,
+这是唯一还能取回明细的地方。
 - `job_cancel` 会**真的杀掉子进程**(不只是改标记): 结果 `cancelled=true`、`ok=false` —— 那是
   "没跑完", 不是"测试失败"。
 

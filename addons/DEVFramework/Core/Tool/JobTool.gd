@@ -10,8 +10,22 @@ const DEFAULT_WAIT_MS := 28000
 const MAX_KEPT_JOBS := 16
 ## 已结束 job 的保留时长(毫秒): 超期即回收, 长会话不会无限堆积
 const KEEP_FINISHED_MS := 1800000
-## 单个 job 的硬超时(毫秒): 超过即由看门狗判 timeout, 避免调用方永远看到 running。
-const MAX_JOB_MS := 600000
+## 单个 job 的**绝对**上限(秒): 最后的兜底, 防"协程挂住但一直有假进展"。0=不限。
+const MAX_JOB_SETTING := "dev_framework/mcp/job_max_sec"
+const DEFAULT_MAX_JOB_SEC := 3600
+## **无进展**判死(秒): 上报过进度的任务, 这么久没有任何进展/心跳就判 timeout。0=关闭。
+## 为什么不是总时长: 12 分钟的回放测试是"一直在动"的长任务, 而挂死的特征是"不动了"。
+## 曾经的用法(总时长 10 分钟)会把正常的长任务和挂死一起判死, 且被 TestRunner 当整轮硬超时复用。
+const STALL_JOB_SETTING := "dev_framework/mcp/job_stall_sec"
+const DEFAULT_STALL_SEC := 300
+
+## 绝对上限(毫秒), 0 表示不限。
+static func max_job_ms() -> int:
+	return maxi(int(ProjectSettings.get_setting(MAX_JOB_SETTING, DEFAULT_MAX_JOB_SEC)), 0) * 1000
+
+## 无进展判死阈值(毫秒), 0 表示关闭。
+static func stall_ms() -> int:
+	return maxi(int(ProjectSettings.get_setting(STALL_JOB_SETTING, DEFAULT_STALL_SEC)), 0) * 1000
 ## 速率采样窗口(毫秒): 只看最近这段的进度增量 —— 长任务里"当下速度"比全程平均更能反映还要多久。
 const RATE_WINDOW_MS := 3000
 ## 每个 job 保留的采样点上限(超出丢最旧)
@@ -103,6 +117,9 @@ static func _launch(key: String, work: Callable, owner := "") -> Dictionary:
 		"job_id": id, "key": key, "owner": owner, "status": "running",
 		"progress": 0, "total": 0, "current": "", "message": "",
 		"started_at": Time.get_ticks_msec(), "started_us": Time.get_ticks_usec(), "finished_at": 0,
+		# last_activity_at 喂"无进展判死"; reported = 该任务是否上报过进度 —— 从没上报过的任务
+		# (构建/导出这类不报进度的长任务)不走无进展判死, 只受总时长上限约束。
+		"last_activity_at": Time.get_ticks_msec(), "reported": false,
 		"result": {}, "cancel_requested": false, "samples": [],
 	}
 	_active = id
@@ -204,6 +221,9 @@ static func report(progress: int, total := -1, current := "", message := "") -> 
 		return
 	var before := int(job.get("progress", 0))
 	job["progress"] = maxi(before, progress)
+	# 上报即"还活着": 无进展判死看的是这个时刻, 而不是进度有没有变化(方法体内的长跑不会逐帧上报)。
+	job["last_activity_at"] = Time.get_ticks_msec()
+	job["reported"] = true
 	# 只在实际推进时记采样点: 速率外推(RATE_WINDOW_MS 窗口)靠这些点
 	if int(job["progress"]) != before:
 		_note_progress(job)
@@ -213,6 +233,17 @@ static func report(progress: int, total := -1, current := "", message := "") -> 
 		job["current"] = current
 	if message != "":
 		job["message"] = message
+
+## 心跳: 任务仍在推进, 但进度数字没变(例如一个用例方法要跑 9 分钟)。
+## 没有它, 无进展判死会把正常的长用例当挂死; 有它, 判死阈值可以是"几分钟没动静"。
+static func touch() -> void:
+	if _active == "":
+		return
+	var job: Dictionary = _jobs.get(_active, {})
+	if job.is_empty():
+		return
+	job["last_activity_at"] = Time.get_ticks_msec()
+
 
 ## 任务内部检查是否被请求取消(在用例/步骤边界调用)
 static func is_cancelled() -> bool:
@@ -260,13 +291,31 @@ static func _watchdog(id: String) -> void:
 		var job: Dictionary = _jobs.get(id, {})
 		if job.is_empty() or str(job.get("status", "")) != "running":
 			return
-		if Time.get_ticks_msec() - int(job.get("started_at", 0)) > MAX_JOB_MS:
+		var reason := timeout_reason(job)
+		if reason != "":
 			job["status"] = "timeout"
 			job["finished_at"] = Time.get_ticks_msec()
-			job["result"] = {"error": "任务超过 %d 秒未完成, 已判超时(其协程可能仍在后台跑)" % (MAX_JOB_MS / 1000)}
+			job["result"] = {"error": reason}
 			if _active == id:
 				_active = ""
 			return
+
+
+## 判死口径(纯函数, 用例可直接钉住): "" = 还活着, 否则返回判死原因。
+## 两条线: ① 上报过进度的任务连续 stall_ms() 没有任何进展/心跳; ② 任何任务总时长超过 max_job_ms()。
+## [param now] 缺省取当前时刻; 显式传值便于用例构造"过去某刻"的场景, 不必真的等几分钟。
+static func timeout_reason(job: Dictionary, now := -1) -> String:
+	var at := now if now >= 0 else Time.get_ticks_msec()
+	var stall := stall_ms()
+	if stall > 0 and bool(job.get("reported", false)):
+		var last := int(job.get("last_activity_at", job.get("started_at", at)))
+		if at - last > stall:
+			return "任务已 %d 秒没有任何进展(最后一次进展在 %d 秒前), 已判超时(其协程可能仍在后台跑)" % [
+				stall / 1000, (at - last) / 1000]
+	var cap := max_job_ms()
+	if cap > 0 and at - int(job.get("started_at", at)) > cap:
+		return "任务总时长超过上限 %d 秒, 已判超时(其协程可能仍在后台跑)" % (cap / 1000)
+	return ""
 
 static func _snapshot(id: String, job: Dictionary) -> Dictionary:
 	var started := int(job.get("started_at", 0))

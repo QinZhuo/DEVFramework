@@ -9,10 +9,25 @@ static var _freshness_override := ""
 ## 用 preload 而不是全局类名：新增的全局类在编辑器脚本缓存里要重启才可见，
 const FreshnessTool := preload("res://addons/DEVFramework/Core/Tool/ScriptFreshnessTool.gd")
 const EpochTool := preload("res://addons/DEVFramework/Core/Tool/ScriptEpochTool.gd")
+## 报告目录/保留策略与子进程共用一份实现(user://mcp_test_runs/<pid>_<mode>/)。
+const TestProcessTool := preload("res://addons/DEVFramework/Test/TestProcess.gd")
 ## 内联源码长度上限(字符)。
 const MAX_INLINE_LEN := 8192
-## 单次 run_all 的**硬超时**(毫秒): 到点即判失败并停止等待剩余用例。
-const HARD_TIMEOUT_MS := JobTool.MAX_JOB_MS
+## 单次 run_all 的**硬超时**(秒): 到点不再启动新用例, 余下的记为"未执行"并中止本轮。
+## 与 JobTool 的上限**解耦**: 这里回答"这一轮最多跑多久", JobTool 回答"job 多久没动静算挂死"。
+## 曾经两者复用同一个 10 分钟常量 —— 一次 12 分钟的全量永远跑不完, 还会被当成用例失败。
+const HARD_TIMEOUT_SETTING := "dev_framework/test/hard_timeout_sec"
+const DEFAULT_HARD_TIMEOUT_SEC := 1800
+## 设置 <=0 时退化为这个值(24 小时): 免得 deadline 落在过去, 一开跑就判中止。
+const NO_LIMIT_MS := 86400000
+## 选择器里的慢用例开关: all=只跑快用例 / all+slow=全跑 / slow=只跑慢用例。
+const SELECTOR_ALL := "all"
+const SELECTOR_ALL_SLOW := "all+slow"
+const SELECTOR_SLOW := "slow"
+
+static func hard_timeout_ms() -> int:
+	var sec := int(ProjectSettings.get_setting(HARD_TIMEOUT_SETTING, DEFAULT_HARD_TIMEOUT_SEC))
+	return NO_LIMIT_MS if sec <= 0 else sec * 1000
 
 ## 编辑器/进程无关: 跳过需要游戏进程的用例(列出但不算失败)
 const MODE_EDITOR := "editor"
@@ -38,6 +53,12 @@ static func run_all(script := "", mode := MODE_EDITOR, logger: Object = null) ->
 	_running_mode = mode
 	var result := await _run_all(script, mode, logger)
 	_running_mode = ""
+	# 原地跑(游戏进程 / in_process)以前什么都不留: job 一旦超时, 结果就只剩日志。
+	var path := persist_report(result, mode)
+	if path != "":
+		result["report_path"] = path
+		result["text"] = "%s
+报告: %s" % [str(result.get("text", "")), path]
 	return result
 
 static func set_freshness_mode(policy: String) -> void:
@@ -50,7 +71,8 @@ static func freshness_mode() -> String:
 
 static func _run_all(script: String, mode: String, logger: Object) -> Dictionary:
 	var started_at := Time.get_ticks_msec()
-	var deadline := started_at + HARD_TIMEOUT_MS
+	var limit_ms := hard_timeout_ms()
+	var deadline := started_at + limit_ms
 	_runs_this_process += 1
 	var acc := _new_acc()
 	# 编辑器进程不会自动换掉已加载脚本：先确认"磁盘 == 已加载"，否则本轮结果不可信。
@@ -67,8 +89,12 @@ static func _run_all(script: String, mode: String, logger: Object) -> Dictionary
 	if is_inline_source(script):
 		return await _run_inline(script, mode, logger, deadline)
 
-	var run_all_mode := script.to_lower() == "all"
-	var selector := "" if run_all_mode else script
+	var lowered := script.strip_edges().to_lower()
+	var run_all_mode := lowered == SELECTOR_ALL
+	var only_slow := lowered == SELECTOR_SLOW
+	var include_slow := lowered == SELECTOR_ALL_SLOW
+	var selector := "" if run_all_mode or only_slow or include_slow else script
+	var slow_filter := slow_filter_of(script)
 	var case_paths: Array = []
 	_collect_cases(TESTS_DIR, case_paths)
 	case_paths.sort()
@@ -87,7 +113,7 @@ static func _run_all(script: String, mode: String, logger: Object) -> Dictionary
 			return _error_result("未找到匹配 '%s' 的测试脚本 (扫描 %s)" % [selector, TESTS_DIR], script, mode)
 		case_paths = matched
 
-	var plan := _build_plan(case_paths, mode, acc)
+	var plan := _build_plan(case_paths, mode, acc, slow_filter)
 	var planned := 0
 	for item in plan:
 		planned += (item["methods"] as Array).size()
@@ -103,7 +129,11 @@ static func _run_all(script: String, mode: String, logger: Object) -> Dictionary
 			break
 	var elapsed := Time.get_ticks_msec() - started_at
 	PerfTool.flush_history()
-	var text := _format(int(acc["total"]), int(acc["failed"]), acc["failures"], acc["skipped"], acc["overruns"], mode)
+	# 硬超时中止: 记成"未执行"而不是失败 —— 这些方法根本没跑过, 判失败等于把"没测"报成"测坏了"。
+	var not_run: Array = []
+	if bool(acc.get("aborted", false)) and not str(acc.get("aborted_reason", "")).is_empty():
+		not_run.append({reason = str(acc["aborted_reason"]), count = maxi(planned - int(acc["total"]), 0)})
+	var text := _format(int(acc["total"]), int(acc["failed"]), acc["failures"], acc["skipped"], acc["overruns"], mode, not_run)
 	text += "\n用时 %s" % PerfTool.fmt_ms(float(elapsed))
 	if _runs_this_process == 1:
 		text += "（进程首轮: 冷缓存耗时不计入基线）"
@@ -112,15 +142,19 @@ static func _run_all(script: String, mode: String, logger: Object) -> Dictionary
 		text += "（预估 %s, 偏差 %+.0f%%）" % [
 			PerfTool.fmt_ms(float(est["ms"])),
 			(float(elapsed) - float(est["ms"])) / maxf(float(est["ms"]), 1.0) * 100.0]
-	if run_all_mode:
-		text += "\n[提醒] script=all 为全量运行(不推荐): 耗时可能过长, 建议按脚本精确指定。"
+	if not (acc["slow"] as Array).is_empty():
+		text += "\n[慢用例] 本轮跳过 %d 个慢用例(all 默认只跑快用例): 用 script=\"slow\" 只跑它们, 或 \"all+slow\" 全跑。" % (acc["slow"] as Array).size()
+		for s in acc["slow"]:
+			text += "\n  SLOW %s" % str((s as Dictionary).get("case", ""))
 	var summary := _summary(acc, script, mode, text)
 	summary["elapsed_ms"] = elapsed
 	summary["estimated_ms"] = int(est["ms"]) if int(est["covered"]) > 0 else 0
+	summary["not_run"] = not_run
+	summary["slow_skipped"] = acc["slow"]
 	return summary
 
 ## 预建计划: 先问清本模式要跑哪些方法(跳过的不算), 顺手记账。
-static func _build_plan(case_paths: Array, mode: String, acc: Dictionary) -> Array:
+static func _build_plan(case_paths: Array, mode: String, acc: Dictionary, slow_filter := "exclude") -> Array:
 	var plan: Array = []
 	for p in case_paths:
 		var path := str(p)
@@ -155,6 +189,15 @@ static func _build_plan(case_paths: Array, mode: String, acc: Dictionary) -> Arr
 		if not (probe is TestCase):
 			acc["skipped"].append({case = label, reason = "不是 TestCase 子类"})
 			_progress("跳过 %s（非 TestCase）" % label)
+			continue
+		var slow: bool = probe.has_method("is_slow") and bool(probe.is_slow())
+		var slow_skip := slow_skip_reason(slow, slow_filter)
+		if slow_skip != "":
+			acc["slow"].append({case = label, reason = slow_skip})
+			_progress("跳过 %s（慢用例）" % label)
+			continue
+		# script="slow": 只跑慢用例, 快用例既不算跳过也不算失败(与选择器精确指定同理)
+		if slow_filter == "only" and not slow:
 			continue
 		var wants_game: bool = probe.has_method("needs_game_process") and bool(probe.needs_game_process())
 		var skip := _skip_reason(mode, wants_game)
@@ -227,7 +270,8 @@ static func _run_inline(source: String, mode: String, logger: Object, deadline: 
 	return _summary(acc, "<inline>", mode, text)
 
 static func _new_acc() -> Dictionary:
-	return {"total": 0, "failed": 0, "failures": [], "cases": [], "skipped": [], "overruns": [], "aborted": false}
+	return {"total": 0, "failed": 0, "failures": [], "cases": [], "skipped": [], "slow": [],
+		"overruns": [], "aborted": false, "aborted_reason": ""}
 
 ## 执行一个用例(计划项 = {label, script, methods}), 把结果累积进 acc(不返回)。
 static func _run_one_case(item: Dictionary, acc: Dictionary, deadline: int, planned: int, logger: Object) -> void:
@@ -250,9 +294,10 @@ static func _run_one_case(item: Dictionary, acc: Dictionary, deadline: int, plan
 			return
 		var remaining := deadline - Time.get_ticks_msec()
 		if remaining <= 0:
-			acc["failures"].append("%s | %s: 超过硬超时(%d 分钟), 已中止剩余用例" % [label, mname, HARD_TIMEOUT_MS / 60000])
-			acc["failed"] = int(acc["failed"]) + 1
+			# 硬超时: 剩下的方法**没跑过**, 记"未执行"而不是失败(判失败等于把"没测"报成"测坏了")。
 			acc["aborted"] = true
+			acc["aborted_reason"] = "本轮硬超时(%s)已到: 已完成 %d/%d 个方法, 其余未执行。调 %s 可放宽。" % [
+				PerfTool.fmt_ms(float(hard_timeout_ms())), int(acc["total"]), planned, HARD_TIMEOUT_SETTING]
 			return
 		acc["total"] = int(acc["total"]) + 1
 		_progress("→ %s › %s" % [label, mname])
@@ -310,8 +355,14 @@ static func _run_one_case(item: Dictionary, acc: Dictionary, deadline: int, plan
 ## 0 个可执行用例：选择器打错 / 全部被跳过 / 全被解析失败。
 static func _no_case_summary(acc: Dictionary, script_label: String, mode: String) -> Dictionary:
 	if int(acc["failed"]) == 0:
-		acc["failures"].append("没有可执行的测试用例（选择器 '%s'，模式 %s）—— 检查脚本名/进程模式/解析错误" % [
-			script_label, mode])
+		var slow: Array = acc.get("slow", [])
+		if not slow.is_empty():
+			# 全被慢用例过滤掉 ≠ 选择器打错: 直接告诉人该用什么选择器, 别让人去查脚本名。
+			acc["failures"].append("没有可执行的快用例（选择器 '%s'，模式 %s）—— 跳过 %d 个慢用例, 用 script=\"slow\" 或 \"all+slow\" 运行" % [
+				script_label, mode, slow.size()])
+		else:
+			acc["failures"].append("没有可执行的测试用例（选择器 '%s'，模式 %s）—— 检查脚本名/进程模式/解析错误" % [
+				script_label, mode])
 		acc["failed"] = 1
 	acc["total"] = maxi(int(acc["total"]), 1)
 	PerfTool.flush_history()
@@ -328,6 +379,8 @@ static func _summary(acc: Dictionary, script_label: String, mode: String, text: 
 		"failures": acc["failures"],
 		"cases": acc["cases"],
 		"skipped": acc["skipped"],
+		"slow_skipped": acc.get("slow", []),
+		"aborted_reason": acc.get("aborted_reason", ""),
 		"overruns": acc["overruns"],
 		"aborted": bool(acc.get("aborted", false)),
 		"freshness_warnings": acc.get("freshness_warnings", []),
@@ -383,7 +436,7 @@ static func merge_summaries(parts: Array, script_label: String) -> Dictionary:
 static func render_text(summary: Dictionary) -> String:
 	return _format(int(summary.get("total", 0)), int(summary.get("failed", 0)),
 		summary.get("failures", []), summary.get("skipped", []), summary.get("overruns", []),
-		str(summary.get("mode", MODE_EDITOR)))
+		str(summary.get("mode", MODE_EDITOR)), summary.get("not_run", []))
 
 ## 早退结果(选择器无匹配 / 内联编译失败): 直接给出失败摘要, 不走正常执行流程。
 static func _error_result(msg: String, script_label: String, mode: String) -> Dictionary:
@@ -394,6 +447,59 @@ static func _error_result(msg: String, script_label: String, mode: String) -> Di
 		"mode": mode, "script": script_label,
 		"text": "测试结果[v2|%s]: %s" % [_mode_label(mode), msg],
 	}
+
+## 选择器 → 慢用例过滤口径(纯函数, 便于用例钉住): all→exclude / slow→only / 其它→include。
+## **显式点名必须是 include**: 早先默认 exclude 时, script="test_game_replay" 被静默挡掉,
+## 结果跑的是同名前缀的 *_env* 脚本 —— 3 项 698ms 就"全绿"了, 是最容易骗过人的假通过。
+static func slow_filter_of(selector: String) -> String:
+	var lowered := selector.strip_edges().to_lower()
+	if lowered == SELECTOR_ALL:
+		return "exclude"
+	if lowered == SELECTOR_SLOW:
+		return "only"
+	return "include"
+
+
+## 慢用例过滤口径(纯函数, 便于用例直接钉住): "" = 照跑, 否则返回"被慢用例过滤跳过"的原因。
+## [param filter] exclude(all: 只跑快用例) / only(slow: 只跑慢用例) / include(all+slow: 全跑)。
+static func slow_skip_reason(is_slow: bool, filter: String) -> String:
+	if is_slow and filter == "exclude":
+		return "慢用例(分钟级): all 默认跳过, 用 script=\"slow\" 或 \"all+slow\" 显式运行"
+	return ""
+
+
+## 报告落盘: headless 子进程由 run_headless 用 --report 写(带退出码/引擎版本),
+## **游戏进程 / in_process** 以前什么都不写 —— job 一超时, 结果就只剩日志可翻。
+## 这里统一补一份 JSON(user://mcp_test_runs/<pid>_<mode>/, 与子进程同一套目录与保留策略)。
+static var _external_report_path := ""
+
+static func set_report_path(path: String) -> void:
+	_external_report_path = path
+
+
+static func persist_report(summary: Dictionary, mode: String) -> String:
+	if not _external_report_path.is_empty():
+		return ""
+	var dir: String = TestProcessTool.work_dir()
+	TestProcessTool.prune(dir)
+	var stamp := "%d_%d" % [int(Time.get_unix_time_from_system()), Time.get_ticks_usec() % 1000000]
+	var path := dir.path_join("report_%s.json" % stamp)
+	var payload := {
+		"mode": mode, "in_process": true, "script": str(summary.get("script", "")),
+		"finished_at": int(Time.get_unix_time_from_system()),
+		"summary": summary,
+	}
+	var json := JSON.stringify(payload, "  ")
+	if json.is_empty():
+		# summary 里混进非 JSON 安全值时退化为只报文案, 别让报告整个丢掉
+		json = JSON.stringify({"mode": mode, "text": str(summary.get("text", "")), "in_process": true}, "  ")
+	var handle := FileAccess.open(path, FileAccess.WRITE)
+	if handle == null:
+		return ""
+	handle.store_string(json)
+	handle.close()
+	return path
+
 
 ## 该用例是否在当前进程里跑；不该跑时返回**原因**（同一句话直接进结果文本）
 static func _skip_reason(mode: String, wants_game: bool) -> String:
@@ -446,6 +552,8 @@ static func _make_heartbeat(label: String, started_at: int) -> Callable:
 	var box := {last = started_at}
 	return func() -> void:
 		var now := Time.get_ticks_msec()
+		# 心跳顺带给 job 层喂"还活着": 一个方法跑 9 分钟不会推进进度, 只有心跳能证明它没挂死。
+		JobTool.touch()
 		if now - int(box.last) < HEARTBEAT_MS:
 			return
 		box.last = now
@@ -491,7 +599,7 @@ static func _mode_label(mode: String) -> String:
 		_:
 			return mode
 
-static func _format(total: int, failed: int, failures: Array, skipped: Array, overruns: Array, mode: String) -> String:
+static func _format(total: int, failed: int, failures: Array, skipped: Array, overruns: Array, mode: String, not_run: Array = []) -> String:
 	var lines: Array = []
 	lines.append("测试结果[v2|%s]: %d 项, 通过 %d, 失败 %d, 跳过 %d" % [
 		_mode_label(mode), total, total - failed, failed, skipped.size()])
@@ -499,6 +607,11 @@ static func _format(total: int, failed: int, failures: Array, skipped: Array, ov
 		lines.append("--- 失败明细 ---")
 		for f in failures:
 			lines.append("  FAIL %s" % str(f))
+	if not not_run.is_empty():
+		## 中止不是失败: 那些方法一次都没执行过, 把它们混进 FAIL 会让人去查根本没跑过的代码。
+		lines.append("--- 本轮中止(未执行, 不算失败) ---")
+		for n in not_run:
+			lines.append("  NOT RUN %d 个方法 —— %s" % [int((n as Dictionary).get("count", 0)), str((n as Dictionary).get("reason", ""))])
 	if not overruns.is_empty():
 		lines.append("--- 超过声明上限(仅提示, 不算失败) ---")
 		for o in overruns:
@@ -510,7 +623,7 @@ static func _format(total: int, failed: int, failures: Array, skipped: Array, ov
 		for s in skipped:
 			lines.append("  SKIP %s (%s) —— 改用 %s" % [
 				str(s.get("case", "")), str(s.get("reason", "")), _next_tool(mode)])
-	if failures.is_empty() and skipped.is_empty() and overruns.is_empty():
+	if failures.is_empty() and skipped.is_empty() and overruns.is_empty() and not_run.is_empty():
 		lines.append("全部通过" if total > 0 else "未发现 test_ 用例(检查脚本是否定义了 test_ 开头的方法)")
 	return "\n".join(lines)
 

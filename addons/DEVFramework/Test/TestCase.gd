@@ -9,6 +9,14 @@ var _current_method := ""
 func needs_game_process() -> bool:
 	return false
 
+
+## 该用例是否属于**慢用例**(分钟级: 整场回放 / 实战对拍这类)。
+## 选择器 'all' 默认只跑快用例, 慢用例要显式点出来: script="slow"(只跑慢) 或 "all+slow"(全跑)。
+## 为什么分开: 一次全量里的慢用例能占掉八成时间, 撞上任何超时上限就变成"测试跑不完"的假故障,
+## 而日常回归根本不需要每次回放六分钟。
+func is_slow() -> bool:
+	return false
+
 func _fail(msg: String) -> void:
 	_failures.append("%s: %s" % [_current_method, msg])
 

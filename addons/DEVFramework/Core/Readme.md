@@ -63,6 +63,12 @@ if not await scope.delay(0.2):
 	return                                                               # 宿主销毁或被 cancel_all
 ```
 
+job 有两条超时线（都由 `JobTool` 自己的看门狗执行，都可配置为 0=关闭）：
+
+- `dev_framework/mcp/job_stall_sec`（默认 300）**无进展判死**：上报过进度的任务连续这么久没有任何进展/心跳才判 `timeout`。长用例靠心跳活着 —— `TestRunner` 每 15 秒调一次 `JobTool.touch()`。
+- `dev_framework/mcp/job_max_sec`（默认 3600）**绝对上限**：最后的兜底，防“一直有假进展”。
+- 判据为什么不是总时长：12 分钟的正常回放和挂死在“跑了多久”上分不开，在“还动不动”上分得开。曾经的单一 600 秒上限被 `TestRunner` 当整轮硬超时复用，导致 12 分钟的全量永远跑不完。
+
 ## 坑
 
 1. 改 Core 的脚本后必须重启编辑器：已注册的全局类不会真正 reload，行为与磁盘不一致且没有提示。

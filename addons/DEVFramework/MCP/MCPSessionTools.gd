@@ -27,11 +27,11 @@ static func tools() -> Array:
 	return [
 		{
 			"name": "run_tests",
-			"desc": "运行单元测试(Scripts/Test/ 下 extends TestCase, test_ 方法自动发现)。script 必填: 脚本名子串 / 'all'=全量 / 内联 GDScript 源码(不落盘)。process 必填: editor|game|both。**长任务**: wait_sec 默认 5, 超窗口返回 {job_id, running:true}, 用 job_wait 继续等; 建议 wait_sec=0~5 避免客户端 30s 超时丢 job_id。**默认不在编辑器进程里跑**: 起独立 headless 子进程, 不重置静态态/不抢日志/不阻塞(只有 in_process=true 才原地跑)。**单实例同一时刻只跑一个测试**: 别人在跑时用 queue=true 排队, 否则你拿到的是别人的快照(started_now=false)。详见 resources: devframework://docs/run_tests",
+			"desc": "运行单元测试(Scripts/Test/ 下 extends TestCase, test_ 方法自动发现)。script 必填: 脚本名子串 / 'all'=全部快用例(慢用例默认跳过) / 'slow'=只跑慢用例 / 'all+slow'=全跑 / 内联 GDScript 源码(不落盘)。process 必填: editor|game|both。**长任务**: wait_sec 默认 5, 超窗口返回 {job_id, running:true}, 用 job_wait 继续等; 建议 wait_sec=0~5 避免客户端 30s 超时丢 job_id。**默认不在编辑器进程里跑**: 起独立 headless 子进程, 不重置静态态/不抢日志/不阻塞(只有 in_process=true 才原地跑)。**单实例同一时刻只跑一个测试**: 别人在跑时用 queue=true 排队, 否则你拿到的是别人的快照(started_now=false)。详见 resources: devframework://docs/run_tests",
 			"schema": {"type": "object", "properties": {
 				"process": {"type": "string", "enum": ["editor", "game", "both"], "description": "在哪个进程跑: editor=进程无关用例(**默认在独立 headless 子进程里跑, 不动编辑器**); game=游戏进程(跑 needs_game_process() 用例; 无运行中的游戏时自动启动一个); both=先 editor 段(同样默认子进程)再 game 段并合并, 跑全量用。子进程读**磁盘**上的脚本: 编辑器里未保存的改动不会被测到, 先 save。"},
-				"timeout_sec": {"type": "number", "minimum": 0, "description": "子进程硬超时秒数(默认 1800, 0=不限)。到点杀掉子进程并判失败(带日志尾部), 不会拖住编辑器。"},
-				"script": {"type": "string", "description": "必填。二选一(靠内容自动判别): ①测试脚本路径子串(如 'test_game_replay'), 只运行匹配的用例文件; 'all'=全量(**不推荐**: 耗时可能过长)。②**内联 GDScript 源码**——含换行 或 以 'extends ' 开头即判为源码, 需 `extends TestCase` 并定义 test_ 开头的断言方法, 直接编译运行、**不落盘**, 适合临时验证(上限 8192 字符)。单个词(含打错的脚本名)一律按选择器处理。"},
+				"timeout_sec": {"type": "number", "minimum": 0, "description": "子进程硬超时秒数(默认 1800, 0=不限)。到点杀掉子进程并判失败(带日志尾部), 不会拖住编辑器。进程内运行另有整轮硬超时 dev_framework/test/hard_timeout_sec(默认 1800), 到点把未执行的方法记进 not_run(不算失败)。"},
+				"script": {"type": "string", "description": "必填。二选一(靠内容自动判别): ①选择器 —— 脚本名子串(如 'test_game_replay')只跑匹配文件; 'all'=全部**快**用例(分钟级的慢用例默认跳过); 'slow'=只跑慢用例; 'all+slow'=全跑。②**内联 GDScript 源码**——含换行 或 以 'extends ' 开头即判为源码, 需 `extends TestCase` 并定义 test_ 开头的断言方法, 直接编译运行、**不落盘**, 适合临时验证(上限 8192 字符)。单个词(含打错的脚本名)一律按选择器处理。"},
 				"wait_sec": {"type": "number", "minimum": 0, "maximum": 25, "description": "启动后最多阻塞等待秒数(默认 5, 0=立即返回 job_id, 上限 25)。长测试建议 0~5, 再用 job_wait(job_id) 轮询，避免客户端 30s 超时丢失 job_id。"},
 				"queue": {"type": "boolean", "description": "默认 false: 已有其他任务在跑时**不启动你的测试**, 直接回 started_now=false 的忙碌快照(容易误读成自己的结果)。true=先排队等前一个任务结束(最多 20s)再启动, 这才是「第二个 agent 也要跑测试」该用的姿势。"},
 				"in_process": {"type": "boolean", "description": "默认 false: 在**独立的 headless 子进程**里跑(不动你正在用的编辑器: 不重置静态态、不抢日志、不阻塞)。只有需要直接断言当前编辑器内存态(打开的场景/选中节点)时才传 true —— 那会把编辑器正在用的静态态复位, 与别人正在改的东西相撞。"},
