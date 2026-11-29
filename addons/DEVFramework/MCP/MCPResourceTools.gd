@@ -111,6 +111,14 @@ static func _handle_open_scene(args: Dictionary) -> Dictionary:
 ## 的接口 —— 所以这个文件天生做不到"只改一个键": 谁的内存旧, 谁 save 就把别人的新键抹掉。
 ## 跨进程只能拒绝不能合并, 最低限度是把**静默覆盖**变成可发现的 conflict。
 ## 基线为空(本进程还没写过)时不拦: 证明不了冲突。
+## 启动时调 seed_project_baseline() 把基线补上, 否则"编辑器刚启动、别人先改了 project.godot"这段
+## 窗口里我们的第一次写入会把别人的键整份覆盖, 而且不报错。
+static func seed_project_baseline() -> void:
+	var hash := MCPFileTools.content_hash(PROJECT_FILE)
+	if not hash.is_empty():
+		_project_baseline = hash
+
+
 static func _project_write_guard(args: Dictionary) -> Dictionary:
 	var current := MCPFileTools.content_hash(PROJECT_FILE)
 	var if_match := VariantTool.get_string(args, "if_match", "").strip_edges()

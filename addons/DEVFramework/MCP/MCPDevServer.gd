@@ -162,7 +162,7 @@ var _registry_generation := ""
 var _broken_domains: Array = []
 ## 不可热换脚本(声明 class_name 的基建文件)在**本进程启动时**的修改时间。
 ## 它变了只能 restart_editor —— 但 refresh_tools 会照常报"成功", 所以要主动把这件事报出来。
-var _infra_mtimes := {}
+var _infra_digests := {}
 
 
 ## 最近一次工具契约自检的问题列表(空 = 通过), 由 refresh_tools 回给调用方。
@@ -374,10 +374,14 @@ func start_editor() -> void:
 	# 中枢先建: 实例域工具要读它。绑定放在本函数而非注册处, 因为注册也可能由 refresh_tools 触发。
 	_bind_domains()
 	# 两类"只有启动时才能建立"的参照点, 都必须在工具可被调用之前就位:
-	#   _infra_mtimes: 改了不可热换的脚本也能被 refresh_tools 如实报 restart_required;
+	#   _infra_digests: 改了不可热换的脚本也能被 refresh_tools 如实报 restart_required;
 	#   _seed_scene_baselines: 用户自己在 UI 里打开的场景原本没有保存基线(= 不拦)。
-	_record_infra_mtimes()
+	_record_infra_digests()
 	_seed_scene_baselines()
+	# project.godot 也是"整份写": 启动时补基线, 让启动之后别人改过的设置能被发现(域含编辑器引用, 走 _mod)。
+	var resource_tools: Variant = _mod("MCPResourceTools")
+	if resource_tools != null and resource_tools is GDScript and (resource_tools as GDScript).has_script_method("seed_project_baseline"):
+		resource_tools.seed_project_baseline()
 	# 启动时建出来的这张表就是"磁盘这一代"的产物: 记下世代, 第一次 refresh_tools 才能走快路径。
 	# 有坏域时**不记**: 那种表是残缺的, 必须让 refresh 真正重建一次(并在失败时如实拒绝)。
 	if _broken_domains.is_empty():
@@ -622,6 +626,10 @@ func _rebuild_registry(force := false) -> Dictionary:
 	if not _broken_domains.is_empty():
 		_registry_restore(prev)
 		return _registry_refused(_broken_domains.duplicate(true), disk_gen)
+	# 世代必须用**重建后**的算法再算一次: 世代逻辑本身就在可热换的 guard 脚本里, 改它的时候
+	# 上面那次 disk_gen 还是旧算法算的 —— 直接记下来会让下一次 refresh 判定"世代不同"而多重建一遍
+	# (实测: 改 GEN_PREFIX 后连续两次 519ms/600ms 重建, 第三次才走快路径)。
+	disk_gen = _domain_generation()
 	_registry_generation = disk_gen
 	_last_stale_leaves = _stale_leaf_scripts()
 	var count := _tool_defs.size()
@@ -696,33 +704,38 @@ func _hot_paths() -> Array:
 var _last_stale_leaves: Array = []
 
 
-## 磁盘上"可热换脚本"的世代戳(stat 级, 便宜)。重建成功后记下来, 供调用方判断"是否同一代"。
+## 磁盘上"可热换脚本"的世代戳(内容摘要, 比 stat 精确)。重建成功后记下来, 供调用方判断"是否同一代"。
+## 一次读盘同时算出"哪些可热换 + 它们的摘要": 这条路径在每次 refresh_tools 与每次 whoami 里都走。
 func _domain_generation() -> String:
 	var guard: Variant = _registry_guard()
-	var paths: Array = _hot_paths()
+	var paths: Array = _domain_paths()
 	if guard == null or paths.is_empty():
 		return ""
-	return str(guard.generation(paths))
+	return str(guard.hot_generation(paths))
 
 
-## 记下不可热换脚本的当前 mtime(启动时调一次), 之后靠比对判断"改了它但没重启"。
-func _record_infra_mtimes() -> void:
-	_infra_mtimes.clear()
+## 记下不可热换脚本的内容摘要(启动时调一次), 之后靠比对判断"改了它但没重启"。
+## 用摘要而不是 mtime: 同一秒内做等长修改(改一句提示文案)时 mtime 与字节数都可能不变,
+## 用 mtime 会漏报 —— 而那正是"看起来 refresh 成功、其实跑旧代码"的场景。
+func _record_infra_digests() -> void:
+	_infra_digests.clear()
 	var guard: Variant = _registry_guard()
 	if guard == null:
 		return
 	for p in _domain_paths():
 		var path := str(p)
 		if bool(guard.declares_class_name(path)):
-			_infra_mtimes[path] = int(FileAccess.get_modified_time(path))
+			_infra_digests[path] = str(guard.digest(path))
 
 
 ## 改了但没重启的基建脚本: 这些文件的改动**不会**因为 refresh_tools 而生效。
 func _restart_required() -> Array:
 	var out: Array = []
-	for path in _infra_mtimes:
-		var now := int(FileAccess.get_modified_time(str(path)))
-		if now != int(_infra_mtimes[path]):
+	var guard: Variant = _registry_guard()
+	if guard == null:
+		return out
+	for path in _infra_digests:
+		if str(guard.digest(str(path))) != str(_infra_digests[path]):
 			out.append(str(path))
 	out.sort()
 	return out

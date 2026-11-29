@@ -45,15 +45,26 @@ static func domain_usable(mod: Variant, method := "register") -> bool:
 ## 而 _script_from_disk 只能回退缓存 —— 于是"改了它, refresh 也换不掉"。
 ## 基建脚本(MCPDevServer / MCPDebuggerPlugin / MCPTcpHttpServer)正是这一类, 改它们必须 restart_editor。
 static func declares_class_name(path: String) -> bool:
-	var src := FileAccess.get_file_as_string(path)
+	return _has_class_name(FileAccess.get_file_as_string(path))
+
+
+## 源码里有没有顶层的 class_name 声明(已读到的文本版本, 供一次读盘复用)。
+static func _has_class_name(src: String) -> bool:
 	if src.is_empty():
 		return false
 	for line in src.split("\n"):
 		var t := line.strip_edges()
 		if t.begins_with("class_name "):
 			return true
-		# 只有一个 extends/注释时继续看; 命中真正的代码行就可以停 —— 值不值得优化这点开销无所谓。
 	return false
+
+
+## 单个脚本的内容摘要 = 字节数 + 源码 sha256 前 8 位。
+static func digest(path: String) -> String:
+	var src := FileAccess.get_file_as_string(path)
+	if src.is_empty():
+		return "0|"
+	return "%d|%s" % [src.length(), src.sha256_text().substr(0, 8)]
 
 
 ## 可热换(= refresh_tools 真能生效)的脚本子集: 排除声明 class_name 的基建脚本。
@@ -101,19 +112,32 @@ static func source_matches_disk(mod: Variant, path: String) -> bool:
 	return str((mod as GDScript).source_code) == disk
 
 
-## "世代戳": 脚本集合的 (文件名 + 字节数 + 修改秒) 摘要 —— 回答"磁盘与注册表是不是同一代"。
-## 刻意不读源码算 sha256: 只需一个便宜的近似, 精确认代仍看 schema_fingerprint 与 stale_leaves。
-## 已知局限: 同一秒内改且字节数恰好不变时戳不变。
+## "世代戳": 脚本集合的 (文件名 + 内容摘要) 摘要 —— 回答"磁盘与注册表是不是同一代"。
+##
+## 为什么不能只算 (字节数 + 修改秒): 同一秒内做**等长**替换(把 "foo" 改成 "bar" 是 agent 最常见的
+## 改法)戳就不会变 ⇒ 快路径判定"磁盘没变" ⇒ refresh 静默不重建, 改动永远不生效, 而响应看起来是成功的。
+## 读一次源码(30 个域脚本约 1~3ms)换掉这种最不该有的假绿, 很划算。
 static func generation(paths: Array) -> String:
 	var acc := ""
 	for p in paths:
 		var path := str(p)
-		var size := 0
-		var f := FileAccess.open(path, FileAccess.READ)
-		if f != null:
-			size = int(f.get_length())
-			f.close()
-		acc += "%s|%d|%d;" % [path.get_file(), size, int(FileAccess.get_modified_time(path))]
+		acc += "%s|%s;" % [path.get_file(), digest(path)]
+	if acc.is_empty():
+		return ""
+	return GEN_PREFIX + str(absi(acc.hash()))
+
+
+## 一次读盘同时做两件事: 跳过不可热换的脚本, 并累加它们的世代摘要。
+## 分成 hot_swappable() + generation() 两趟意味着每个脚本读两遍, 而这条路径在每次 refresh_tools
+## 与每次 whoami / get_project_info 里都会走。
+static func hot_generation(paths: Array) -> String:
+	var acc := ""
+	for p in paths:
+		var path := str(p)
+		var src := FileAccess.get_file_as_string(path)
+		if src.is_empty() or _has_class_name(src):
+			continue
+		acc += "%s|%d|%s;" % [path.get_file(), src.length(), src.sha256_text().substr(0, 8)]
 	if acc.is_empty():
 		return ""
 	return GEN_PREFIX + str(absi(acc.hash()))

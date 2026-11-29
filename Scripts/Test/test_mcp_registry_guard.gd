@@ -81,6 +81,33 @@ func test_fast_path_decision() -> void:
 	assert_false(MCPRegistryGuard.should_use_fast_path("gen-aaa", "gen-aaa", 0, false), "空表不能走快路径(那等于永远不建表)")
 
 
+## -- 世代戳必须抓得住"同一秒内的等长替换"(agent 最常见的改法) --
+## 旧的 (字节数 + 修改秒) 近似在这里会给出同一个戳 ⇒ 快路径判定"磁盘没变" ⇒ refresh 静默不重建,
+## 而响应看起来是成功的 —— 这就是最不该有的假绿。
+func test_generation_detects_same_second_same_size_change() -> void:
+	var a := _BASE + "/same_size.gd"
+	_write(a, "extends RefCounted\n# aaa\n")
+	var gen1 := MCPRegistryGuard.generation([a])
+	# 等长替换, 且紧接着就写(同一秒内): 字节数不变、修改秒可能不变, 只有内容变了。
+	_write(a, "extends RefCounted\n# bbb\n")
+	var gen2 := MCPRegistryGuard.generation([a])
+	assert_ne(gen2, gen1, "同秒等长替换也必须让世代戳变化, 否则快路径会静默跳过重建")
+	# 摘要本身也要能区分(便于只比较单个脚本)。
+	assert_ne(MCPRegistryGuard.digest(a), "0|", "存在的脚本摘要不应是空标记")
+
+
+## -- 一次读盘的 hot_generation 必须与"先过滤再算"的结果一致 --
+func test_hot_generation_equals_filtered_generation() -> void:
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(_BASE + "/d3"))
+	var hot := _BASE + "/d3/hot.gd"
+	var infra := _BASE + "/d3/infra.gd"
+	_write(hot, "extends RefCounted\n")
+	_write(infra, "extends RefCounted\n\nclass_name _TestInfraProbe2\n")
+	var all := [hot, infra]
+	assert_eq(MCPRegistryGuard.hot_generation(all), MCPRegistryGuard.generation(MCPRegistryGuard.hot_swappable(all)),
+		"合成一趟的结果必须与旧两趟完全一致(否则快路径与真实世代会漂移)")
+
+
 ## -- 可热换清单: 声明 class_name 的基建脚本不算(改了它们只能 restart_editor) --
 func test_hot_swappable_excludes_class_name_scripts() -> void:
 	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(_BASE + "/d2"))

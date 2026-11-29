@@ -44,9 +44,10 @@ const BUILTIN_REFRESH := """# refresh_tools 的适用范围
   好脚本被拒 → 改代码永远不生效。正确判据是"这个脚本有没有预期的入口方法"(坏脚本对象不是 null,
   但它一个方法都没有)。
 - 换表过程中某域中途不可用(例如编译通过但 register 内部提前 return) → **整体回滚**到上一代。
-- `generation`/`disk_generation` 是**可热换脚本**集合的 stat 级摘要(名字+字节数+修改秒): 两者相同 =
-  注册表与磁盘同一代; 不同 = 磁盘改了但还没成功换表。它只是便宜的近似, 精确认代仍看
-  `schema_fingerprint` 与 `stale_leaves`。声明 `class_name` 的基建脚本**不进世代戳**(它们永远换不掉,
+- `generation`/`disk_generation` 是**可热换脚本**集合的内容摘要(名字+字节数+源码 sha256 前 8 位): 两者相同 =
+  注册表与磁盘同一代; 不同 = 磁盘改了但还没成功换表。精确认代仍看 `schema_fingerprint` 与 `stale_leaves`。
+  为什么不是"字节数+修改秒": 同一秒内做等长替换(agent 最常见的改法)两者都不变, 于是世代戳也不变 ——
+  快路径会判定"磁盘没变"、静默跳过重建, 而响应仍是成功。读一遍源码(全部域脚本约 1~3ms)换掉这个假绿。声明 `class_name` 的基建脚本**不进世代戳**(它们永远换不掉,
   算进去只会制造"世代一致 = 已生效"的假信号), 单独由 `requires_restart` 报。
 
 ## 快路径(不重编译)
@@ -163,8 +164,8 @@ const BUILTIN_MULTI := """# 多个调用方同时操作一个项目
 | 场景 | 机制 |
 |---|---|
 | 同时改同一个文件 | `write_file(if_match=...)`: 条件不满足**一个字节都不写**, 回 `conflict` + `current_hash` |
-| 别人在我们读之后改了场景文件, 我们点保存 | **场景基线**: 保存前比对磁盘 hash, 不一致 → `conflict`, 整份覆盖不会发生 |
-| 改一个项目设置把别人的设置写回去 | **project.godot 基线**: `project_setting` / `set_main_scene` 前比对 |
+| 别人在我们读之后改了场景文件, 我们点保存 | **场景基线**: 保存前比对磁盘 hash, 不一致 → `conflict`, 整份覆盖不会发生(启动时给已打开场景补基线, 之后每个场景"第一次被看见"时再懒补一条) |
+| 改一个项目设置把别人的设置写回去 | **project.godot 基线**: `project_setting` / `set_main_scene` 前比对(启动时就建立) |
 | 别人 `open_scene` 换了当前场景, 我们的编辑/保存落错地方 | 写场景类工具与 `save` 的 `scene` / `path` 前置条件 |
 | 同时跑两个长任务(全量测试/原生构建) | **单飞**: 第二个默认不启动(`started_now=false`), `queue=true` 排队 |
 | 别人取消我跑到一半的测试/构建 | **job_token**(启动时返回的一次性凭据) + owner 归属: 凭据对得上才放行, 都对不上且不是自己的要 `force=true` |
@@ -182,8 +183,20 @@ const BUILTIN_MULTI := """# 多个调用方同时操作一个项目
 1. **job_token / game_token(推荐)**: 启动长任务或游戏时, 结果里带一次性凭据。取消/停止时带上它,
    服务器比对的是凭据本身, 与客户端发不发会话头无关。别把它当秘密存到别人看得到的地方, 它等于所有权。
 2. **显式传 actor**: 每次调用都带 `actor=(你的名字)`, 服务器据此判"是不是我起的"。依赖调用方自觉, 但查得快。
-3. **谁也不传 = 一律拒绝**: 归属证明不了时 `job_cancel`/`game_control(stop)` 会回 `conflict`, 要你按
-   ①token ②actor ③force 的顺序补证明。这是刻意选的:**破坏性操作宁可要一次显式确认, 也不静默放行**。
+3. **谁也没证明 = 一律拒绝**: 归属证明不了时 `job_cancel`/`game_control(stop)` 会回 `conflict`, 要你按
+   ①token ②actor ③claim ④force 的顺序补证明。这是刻意选的:**破坏性操作宁可要一次显式确认, 也不静默放行**。
+
+## 忘了存 job_token 怎么办(认领)
+
+`job_cancel(job_id, claim=true)` 是**恢复路径**, 只在"归属本来就不可能验证"(owner 为空或 shared)时生效:
+
+- 先到先得: 第一个带 `claim=true` 的调用方取得该 job 的认领权, 结果回 `verified_by=claim` 与 `claimed_by`;
+- 有记录: 认领会写进 job 的 `claimed_by` 与 `MCP.log`, 事后查得出是谁动的;
+- 认领过的 job 再被别人认领会**拒绝**并报出当前认领者;同一个 actor 重复认领是幂等安全操作;
+- **不绕过具名 owner**: 任务是 `actor=alice` 起的, 你 `claim=true` 也没用 —— 那不是"不可验证", 是明确属于别人。
+
+另一条核对途径: `job_wait(job_id, job_token=...)` 会回 `token_matched`(匹配时回显 `job_token`), 用来确认
+"手里的 id 与 token 是不是配套", 不会因此获得所有权。
 
 `whoami` 会给出 `actor`、`identity_warning`(你是 shared 时出现)、以及 `registry`(工具数/世代/坏域/需重启文件);
 `job_list` 的每一项也有 `owner_verified`, `job_cancel` 成功时会报 `verified_by`(token/actor/none)。
@@ -219,6 +232,9 @@ const BUILTIN_MULTI := """# 多个调用方同时操作一个项目
   就必须改成 job 模型或加显式队列, 否则会出现"读到一半被别人改掉"。
 - **框架代码目录是共享的**: 一边改 `addons/` 一边用工具, 另一侧进程会处于"磁盘新、内存旧"的半新半旧
   状态(stale_code / 注册表半更新)。改完再 `restart_editor` / `refresh_tools`。
+- **基线只覆盖"服务器看见过的"对象**: 场景基线在启动时给已打开场景补一次, 之后靠"第一次被看见"
+  (open_scene / get_scene_tree / save / 各种场景工具)懒补。若某人从打开到保存全程没经过任何 MCP 调用,
+  这条就还是证明不了冲突 —— 真要把这种情况也护住, 只能走独立副本(见下方 user:// 隔离)。
 - **没有跨进程租约**: 不提供"抢占某个文件/场景"的租约。需要强隔离请用独立副本或独立实例
   (见 docs/instances)。
 - **转发会带身份, 但只带得出"你传了什么"**: hub 转发到成员实例时会带 `Mcp-Session-Id: <actor>`;
@@ -300,7 +316,9 @@ const BUILTIN_CONV := """# 本 MCP 服务器的工具契约约定
 
 - `job_cancel` **只取消能证明是自己的**: 判据是 ①`job_token` 对得上, 或 ②`actor` 具名且与 owner 相同。
 - 两者都证明不了(包括客户端不发会话头导致全叫 `shared` 的情况)时**拒绝**, 回 `conflict` +
-  `token_matched=false` + 恢复顺序(①token ②actor ③force)。确实要打断别人的任务才 `force=true`。
+  `token_matched=false` + 恢复顺序(①token ②actor ③claim ④force)。确实要打断别人的任务才 `force=true`。
+- 忘存 token 的恢复路径: `claim=true` —— 仅当 owner 为空/shared 时先到先得认领(记入 `claimed_by` 与日志);
+  具名 owner 的任务认领无效, 那种情况下才需要 `force=true`。
 - 显式传了 token 却不匹配 → 直接拒绝(不会退化成 force 兜底): 那说明拿错了凭据。
 - `game_control(action=stop)` 同一套: 停别人的调试游戏(及其 start 时的自动重启)要 `game_token` 或 `force=true`。
 - 身份默认取 MCP 会话(`Mcp-Session-Id`); 实测真实客户端(dsh-mcp-connector)不发这个头, 所以**默认全是 shared**

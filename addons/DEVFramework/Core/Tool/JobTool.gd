@@ -41,6 +41,25 @@ static func token_matches(job_id: String, token: String) -> bool:
 	return str(job.get("token", "")) == token
 
 
+## 认领: 归属本来就不可能验证(owner 为空/shared)时, **先到先得**把"这是我起的"记下来。
+## 它不是安全机制(身份本来就不可验证), 而是"可恢复 + 可追责": 忘存 token 的人还能继续操作,
+## 而认领者会被记进 claimed_by 并写日志, 事后查得出是谁动的。
+## 具名 owner 的任务不走认领 —— 那种情况归属是**可**验证的, 认领等于绕过校验。
+static func claim(job_id: String, by: String) -> Dictionary:
+	var who := by.strip_edges()
+	var id := job_id if not job_id.is_empty() else _pick()
+	var job: Dictionary = _jobs.get(id, {})
+	if who.is_empty():
+		return {"ok": false, "error": "认领需要一个非空的 actor"}
+	if job.is_empty():
+		return {"ok": false, "error": "未知 job_id: '%s'" % job_id}
+	var holder := str(job.get("claimed_by", ""))
+	if holder.is_empty():
+		job["claimed_by"] = who
+		return {"ok": true, "claimed_by": who, "first_claim": true}
+	return {"ok": holder == who, "claimed_by": holder, "first_claim": false}
+
+
 ## 两个归属标识是否算"不同人"。shared/空 = 未知身份, 不参与判定 —— 宁可少拦一次, 不可误拦。
 static func owners_differ(a: String, b: String) -> bool:
 	if a.is_empty() or b.is_empty() or a == "shared" or b == "shared":

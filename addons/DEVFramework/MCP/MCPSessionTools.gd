@@ -41,10 +41,11 @@ static func tools() -> Array:
 		},
 		{
 			"name": "job_wait",
-			"desc": "等待长任务结束(**通用**: 任何返回 job_id + running:true 的接口都适用, 不会重跑任务)。每次调用固定等 28 秒(不超过 MCP 客户端 30s 上限, 调用方无需也不能指定): 完成 → 返回完整结果(status=done/failed); 未完成 → 返回同一 job_id 的进度快照(progress/current/elapsed_ms), 继续调它即可。job 在哪个进程不用管, 工具会自动找到(先本地, 再转游戏进程)。典型用法: 拿到 job_id 后循环 job_wait(job_id) 直到 running == false。",
+			"desc": "等待长任务结束(**通用**: 任何返回 job_id + running:true 的接口都适用, 不会重跑任务)。带上启动时返回的 job_token 可核对归属(回 token_matched, 匹配时回显 job_token)。每次调用固定等 28 秒(不超过 MCP 客户端 30s 上限, 调用方无需也不能指定): 完成 → 返回完整结果(status=done/failed); 未完成 → 返回同一 job_id 的进度快照(progress/current/elapsed_ms), 继续调它即可。job 在哪个进程不用管, 工具会自动找到(先本地, 再转游戏进程)。典型用法: 拿到 job_id 后循环 job_wait(job_id) 直到 running == false。",
 			# 等待时长固定(28s)且不可指定 —— 挂一个同名"说明"参数只会诱导模型去填一个毫无作用的入参。
 			"schema": {"type": "object", "properties": {
 				"job_id": {"type": "string", "description": "长任务返回体里的 job_id。省略=最近启动的那个 job(JobTool 会回落 _active/最近的 job)。"},
+				"job_token": MCPToolContract.token_arg("启动这个 job"),
 			}},
 			"handler": _handle_job_wait,
 		},
@@ -60,6 +61,7 @@ static func tools() -> Array:
 			"schema": {"type": "object", "properties": {
 				"job_id": {"type": "string", "description": "要取消的 job_id。"},
 				"job_token": MCPToolContract.token_arg("启动这个 job"),
+				"claim": {"type": "boolean", "description": "默认 false。**只在归属不可验证(owner 为空/shared)时有效**: 先到先得把该 job 认领给你并取消, 认领者记入 claimed_by 与日志。用途是忘存 job_token 时的恢复路径; 具名 owner 不属于你时它不会生效。"},
 				"actor": MCPToolContract.actor_arg(),
 				"force": MCPToolContract.force_arg("确认要打断别的调用方正在跑的任务"),
 			}, "required": ["job_id"]},

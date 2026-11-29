@@ -36,7 +36,10 @@ static func edited_scene_path() -> String:
 	var root := edited_root()
 	if root == null:
 		return ""
-	return str(root.scene_file_path)
+	var path := str(root.scene_file_path)
+	# 顺手补保存基线: 这是"第一次看见这个场景"的自然时机, 之后磁盘再变就能对比出来。
+	ensure_scene_baseline(path)
+	return path
 
 
 ## 把调用方给的场景引用规范化成 res:// 路径(容忍 uid:// 与项目内裸路径)。
@@ -76,6 +79,25 @@ static var _scene_baselines := {}   # res://xxx.tscn -> "sha256:..."
 
 
 ## 记下某个场景文件的磁盘内容 hash(打开/保存/外部写盘后调)。
+## 懒补基线: 用户自己在 UI 里打开(没走过 open_scene)的场景原本没有基线, 而 scene_save_guard
+## 在没基线时**不拦**(证明不了冲突)。这里在"第一次看见它"时按当前磁盘内容记一条 —— 之后任何外部
+## 改动都能被比对出来。已有基线时立即返回, 所以稳态下没有额外 I/O。
+## 刻意不 preload MCPFileTools(它会 preload 本文件, 循环预加载会被引擎拒绝), 故这里用
+## 同格式的 "sha256:" + 小写十六进制, 与 MCPFileTools.content_hash 完全一致。
+static func ensure_scene_baseline(path: String) -> void:
+	if not Engine.is_editor_hint():
+		return
+	var key := path.strip_edges()
+	if key.is_empty() or not scene_baseline(key).is_empty():
+		return
+	if not FileAccess.file_exists(key):
+		return
+	var raw := FileAccess.get_sha256(key)
+	if raw.is_empty():
+		return
+	_scene_baselines[key] = "sha256:" + raw.to_lower()
+
+
 static func remember_scene_baseline(path: String, hash: String) -> void:
 	var key := path.strip_edges()
 	if key.is_empty():

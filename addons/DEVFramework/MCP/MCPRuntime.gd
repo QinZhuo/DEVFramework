@@ -536,7 +536,16 @@ func call_job_wait_local(args: Dictionary) -> Dictionary:
 	# 等待时长**固定** 28s(JobTool.DEFAULT_WAIT_MS): 不接受调用方指定 ——
 	# 传大值只会把自己卡到 MCP 客户端的 30s 上限, 传小值则无谓地多次往返。
 	# JobTool.wait 内部 await 主循环帧, 是协程 —— 必须 await
-	return server._ok_json(await JobTool.wait(VariantTool.get_string(args, "job_id").strip_edges()))
+	var id := VariantTool.get_string(args, "job_id").strip_edges()
+	var snap: Dictionary = await JobTool.wait(id)
+	var token := VariantTool.get_string(args, "job_token").strip_edges()
+	if not token.is_empty():
+		# 只读核对 + 回显: 手里只有 id+token 的调用方用它确认两者配套(也方便包装层把凭据带回上层)。
+		var matched := JobTool.token_matches(id, token)
+		snap["token_matched"] = matched
+		if matched:
+			snap["job_token"] = token
+	return server._ok_json(snap)
 
 
 func call_job_wait_routed(args: Dictionary) -> Dictionary:
@@ -561,15 +570,29 @@ func call_job_cancel_local(args: Dictionary) -> Dictionary:
 			"核对 job_id 与启动时返回的 job_token; 只想看进度请用 job_wait/job_list(它们不需要凭据)。",
 			{"job_id": id, "actor": me, "cancelled": false, "token_matched": false})
 	var owner_known := not (owner.is_empty() or owner == "shared")
-	if not VariantTool.get_bool(args, "force") and not token_ok and not (owner_known and JobTool.owners_differ(owner, me) == false):
+	var owner_ok := owner_known and not JobTool.owners_differ(owner, me)
+	if not VariantTool.get_bool(args, "force") and not token_ok and not owner_ok:
+		# 认领: **只**在"归属本来就不可能验证"(owner 为空/shared)时开放。这是"忘存 token"的恢复路径 ——
+		# 具名 owner 不属于你时绝不放行(那不是归属不可验证, 是明确属于别人)。
+		if VariantTool.get_bool(args, "claim") and not owner_known:
+			var c := JobTool.claim(id, me)
+			if not bool(c.get("ok", false)):
+				return server._err_conflict(
+					"拒绝取消 job %s: 归属不可验证, 且它已被 %s 认领(认领先到先得)。" % [id if not id.is_empty() else "(active)", str(c.get("claimed_by", "(未知)"))],
+					"用 whoami 确认你的 actor; 若确实是你的任务但已被别人认领, 说明两边都没传 actor —— 之后请每次调用都带 actor, 或保存启动时返回的 job_token, 或确认后用 force=true。",
+					{"job_id": id, "owner": owner, "actor": me, "cancelled": false, "claimed_by": str(c.get("claimed_by", ""))})
+			var claimed := JobTool.cancel(id)
+			claimed["verified_by"] = "claim"
+			claimed["claimed_by"] = str(c.get("claimed_by", ""))
+			claimed["warning"] = "本次是通过**认领**取消的(owner 不可验证, 认领先到先得且已记入 claimed_by/日志)。要紧的是下次启动任务后保存 job_token, 或每次调用都传 actor。"
+			LogTool.log("MCP", "job 认领: %s 由 %s 认领并取消(原 owner=%s)" % [id, me, owner if not owner.is_empty() else "(空)"])
+			return server._ok_json(claimed)
 		return server._err_conflict(
 			"拒绝取消 job %s: 归属不可验证(owner=%s, 你是 %s, 未带匹配的 job_token)。" % [id if not id.is_empty() else "(active)", owner if not owner.is_empty() else "(未知)", me],
-			"按顺序试: ① 带上该 job 启动时返回的 job_token; ② 用 whoami 确认自己的 actor(多代理时应显式传 actor); ③ 确认要打断别人的任务才带 force=true。",
-			{"job_id": id, "owner": owner, "actor": me, "cancelled": false, "token_matched": false})
+			"按顺序试: ① 带上该 job 启动时返回的 job_token; ② 用 whoami 确认自己的 actor(多代理时应显式传 actor); ③ 忘了存 token 且 owner 不可验证时带 claim=true(先到先得, 会记录认领者); ④ 确认要打断别人的任务才带 force=true。",
+			{"job_id": id, "owner": owner, "actor": me, "cancelled": false, "token_matched": false, "claim_available": not owner_known})
 	var out := JobTool.cancel(id)
 	out["verified_by"] = "token" if token_ok else ("actor" if owner_known else "none")
-	if not token_ok and not owner_known:
-		out["warning"] = "该 job 的归属不可验证(owner=shared 且未带 job_token): 实际上任何调用方都能取消它。启动任务时带 actor、或把返回的 job_token 保存下来, 才是真的单飞。"
 	return server._ok_json(out)
 
 

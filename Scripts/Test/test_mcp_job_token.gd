@@ -50,6 +50,27 @@ func test_snapshot_never_leaks_token() -> void:
 	assert_eq(str(snap.get("owner", "")), "shared", "owner 仍要如实报(调用方据此判断能不能验证归属)")
 
 
+## -- 认领: 归属不可验证时的恢复路径, 先到先得且记名 --
+## 这是"忘存 job_token"时唯一的正路(force 会连带允许打断别人)。它不提供安全保证 —— 身份本来就
+## 不可验证 —— 但要保证**先到先得**与**有记录**, 否则"我的任务被别人悄悄取消"就查不出来。
+func test_claim_is_first_come_and_recorded() -> void:
+	var saved: Dictionary = JobTool._jobs.duplicate(true)
+	var id := "probe_claim_job"
+	JobTool._jobs[id] = {"job_id": id, "token": JobTool.new_token(), "owner": "shared", "status": "running",
+		"progress": 0, "total": 0, "current": "", "message": "", "started_at": Time.get_ticks_msec(),
+		"finished_at": 0, "result": {}, "cancel_requested": false, "samples": []}
+	var first: Dictionary = JobTool.claim(id, "agent-a")
+	assert_true(bool(first.get("ok", false)), "无人认领时应认领成功")
+	assert_eq(str(first.get("claimed_by", "")), "agent-a", "认领者应被记录")
+	var second: Dictionary = JobTool.claim(id, "agent-b")
+	assert_false(bool(second.get("ok", false)), "已被别人认领时必须拒绝(先到先得)")
+	assert_eq(str(second.get("claimed_by", "")), "agent-a", "拒绝时仍要报出当前认领者")
+	assert_true(bool(JobTool.claim(id, "agent-a").get("ok", false)), "同一个 actor 重复认领是安全的幂等操作")
+	assert_false(bool(JobTool.claim(id, "  ").get("ok", false)), "空 actor 不能认领(否则认领就没有归属可言)")
+	assert_false(bool(JobTool.claim("probe_missing_job", "agent-a").get("ok", false)), "未知 job 不能认领")
+	JobTool._jobs = saved
+
+
 ## -- 会话表上限: 长跑实例里"谁在连我"不能无限涨(诊断表, 不是审计日志) --
 func test_session_table_is_capped() -> void:
 	_saved_sessions = MCPDevServer._sessions.duplicate(true)
