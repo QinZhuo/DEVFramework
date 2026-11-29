@@ -39,20 +39,15 @@ func _create_tweenr(tween: Tween) -> void:
 	_create_child_subtween(tween)
 
 func _reset_values() -> void:
-	_write_tracks(false)
+	_write_tracks()
 	super._reset_values()
 
-func _rewind_value() -> void:
-	_write_tracks(true)
-
-## 把每条轨道写回 from_value。[param skip_visible] 与 [method TweenProperty._skip_rewind] 同规则。
-func _write_tracks(skip_visible: bool) -> void:
+## 把每条轨道写回 from_value。
+func _write_tracks() -> void:
 	for track in tracks:
 		if track == null:
 			continue
 		var target: Node = track.resolve_node(self, node)
 		if target == null or track.property.is_empty():
-			continue
-		if skip_visible and (track.property == "visible" or track.property == ":visible"):
 			continue
 		target.set_indexed(track.property, track.from_value)

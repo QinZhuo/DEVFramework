@@ -70,18 +70,17 @@ static func clear() -> void:
 			pool.clear()
 	_pools.clear()
 
-## 空闲实例的根容器：不参与渲染与处理，只为让节点有父、不出场景树
+## 空闲实例的根容器：**故意不加入场景树**。
+##
+## 加载在树外的父节点 = 换父即出树，池成员会立刻收到 _exit_tree（归还时机），
+## 复用时重新入树又会收到 _enter_tree / _ready（见 [method Pool._push_idle]）。
+## 若把它挂进树里，空闲实例就还在树内，_exit_tree/_ready 都不会触发，
+## 池就得自己发明一套复位协议 —— 那正是这套设计要摆脱的东西。
 static func _ensure_idle_root() -> Node:
 	if is_instance_valid(_idle_root):
 		return _idle_root
-	var tree := Engine.get_main_loop() as SceneTree
-	if tree == null:
-		return null
 	_idle_root = Node.new()
 	_idle_root.name = "PoolIdle"
-	_idle_root.process_mode = Node.PROCESS_MODE_DISABLED
-	## 场景 _ready 期间 root 正在装配子节点，此时 add_child 会直接失败（池多半就是在这时首建的）。
-	tree.root.add_child.call_deferred(_idle_root)
 	return _idle_root
 
 ## 每个池一个专属容器：同名池重建时清掉上一轮残留的空闲实例

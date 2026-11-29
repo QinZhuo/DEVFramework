@@ -92,12 +92,14 @@ func test_pool_size_prewarms_and_caps_idle() -> void:
 	assert_eq(pool.idle_count(), 3, "用掉一个后剩 3 个空闲")
 
 
-func test_returned_view_is_hidden() -> void:
+func test_returned_view_is_hidden_and_out_of_tree() -> void:
 	var view := _new_view(KEY_HIDE)
 	view.data = [1]
 	var card := view.get_view(0) as Control
 	assert_true(card.visible, "在用时可见")
+	assert_true(card.is_inside_tree(), "在用的视图应在场景树里")
 
 	view.data = []
 	assert_false(card.visible, "归还池的实例必须隐藏，否则会以旧变换留在场景里")
-	assert_true(card.get_parent() != null, "归还后仍挂在池的容器下（不脱离场景树）")
+	assert_true(card.get_parent() != null, "归还后仍挂在池的空闲容器下")
+	assert_false(card.is_inside_tree(), "空闲实例必须在树外：出树才会触发 _exit_tree，再次入树才会重跑 _ready")

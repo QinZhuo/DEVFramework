@@ -11,6 +11,3 @@ func _reset_values() -> void:
 	tween_method.emit(from_value)
 	super._reset_values()
 
-## 方法类补间没有可写的属性：发一次 from_value，让订阅方自己回位
-func _rewind_value() -> void:
-	tween_method.emit(from_value)

@@ -4,7 +4,7 @@ extends TestCase
 ##
 ## 锁定的都是「错了不会崩、只会静默出错」的语义：
 ## 1) 归还/取出幂等：重复归还、非本池实例一律忽略；
-## 2) 生命周期钩子只有 on_pool_get / on_pool_return（on_pool_push 是已废弃的旧名）；
+## 2) 复用 = 重新出生：归还即出树（_exit_tree），取出后入树重跑 _ready（见 test_pool_lifecycle.gd）；
 ## 3) max_idle / prewarm 的实际效果；
 ## 4) 被外部 free 的借出实例不会永久占着 in_use 计数；
 ## 5) 注册表按 key 隔离，含 / 的 key 也要能建容器。
@@ -14,18 +14,9 @@ const KEY_B := "test_pool_b"
 const KEY_BAD := "test/bad:key"
 
 
-## 假视图：三个钩子都实现，用来证明池只调 on_pool_return
+## 假视图：池**不该**再调任何自定义钩子，所以这里故意什么都不实现
 class _FakeView extends Node:
-	var hooks: Array[StringName] = []
-
-	func on_pool_get() -> void:
-		hooks.append(&"get")
-
-	func on_pool_return() -> void:
-		hooks.append(&"return")
-
-	func on_pool_push() -> void:
-		hooks.append(&"push")
+	pass
 
 
 var _nodes: Array[Node] = []
@@ -91,11 +82,14 @@ func test_foreign_instance_is_ignored() -> void:
 	assert_true(is_instance_valid(stranger), "非本池实例池不负责销毁")
 
 
-func test_hooks_only_use_return_name() -> void:
+func test_pool_does_not_need_any_custom_hook() -> void:
+	## 契约：池对实例的唯一要求是「是 Node」。复位由引擎的 _exit_tree / _ready 承担，
+	## 池一旦再调某个自定义方法名，就等于重新背上了"要认识视图"的债。
 	var pool := _new_pool()
 	var v := pool.pool_get() as _FakeView
 	pool.pool_return(v)
-	assert_eq(v.hooks, [&"get", &"return"], "只应调用 on_pool_get / on_pool_return（on_pool_push 已废弃）")
+	assert_true(is_instance_valid(v), "没有钩子的实例同样能归还入池")
+	assert_eq(pool.idle_count(), 1, "没有钩子的实例同样留在池里")
 
 
 
@@ -160,17 +154,20 @@ func test_service_hands_out_after_key_cleanup() -> void:
 	assert_true(pool.pool_get() != null, "trim 后仍能借到实例")
 
 
-func test_idle_instances_stay_in_tree() -> void:
-	## 池首次创建常常发生在场景 _ready 期间，那时 root 仍在装配子节点：
-	## 容器必须延迟挂载成功，否则所有空闲实例都留在树外（既不渲染也不随场景释放）
+func test_idle_instances_leave_the_tree() -> void:
+	## 归还必须让实例**出树**：这是引擎触发 _exit_tree 的唯一条件，
+	## 也是下次入树能重跑 _ready 的前提（见 test_pool_lifecycle.gd）。
+	## 容器本身不在场景树里，所以换父即出树 —— 不需要 remove_child 也不用 PROCESS_MODE_DISABLED。
 	var pool := PoolTool.ensure(KEY_A, _make_view)
 	var a := pool.pool_get()
 	pool.pool_return(a)
 	await Engine.get_main_loop().process_frame
 
 	assert_true(a.get_parent() != null, "归还的实例应有父节点")
-	assert_true(a.get_parent().is_inside_tree(), "空闲实例应随 PoolIdle 容器入树")
-	assert_true(Engine.get_main_loop().root.get_node_or_null("PoolIdle") != null, "PoolIdle 应挂在树根下")
+	assert_false(a.get_parent().is_inside_tree(), "空闲容器不能挂在场景树里")
+	assert_false(a.is_inside_tree(), "空闲实例必须在树外")
+	assert_true(Engine.get_main_loop().root.get_node_or_null("PoolIdle") == null,
+			"PoolIdle 不应再挂到树根下")
 
 
 func test_service_accepts_path_like_key() -> void:

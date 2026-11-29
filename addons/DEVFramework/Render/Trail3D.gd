@@ -129,7 +129,10 @@ func clear() -> void:
 	_points.clear()
 	_prefix_lengths.clear()
 	_total_length = 0.0
-	_last_position = global_position
+	## 离开场景树后读不到全局变换（池归还会先出树再调 clear，见 Pool._push_idle）：
+	## 那时不刷新基准点，下次入树时 _ready 会按新位置重置。
+	if is_inside_tree():
+		_last_position = global_position
 
 # endregion
 

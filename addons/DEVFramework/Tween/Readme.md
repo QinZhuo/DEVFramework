@@ -9,7 +9,7 @@
 
 | 类 | 职责 |
 |---|---|
-| `TweenAnimation` | `play(backwards)` / `playback` / `play_reset` / `play_loops` / `reset(stop)` / `stop` / `pause` / `unpause` / `await_end`；信号 `ended(completed)`；`loop_count`、`ignore_time_scale`、`speed_scale` 均为 @export；池钩子 `on_pool_return`（→ `rewind`）/ `on_pool_get`（→ `resume`） |
+| `TweenAnimation` | `play(backwards)` / `playback` / `play_reset` / `play_loops` / `reset(stop)` / `stop` / `pause` / `unpause` / `await_end`；信号 `ended(completed)`；`loop_count`、`ignore_time_scale`、`speed_scale` 为 @export；**离开场景树自动 `stop()`**（`_exit_tree`），不写属性 |
 | `TweenValue` | 抽象基类：`from_value`、`final_value`、`duration`、`playback_duration`、`delay`、`transition_type`、`ease_type` |
 | `TweenProperty` | 对 `node` 的 `property`（`set_indexed` 路径）补间；`node` 为空时向上找父节点 |
 | `TweenPropertyArray` | 按 `final_values` 均分时长逐段补间，反向时补回 `from_value` |
@@ -82,13 +82,18 @@ anim.unpause()
    只想写值不停播时用 `reset(false)`。
 5. `TweenProperty.reset()` 把 `from_value` 写回属性，所以 `from_value` 必须与动画开始前的状态一致，否则 `play_reset()` / `reset()`
    会把节点拉回错误值。`TweenPropertyArray` 的 `final_values` 为空时不生成 tween。
-6. `TweenView2D/3D` 放进对象池时 `on_pool_return()` 必须停掉 `cur_tween`（基类已实现，现在走 `tween.stop()`）；
-   不停的话播放完成回调会释放还在池里的节点。
-7. 归位与重播是**一对**：池回收时 `NodeTreeTool.broadcast` 把 `on_pool_return` 送到整棵子树，每个 `TweenAnimation` 调 `rewind()`
-   把属性写回 `from_value`；借出时再广播 `on_pool_get`，由 `resume()` 按 `loop_count` 重播循环动画。只归位不重播，
-   嵌套的补间（徽标缩放等）会永久停在 `from_value`。
-8. `visible` 不参与归位（`TweenProperty._skip_rewind`）：显隐是「谁用谁负责」的语义，强行回写 `from_value`
-   会把本该常驻可见的子视图一起藏掉。
+6. **离开场景树自动停播**（`_exit_tree` → `stop()`）：池归还、面板隐藏、场景卸载都走这条路，
+   所以 `TweenView2D/3D` 放进对象池不再需要写任何钩子 —— 不停的话播放完成回调会释放还在池里的节点。
+7. **池复用 = 重新出生，补间不参与复位**：池归还时把实例换到树外容器（触发 `_exit_tree`）并调
+   `request_ready()`，取出后业务方 `add_child` 时引擎重跑 `_enter_tree` / `_ready`。
+   视图的出生代码就是它的复位代码，池不广播钩子、不写属性。
+   为什么不能由补间"按 `from_value` 归位"：`from_value` 是**动画开始前的样子**，对入场动画
+   （`scale` 0.001 → 1）就是 0.001 —— 写回去且一次性补间不自动重播，视图会永久缩成一个点：
+   整片装备 / 敌人 / 商店物品"看不见"，但碰撞盒没变，鼠标扫过时 `ButtonView3D._mouse_enter` 的
+   `enter_tween` 又把它放大回来，表现为"移上去才刷新出来"。旧的 `rewind()` 与
+   `rewind_on_pool_return` 就是因为这个被删掉的。
+8. `reset()` 会把 `from_value` 写回**包括 `visible`** 在内的所有属性：常驻可见的子视图若 `from_value = false`，
+   只 `reset()` 不播会把它一直藏着。显隐要跟数据走时用 `play_reset()`，或干脆别把显隐做成补间。
 9. `delay` 是**起播前**的等待（对应 `Tweener.set_delay`）；要在序列中间插一段空白仍用 `TweenInterval` 节点。
 10. `TweenProperties` 的轨道是 Resource，**不能导出 Node**（引擎限制），目标用 `target_path`（相对本节点）。
     空 `target_path` 时用 `TweenProperties.node`。

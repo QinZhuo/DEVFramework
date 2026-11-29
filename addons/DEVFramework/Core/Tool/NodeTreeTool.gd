@@ -25,8 +25,9 @@ static func call_on_children(node: Node, func_name: String):
 ## 因此调用方不必知道树里有哪些类型，被通知的一方也不必被调用方认识 ——
 ## 用它取代「get_node 拿到具体类型再逐个调」，依赖方向就从"我认识你"变成"你认识我"。
 ##
-## 典型用法：对象池进出场时通知整棵子树收尾 / 复位
-## （[code]NodeTreeTool.broadcast(card, &"on_pool_return")[/code]）。
+## 典型用法：给整棵子树发一次自定义事件（[code]broadcast(root, &"refresh_tint")[/code]）。
+## 对象池**不再**走广播：池靠出树 / 入树触发 _exit_tree / _ready（见 [method Pool._push_idle]），
+## 那才是引擎原生的生命周期，不需要鸭子协议。
 ##
 ## 注意：命中判定用 [method Object.has_method]，**引擎自带方法也会命中**
 ## （如 [code]show[/code] / [code]hide[/code] / [code]free[/code]），广播通用方法名等于对整棵树操作，慎用。

@@ -32,14 +32,3 @@ func _reset_values() -> void:
 		node.set_indexed(property, from_value)
 	super._reset_values()
 
-## 可见性不归位：显隐是「谁用谁负责」的语义，由使用者（TweenView.tween_visible、
-## 数组视图的槽位显隐、各视图 data setter）显式驱动，补间只是它的表现手段。
-## 池已经把根节点藏好，子节点的 visible 不影响渲染；若照着 from_value 写回，
-## 反而会把「本该常驻可见」的子视图一起藏掉（如卡面概率、数字徽标、符号格）。
-func _skip_rewind() -> bool:
-	var name := String(property)
-	return name == "visible" or name == ":visible"
-
-func _rewind_value() -> void:
-	if node != null:
-		node.set_indexed(property, from_value)

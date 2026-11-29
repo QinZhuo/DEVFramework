@@ -34,7 +34,18 @@ func _notification(what: int) -> void:
 		PointerTool.bind(self, _mouse_enter, _mouse_exit)
 
 func _exit_tree():
-	_mouse_exit()
+	_reset_pointer_state()
+
+## 离开场景树（池归还 / 场景卸载）只摘指针与提示状态，**不播退场动画**：
+## 节点已经不在树里，动画没有意义 —— 而且它会在下次复用入树后才开始播，
+## 把 _ready 刚摆正的视图又改乱。补间的收尾由 TweenAnimation._exit_tree 停播。
+func _reset_pointer_state() -> void:
+	TipTool.hide_tip(self, 0.0)
+	if is_enter:
+		is_enter = false
+		PointerTool.exit(self)
+	if outline_mesh:
+		OutlineEffect.set_outlined(false, outline_mesh)
 
 func _update_visible(reset: bool):
 	TweenViewTool.update_visible(visible_tween, tween_visible, reset)

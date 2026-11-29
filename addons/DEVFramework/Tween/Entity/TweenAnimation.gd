@@ -125,41 +125,15 @@ func play_reset(backwards: bool = false) -> Tween:
 	reset()
 	return play(backwards)
 
-## 归位：停掉在播的补间，把目标属性写回 [member from_value]。
-## 与 [method reset] 的区别是**不递归子节点** —— 池回收时每个节点各自收到一次 [method on_pool_return]。
-func rewind() -> void:
+## ---- 与场景树生命周期的耦合 ----
+## 离开场景树就停：池归还、面板隐藏、场景卸载都走这条路。
+##
+## 停而不归位。属性该回到哪由视图自己的出生代码决定（_ready / 数据 setter / 重新 play）——
+## 归位是补间从未拥有的知识：from_value 是"动画开始前的样子"，对入场动画（scale 0.001 → 1）
+## 就是 0.001；把它当空闲态写回去，视图会永久缩成一个点看不见（一次性补间不会自动重播）。
+## 池也因此不必认识补间，只管让节点出树/入树。
+func _exit_tree() -> void:
 	stop()
-	if _skip_rewind():
-		return
-	_rewind_value()
-
-## 是否放弃本次归位（由 [TweenValue] 按属性判定，如可见性）
-func _skip_rewind() -> bool:
-	return false
-
-## 把属性写回基准值（由 [TweenValue] 实现；容器节点无属性可写）
-func _rewind_value() -> void:
-	pass
-
-## 重新起播循环动画：池回收时被 [method rewind] 停掉了，取出时要接着循环。
-## 场景里 "ready → play_loops" 那条连接一辈子只触发一次，不补这一步复用几次后视图就永远静止。
-func resume() -> void:
-	if loop_count == 1:
-		return
-	play()
-
-## ---- 池钩子（广播协议见 NodeTreeTool.broadcast）----
-## 补间是"发后不理"的表现：动画播到一半实例就被回收时，属性会停在半路，
-## 谁也不知道该回到哪 —— 只有 from_value 知道。所以归位这件事由补间自己认领，
-## 池只负责把钩子广播下来，不必认识 TweenAnimation 这个类型。
-
-## 回池：停播并归位。
-func on_pool_return() -> void:
-	rewind()
-
-## 借出：接着播循环动画。
-func on_pool_get() -> void:
-	resume()
 
 func play_tween(not_playback: bool) -> Tween:
 	return play(not not_playback)

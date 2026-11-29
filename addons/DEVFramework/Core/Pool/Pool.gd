@@ -1,4 +1,9 @@
 ## 通用节点池：只负责实例复用，实例怎么造由 [member factory] 决定。
+##
+## 复用语义 = **重新出生**：归还时把实例换到树外的空闲容器并调 [method Node.request_ready]，
+## 取出后业务方 [method Node.add_child] 的那一刻，引擎会重新走 _enter_tree / _ready。
+## 于是「复用」和「新建」共用同一条初始化代码路径 —— 视图的出生代码就是它的复位代码。
+## 池因此不需要认识补间/粒子/视图，也不需要给场景拍快照。
 class_name Pool extends RefCounted
 
 ## 池空时创建新实例；返回 null 视为无法创建（pool_get 返回 null）
@@ -39,11 +44,8 @@ func pool_get() -> Node:
 		return null
 	_in_use[item.get_instance_id()] = weakref(item)
 	_set_visible(item, true)
-	## 借出钩子：整棵子树都通知一次。
-	## 池只认识这两个方法名，不认识补间/粒子/视图 —— 谁需要复位谁自己实现（见 [NodeTreeTool.broadcast]）。
-	## 递归到子孙是必要的：池化视图多是复合树（卡牌里嵌着符号格、徽标、售价标签），
-	## 只通知根节点的话，子视图的运行期状态会跟着实例一直留在池里。
-	NodeTreeTool.broadcast(item, &"on_pool_get")
+	## 这里**不**做任何复位：调用方 add_child 时引擎会重跑 _enter_tree / _ready（见 _push_idle），
+	## 视图自己的出生代码会把状态摆正。池插手复位就必然要猜"干净态是什么"。
 	return item
 
 ## 归还实例。
@@ -110,19 +112,17 @@ func _pop_idle() -> Node:
 	return null
 
 func _push_idle(item: Node) -> void:
-	## 复用的清场只有一步：把 on_pool_return 广播给整棵子树，然后隐藏。
-	## 收尾动作由各视图自己实现（断信号 / 停粒子 / 清贴图 / 归位补间值），
-	## 池不替它们决定清哪些属性，也就不必认识任何上层子系统（见 [NodeTreeTool.broadcast]）。
-	## 顺带兜住「动画播到一半被回收、属性停在半路」——实现者借由补间基类的归位钩子拿到这条兜底，
-	## 视图作者不必再逐个记住清哪些属性。
-	## 顺序有讲究：广播必须在摘除父节点与隐藏**之前**，视图要靠父节点/全局变换收尾
-	## （Trail3D 清轨迹要读变换），隐藏后再收尾会拿到自隐藏后的状态。
-	NodeTreeTool.broadcast(item, &"on_pool_return")
-	_set_visible(item, false)
+	## 归还 = 让它**离开场景树**：空闲容器本身不在树上，换父即出树，引擎会调 _exit_tree ——
+	## 那是 Godot 原生的"收尾"时机（停粒子、断信号、清标记、清轨迹），不需要自定义协议。
+	## 然后 request_ready 让下次入树时 _ready 再跑一遍，这是引擎为池化准备的开关。
+	## 顺序有讲究：先出树（_exit_tree 里要读全局变换收尾），再 request_ready，最后隐藏。
 	_reparent(item, idle_parent)
+	item.request_ready()
+	_set_visible(item, false)
 	_idle.append(item)
 
-## 纯视图（MeshInstance3D / Control）没有 on_pool_return 替它藏。
+## 池自己负责显隐：出树后本来就不渲染，但 visible 也要落回去，
+## 否则下次复用时实例会带着上一轮的 visible=false 出现。视图的 _ready 可以再覆盖它。
 func _set_visible(item: Node, visible: bool) -> void:
 	if item is Node3D:
 		(item as Node3D).visible = visible
