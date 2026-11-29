@@ -39,8 +39,11 @@ func pool_get() -> Node:
 		return null
 	_in_use[item.get_instance_id()] = weakref(item)
 	_set_visible(item, true)
-	if item.has_method(&"on_pool_get"):
-		item.call(&"on_pool_get")
+	## 借出钩子：整棵子树都通知一次。
+	## 池只认识这两个方法名，不认识补间/粒子/视图 —— 谁需要复位谁自己实现（见 [NodeTreeTool.broadcast]）。
+	## 递归到子孙是必要的：池化视图多是复合树（卡牌里嵌着符号格、徽标、售价标签），
+	## 只通知根节点的话，子视图的运行期状态会跟着实例一直留在池里。
+	NodeTreeTool.broadcast(item, &"on_pool_get")
 	return item
 
 ## 归还实例。
@@ -107,9 +110,14 @@ func _pop_idle() -> Node:
 	return null
 
 func _push_idle(item: Node) -> void:
-	## 钩子与隐藏必须在摘除前：视图要靠父节点/全局变换收尾（Trail3D 清轨迹要读变换）
-	if item.has_method(&"on_pool_return"):
-		item.call(&"on_pool_return")
+	## 复用的清场只有一步：把 on_pool_return 广播给整棵子树，然后隐藏。
+	## 收尾动作由各视图自己实现（断信号 / 停粒子 / 清贴图 / 归位补间值），
+	## 池不替它们决定清哪些属性，也就不必认识任何上层子系统（见 [NodeTreeTool.broadcast]）。
+	## 顺带兜住「动画播到一半被回收、属性停在半路」——实现者借由补间基类的归位钩子拿到这条兜底，
+	## 视图作者不必再逐个记住清哪些属性。
+	## 顺序有讲究：广播必须在摘除父节点与隐藏**之前**，视图要靠父节点/全局变换收尾
+	## （Trail3D 清轨迹要读变换），隐藏后再收尾会拿到自隐藏后的状态。
+	NodeTreeTool.broadcast(item, &"on_pool_return")
 	_set_visible(item, false)
 	_reparent(item, idle_parent)
 	_idle.append(item)

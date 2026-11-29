@@ -7,6 +7,10 @@ class_name TweenPropertyArray extends TweenProperty
 	final_values.append(node.get_indexed(property))
 	notify_property_list_changed()
 
+func _rewind_value() -> void:
+	if node != null:
+		node.set_indexed(property, from_value)
+
 func _create_tweenr(tween: Tween):
 	if final_values.is_empty():
 		return   # 没配终值: 下面按 size() 均分时长会除零

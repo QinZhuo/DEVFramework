@@ -10,3 +10,7 @@ func _create_tweenr(tween: Tween):
 func reset():
 	tween_method.emit(from_value)
 	super.reset()
+
+## 方法类补间没有可写的属性：发一次 from_value，让订阅方自己回位
+func _rewind_value() -> void:
+	tween_method.emit(from_value)

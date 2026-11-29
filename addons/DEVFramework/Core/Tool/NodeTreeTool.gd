@@ -17,6 +17,30 @@ static func call_on_children(node: Node, func_name: String):
 		if func_name in child:
 			await child.call(func_name)
 
+## 把 [param func_name] 广播给 [param node] 及其**全部子孙**（先父后子），返回真正响应的节点数。
+##
+## 与 [method call_on_children] 的区别：① 递归整棵子树，不是只一层；② 同步、可传参、有返回值。
+##
+## 这是鸭子类型的广播协议：不要求共同基类，谁实现了这个方法谁就响应，没实现的节点安静跳过。
+## 因此调用方不必知道树里有哪些类型，被通知的一方也不必被调用方认识 ——
+## 用它取代「get_node 拿到具体类型再逐个调」，依赖方向就从"我认识你"变成"你认识我"。
+##
+## 典型用法：对象池进出场时通知整棵子树收尾 / 复位
+## （[code]NodeTreeTool.broadcast(card, &"on_pool_return")[/code]）。
+##
+## 注意：命中判定用 [method Object.has_method]，**引擎自带方法也会命中**
+## （如 [code]show[/code] / [code]hide[/code] / [code]free[/code]），广播通用方法名等于对整棵树操作，慎用。
+static func broadcast(node: Node, func_name: StringName, args: Array = []) -> int:
+	if node == null:
+		return 0
+	var hits: int = 0
+	if node.has_method(func_name):
+		node.callv(func_name, args)
+		hits += 1
+	for child: Node in node.get_children():
+		hits += broadcast(child, func_name, args)
+	return hits
+
 ## 只调用一次的初始化
 static func game_init(node: Node):
 	await call_on_children(node, "game_init")

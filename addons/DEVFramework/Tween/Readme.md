@@ -5,7 +5,7 @@
 
 | 类 | 职责 |
 |---|---|
-| `TweenAnimation` | `play` / `playback` / `play_reset` / `play_loops` / `reset`；`is_playback`、`cur_tween` |
+| `TweenAnimation` | `play` / `playback` / `play_reset` / `play_loops` / `reset`；`is_playback`、`cur_tween`、`loop_count`；池钩子 `on_pool_return`（→ `rewind`）/ `on_pool_get`（→ `resume`） |
 | `TweenValue` | 抽象基类：`from_value`、`final_value`、`duration`、`playback_duration`、`transition_type`、`ease_type` |
 | `TweenProperty` | 对 `node` 的 `property`（`set_indexed` 路径）补间；`node` 为空时向上找父节点 |
 | `TweenPropertyArray` | 按 `final_values` 均分时长逐段补间，反向时补回 `from_value` |
@@ -42,3 +42,5 @@ anim.reset()           # 立即写回所有 from_value，不播动画
 4. `play()` / `playback()` 内部写死 `set_ignore_time_scale(true)`：不受 `Engine.time_scale` 影响，暂停游戏不等于暂停 tween。
 5. `TweenProperty.reset()` 把 `from_value` 写回属性，所以 `from_value` 必须与动画开始前的状态一致，否则 `play_reset()` / `reset()` 会把节点拉回错误值。`TweenPropertyArray` 的 `final_values` 为空时不生成 tween。
 6. `TweenView2D/3D` 放进对象池时 `on_pool_return()` 必须杀掉 `cur_tween`（基类已实现）；不杀的话播放完成回调会释放还在池里的节点。
+7. 归位与重播是**一对**：池回收时 `NodeTreeTool.broadcast` 把 `on_pool_return` 送到整棵子树，每个 `TweenAnimation` 调 `rewind()` 把属性写回 `from_value`；借出时再广播 `on_pool_get`，由 `resume()` 按 `loop_count` 重播循环动画。只归位不重播，嵌套的补间（徽标缩放等）会永久停在 `from_value`。
+8. `visible` 不参与归位（`TweenProperty._skip_rewind`）：显隐是「谁用谁负责」的语义，强行回写 `from_value` 会把本该常驻可见的子视图一起藏掉。
