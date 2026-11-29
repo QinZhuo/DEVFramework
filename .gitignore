@@ -17,6 +17,10 @@
 addons/DEVFramework/Native/libdev.dylib
 addons/DEVFramework/Native/libdev.so
 addons/DEVFramework/Native/libdev.dll
+# 构建指纹 sidecar(*.buildinfo) 必须入库：它记着"这份产物是用哪份源码+哪套编译参数编的",
+# 跨项目共享时靠它判断"要不要重编"。丢了只会多编一次(自动重建), 但提交后可省一次全量编译
+# Native/ 是**发布目录**，只该有: 规范名动态库 + 它的 .buildinfo + .gdextension(与 .gd 胶水)。
+# 链接中间产物(导入库 .dll.a/.lib、模块定义 .def)与旁置副本(.old.<ticks>)由构建工具在收尾时清掉
 # Godot 加载 GDExtension 时生成的 ~ 前缀临时副本，不入库
 addons/DEVFramework/Native/~*
 addons/VoxelSupport/Native/~*

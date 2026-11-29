@@ -23,7 +23,9 @@ const HARD_TIMEOUT_SEC := 600
 const MIN_JOBS := 2                                           # 自动并行度下限
 const MAX_JOBS := 16                                          # 自动并行度上限
 ## 判死时数"还有没有编译器在跑"要认的进程名(编译慢 vs 构建系统在等不存在的子进程)
-const COMPILER_NAMES := ["cc1plus", "g++.exe", "python"]
+## 必须含 clang 家族: 本机 PATH 上的 g++.exe 是 LLVM-MinGW 的 clang 包装, 真实子进程叫 clang-22.exe;
+## 只认 gcc 的名字时"还有编译器在跑"永远判成 0, 于是正常编译会被当成卡死(实测踩过)。
+const COMPILER_NAMES := ["cc1plus", "clang", "clang++", "g++.exe", "gcc.exe", "ld.exe", "ld.lld", "lld-link", "python"]
 
 ## 构建后自动重载当前项目(引擎只在启动时加载 GDExtension, 必须换进程才生效)。
 ## 2 秒延迟留给摘要/日志先落盘与回显; 非编辑器进程(CI/headless)直接跳过。
@@ -84,8 +86,17 @@ func _build(build_dir: String, type: String, tgt := "") -> bool:
 	var on_tick: Callable = func(tick: int, _had: bool, silent_sec: int, _elapsed_sec: int) -> bool:
 		if tick % DISK_REPORT_TICKS == 0:
 			_report_disk_progress(build_dir)
-		if silent_sec < HEARTBEAT_INTERVAL_SEC or silent_sec == _host._hb_last_silent:
+		# 节流必须按"距上次心跳过了多久", 不能只判"静默已超过间隔":
+		# silent_sec 每秒都在涨, 用后者写等于**每秒都放行一次**, 于是下面按固定
+		# HEARTBEAT_INTERVAL_SEC 累加的"无推进时长"会比真实时间快 10 倍 ——
+		# 500 秒的卡死阈值实际 50 秒就撞线, 一次正常的链接就能被误杀(实测踩过)。
+		if silent_sec < HEARTBEAT_INTERVAL_SEC:
 			return false
+		var last_beat: int = _host._hb_last_silent
+		if last_beat >= 0 and silent_sec - last_beat < HEARTBEAT_INTERVAL_SEC:
+			return false
+		# 累加用真实经过的秒数, 而不是假定"恰好了这么久"
+		var beat_sec: int = HEARTBEAT_INTERVAL_SEC if last_beat < 0 else silent_sec - last_beat
 		_host._hb_last_silent = silent_sec
 		var d := _count_build_objects(build_dir)
 		var t := _total_compile_units(build_dir)
@@ -95,7 +106,7 @@ func _build(build_dir: String, type: String, tgt := "") -> bool:
 			_host._log_raw("[心跳] 编译仍在进行(已静默 %d 秒)… 已生成 %d 个目标(总数未知)" % [silent_sec, d])
 		# 目标长期不增长 → 累计"无推进"时长
 		if d == _host._prev_done_count:
-			_host._no_advance += HEARTBEAT_INTERVAL_SEC
+			_host._no_advance += beat_sec
 		else:
 			_host._no_advance = 0
 			_host._prev_done_count = d

@@ -584,3 +584,7 @@ func _plan_build_types() -> Array[String]:
 	_host._build_types = out
 	_host._log("构建类型清单: ", " ".join(out))
 	return out
+
+## 静态上下文用的 res:// → 绝对路径(BUILD_ZONE 是常量, 静态函数里没有 _host)。
+static func static_abs(p: String) -> String:
+	return ProjectSettings.globalize_path(p)

@@ -25,6 +25,7 @@ var _no_advance := 0        # 目标数无推进的累计秒(心跳间隔 10s)
 var _stall_checked := false # 卡死检测已判定并处理
 var _stall_killed := false  # 已自动终止卡死进程树
 var _synced: Array[String] = []   # 本次运行同步的声明条目(最终摘要展示)
+var _touched: Array = []                 # 本次定位到的 target(收尾清垃圾用, 跳过编译也照样清)
 var _build_types: Array[String] = []   # 本次实际要构建的构建类型(由配置决定, 部署保活/清理据此收敛)
 var _plugin_filter := "all"   # 只构建某个原生目标(插件 target 名); "all"/"" = 全部
 var _reload_after_build := true   # 构建成功后是否自动重载编辑器(CLI/headless 由 build_now 的 restart 决定)
@@ -65,6 +66,7 @@ func _run() -> void:
 	if all_targets.is_empty():
 		return _finish()
 	var targets: Array = GDExtensionProcessTool.filter_targets(all_targets, _plugin_filter)
+	_touched = targets
 	if targets.is_empty():
 		var names: Array[String] = []
 		for tg in all_targets:
@@ -99,16 +101,16 @@ func _run() -> void:
 		var build_dir := _cmake._pick_build_dir(type, arch)
 		if build_dir.is_empty():
 			return _finish()
-		_state_write("构建进行中(%s.%s): 配置 CMake…" % [type, arch])
-		if not _cmake._ready_build_dir(build_dir, source_dir, info, type, arch):
-			return _finish_with("CMake 配置失败(%s.%s)" % [type, arch])
-		# 断点续跑: 上次"编译完成但没走到部署"(编辑器脚本重载会取消挂起的协程, state 会停在
+		# 新鲜度判断必须在**配置 CMake 之前**: configure 会重写 CMakeCache 与 build 目录下的
+		# Makefile/规则文件(4~5 秒), 什么都不改也照跑一遍, 用户看到的就是"明明没改却重新构建了"。
+		# 这条判断只需要"产物 + 源码内容 + 编译参数内容", 一个字节的构建目录都不需要。
 		if _deploy._up_to_date(target_res, out_dir, tgt, arch):
-			# 无源码变更: 不调 cmake/make —— 否则会因"直出产物已被改名"而必然重链,
-			_log("源码与构建配置均未变更, 跳过编译(产物保持原样): ", _probe._canonical_file(tgt, type, arch))
-		elif _deploy._artifact_ready(info, type, arch, target_res, out_dir, tgt):
-			_log("产物已是最新(上次构建未完成部署), 跳过编译: ", _probe._canonical_file(tgt, type, arch))
+			# 内容指纹一致: 不调 cmake/make —— 否则会因"直出产物已被改名"而必然重链,
+			_log("产物与当前源码/编译参数一致(按内容判定), 跳过编译与 CMake 配置: ", _probe._canonical_file(tgt, type, arch))
 		else:
+			_state_write("构建进行中(%s.%s): 配置 CMake…" % [type, arch])
+			if not _cmake._ready_build_dir(build_dir, source_dir, info, type, arch):
+				return _finish_with("CMake 配置失败(%s.%s)" % [type, arch])
 			var only := "" if String(_plugin_filter).strip_edges().to_lower() in ["", "all"] else tgt
 			# 共享输出目录: 先清掉另一架构留下的同名直出库, 否则 make 不重链、部署会张冠李戴
 			_deploy._drop_foreign_artifact(out_dir, tgt, arch)
@@ -118,6 +120,9 @@ func _run() -> void:
 		var actual := _deploy._deploy(target_res, info, type, arch, out_dir, tgt)
 		if actual == "":
 			return _finish_with("产物部署失败(%s.%s, 查看 build.log)" % [type, arch])
+		# 指纹只在部署完成之后写: 有指纹 == 产物确实是这份内容编出来的。
+		# 跳过分支也走这里, 但 _stamp 只在内容真的变过时才改变文件内容, 不会无谓刷新时间戳。
+		_deploy._stamp(target_res, tgt)
 		done.append(target_res)
 		var key := "%s|%s" % [tgt, type]
 		if not groups.has(key):
@@ -197,20 +202,19 @@ static func build_now(restart := false, plugin := "all") -> Dictionary:
 		"log": "res://.godot/gdextension_build/build.log",
 	}
 
-## 原生源码是否比已部署的库新 —— "改了 C++ 却没重编"的检测点(测试与 MCP 共用)。
+## 产物是否就是当前源码/编译参数编出来的 —— "改了 C++ 却没重编"的检测点(测试与 MCP 共用)。
+## 判据与构建时**完全同一套**(内容指纹), 不再比 mtime: 时间戳答不出"代码变没变"。
 static func native_status() -> Dictionary:
 	var probe := GDExtensionProbeTool.new()
 	# 平台扩展名从规范命名规则反推 —— 构建/部署/清理与本处必须认同一套命名(唯一真值在 probe)。
 	var ext := probe._canonical_file("probe", probe._build_type(), probe._arch()).get_extension()
+	var cmake_abs: String = GDExtensionProbeTool.static_abs(GDExtensionProbeTool.BUILD_ZONE).path_join("CMakeLists.txt")
 	var per_target: Array = []
 	var scaf: GDScript = load(GDExtensionProbeTool.SCAFFOLD_PATH) as GDScript
 	if scaf != null and ext != "":
 		for p in scaf.discover_plugins(ProjectSettings.globalize_path("res://").simplify_path()):
 			var tgt := String(p["target"])
-			var s_ms := 0
-			for f in FileTool.list_files(String(p["src_abs"]), PackedStringArray([".cpp", ".h", ".hpp", ".c"])):
-				s_ms = maxi(s_ms, int(FileAccess.get_modified_time(f)))
-			var l_ms := 0
+			var src_dir := String(p["src_abs"])
 			var l_file := ""
 			var prefix := "lib%s." % tgt
 			# include_hidden: 库文件可能被外部工具打上隐藏属性, 默认枚举会"看不见已存在的库"。
@@ -218,32 +222,31 @@ static func native_status() -> Dictionary:
 				var base := f.get_file()
 				if base.begins_with("~") or not base.begins_with(prefix):
 					continue
-				var ms := int(FileAccess.get_modified_time(f))
-				if ms > l_ms:
-					l_ms = ms
-					l_file = f
+				l_file = f
+			# 与构建时同一套判据: 比内容指纹, 不比 mtime。
+			var now := GDExtensionStampTool.compute(src_dir, tgt, cmake_abs)
+			var stamped := GDExtensionStampTool.read(l_file) if l_file != "" else ""
 			per_target.append({
 				"target": tgt, "plugin": String(p["plugin"]),
-				"stale": s_ms > 0 and l_ms > 0 and s_ms > l_ms,
-				"source_ms": s_ms, "lib_ms": l_ms, "lib": l_file,
+				"stale": l_file != "" and now != "" and now != stamped,
+				"has_lib": l_file != "",
+				"has_stamp": stamped != "",
+				"stamp_match": stamped != "" and stamped == now,
+				"lib": l_file,
 			})
-	# 全局值 = 各 target 的汇总; "需要重编"= 有任一个 target 旧了(不是拿全局最大源码去比全局最小产物)。
-	var src_ms := 0
-	var lib_ms := 0
+	# 全局值 = 各 target 的汇总; "需要重编"= 有任一个 target 内容对不上(不是拿全局最大源码去比全局最小产物)。
 	var lib := ""
 	var any_stale := false
+	var any_src := false
 	for t in per_target:
-		src_ms = maxi(src_ms, int(t["source_ms"]))
 		any_stale = any_stale or bool(t["stale"])
-		if int(t["lib_ms"]) > lib_ms:
-			lib_ms = int(t["lib_ms"])
+		any_src = any_src or bool(t["has_lib"])
+		if lib == "":
 			lib = String(t["lib"])
 	return {
 		"targets": per_target,
-		"source_ms": src_ms,
-		"lib_ms": lib_ms,
 		"lib": lib,
-		"has_native": src_ms > 0,
+		"has_native": any_src,
 		# 没有原生源码(纯 GDScript 项目)或还没编过产物时不算 stale, 免得误报
 		"stale": any_stale,
 	}
@@ -324,6 +327,10 @@ func _summary_write(text: String) -> void:
 			_log_raw(line)
 
 func _finish() -> void:
+	# 链接器的中间产物(导入库/模块定义)在任何退出口都不该留在发布目录:
+	# 跳过编译的分支不会走到终清, 失败分支更是直接返回 —— 统一放到这里最稳。
+	if not _touched.is_empty() and _deploy != null:
+		_deploy._drop_linker_junk(_touched)
 	var tail := "━ 完成(共 %d 行输出, 日志: res://.godot/gdextension_build/build.log) ━" % _lines.size()
 	_log(tail)
 	_state_write("done")

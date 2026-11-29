@@ -7,6 +7,11 @@ extends RefCounted
 ## 约束 1: 必须 extends RefCounted —— EditorScriptMenuTool 会把 extends…
 
 var _host   # GDExtensionRebuild 实例
+## 本次部署是否真的拿到了新库(直接改名 / 实盘兜底都算)。
+## 只给 _stamp 用: 没拿到新库时绝不能改写指纹 —— 那等于把旧产物盖章成新的。
+## 实测踩过: 一次被杀掉的编译留下一份更新的直出名库, 后续构建 make 认为无需重链,
+## 部署回退到旧的规范名文件, 却照样把新指纹写了上去, 于是旧库被永久当成新鲜。
+var _produced := false
 var _probe: GDExtensionProbeTool   # 规范名/架构/声明解析等只读探测
 
 ## 部署: 默认名直出 → 实盘最新非常规名动态库 → 已存在规范名, 三级判定后统一**改名**为规范名
@@ -17,6 +22,7 @@ func _deploy(target_res: String, info: Dictionary, type: String, arch: String,
 		out_dir = String(info.get("out_dirs", [])[0])
 	var target := tgt if tgt != "" else String(info.get("target", ""))
 	var canonical := _probe._canonical_file(target, type, arch)
+	_produced = false
 	var actual := ""
 	var direct := _probe._default_out_file(target)   # CMake 默认直出名(刚链接, mtime 最新, 内容必然新鲜)
 	# 已知命名集合 = 默认名 + 本目标全部 类型×架构 规范名: 都是"声明/最终形态"文件,
@@ -26,12 +32,19 @@ func _deploy(target_res: String, info: Dictionary, type: String, arch: String,
 	for t in GDExtensionProbeTool.GDEXT_TYPES:
 		for a in GDExtensionProbeTool.GDEXT_ARCHS:
 			known.append(_probe._canonical_file(target, t, a))
-	# 默认名命中须是"本次链接"的产物(mtime ≥ 本次编译启动): 编译器直出名与本工具约定不符时
-	var direct_fresh := false
-	if direct != "" and FileAccess.file_exists(String(out_dir).path_join(direct)):
-		direct_fresh = FileAccess.get_modified_time(String(out_dir).path_join(direct)) + 5.0 >= _host._build_started_unix
-	if direct_fresh:
-		# 默认名存在 → 本次链接产物, 强制改名归位(覆盖可能残留的旧规范名, 杜绝陈旧命中)
+	# 默认名存在即可用, **不再要求它是"本次链接"的**(以前靠 mtime ≥ 编译启动来判断)。
+	# 为什么不看 mtime: make 判断"库比 .o 新"就不重链, 这是完全正常的增量行为 ——
+	# 此时盘上那个库确实就是当前代码的产物。指纹早在上一步就判过"该不该编",
+	# 这里再审一次 mtime 只会造成"编译成功但部署失败"(实测: 删掉规范名后又点构建,
+	# make 不重链 → 默认名文件不是本次时间戳 → 找不到产物 → 报部署失败)。
+	# 唯一还需要 mtime 的地方是区分"刚链出来"与"上次留下的", 那只影响日志措辞。
+	var direct_path := "" if direct == "" else String(out_dir).path_join(direct)
+	if direct_path != "" and FileAccess.file_exists(direct_path):
+		_produced = true
+		var direct_fresh: bool = FileAccess.get_modified_time(direct_path) + 5.0 >= float(_host._build_started_unix)
+		if not direct_fresh:
+			_host._log("默认名产物是上一次链接留下的(make 判定无需重链, 属增量正常行为): ", direct)
+		# 默认名存在 → 强制改名归位(覆盖可能残留的旧规范名, 杜绝陈旧命中)
 		if _rename_lib(out_dir, direct, canonical):
 			_host._log("产物规范命名: ", direct, " → ", canonical)
 			actual = canonical
@@ -42,6 +55,7 @@ func _deploy(target_res: String, info: Dictionary, type: String, arch: String,
 		# 默认名缺失/非本次产物 → 先实盘取本目标"最新"的非常规名动态库(刚链接完, 最新即本次
 		actual = _probe._scan_dynamic_libs(out_dir, target, known)
 		if actual != "":
+			_produced = true
 			_host._log("规范名产物未直出, 实盘取最新动态库: ", actual)
 		elif FileAccess.file_exists(_host._abs(target_res)):
 			actual = canonical   # 直出名即规范名(CMake 钉了 OUTPUT_NAME)
@@ -56,62 +70,58 @@ func _deploy(target_res: String, info: Dictionary, type: String, arch: String,
 	_host._log("产物已就位: ", _probe._abs_to_res(out_dir).path_join(actual))
 	return actual
 
-## 源码/构建配置都没变 → 本次可**完全跳过编译**。
+## 产物是否"就是当前这份内容编出来的" —— 只比内容指纹, 不比任何时间戳。
+##
+## 为什么不比时间戳: 产物/源码的 mtime 答不出"代码变没变"。git checkout 会把所有文件时间
+## 刷新一遍, 拷贝、还原、部署也会; 而"本项目有没有构建缓存"答的是"这个项目编过没有"。
+## 取决于这些, 就会出现"三个项目同一份源码各编一遍"(实测编出的 .obj 逐字节相同)。
+##
+## 指纹记在产物旁边(addons/<插件>/Native/<产物>.buildinfo), 而该目录在多个项目里往往是
+## **同一个物理目录**(junction) —— 于是 A 项目编过, B 项目打开就是新鲜的, 不必再编。
 func _up_to_date(target_res: String, out_dir: String, tgt: String, arch := "") -> bool:
-	if not FileAccess.file_exists(_host._abs(target_res)):
+	var art: String = _host._abs(target_res)
+	if not FileAccess.file_exists(art):
 		return false
 	# 已部署的规范名产物必须是本架构: 共享输出目录下曾出现"arm64 名字里装 x86_64 代码",
-	# 那种文件时间再新也不能当可用产物复用。arch 为空(调用方未给)时不判。
+	# 那种文件再新鲜也不能当可用产物复用。arch 为空(调用方未给)时不判。
 	if arch != "":
-		var real := _probe._binary_archs(_host._abs(target_res))
+		var real := _probe._binary_archs(art)
 		if not real.is_empty() and not real.has(arch):
 			_host._log("已部署产物实际架构是 %s(非 %s), 判定失效并重新构建: %s" % [", ".join(real), arch, target_res])
 			return false
-	var deployed: int = int(FileAccess.get_modified_time(_host._abs(target_res)))
-	# 源码(含 .h)比产物新 → 必须重编。
-	if GDExtensionProbeTool._native_src_mtime(PackedStringArray([".cpp", ".h", ".hpp", ".c"]), tgt) > deployed:
+	var src_dir := GDExtensionProbeTool._native_src_dir_of(tgt)
+	if src_dir == "":
+		return false   # 查不到源码就无从证明新鲜, 宁可编一次
+	var stamped := GDExtensionStampTool.read(art)
+	if stamped == "":
+		_host._log("产物没有构建指纹(尚未用本工具编译, 或指纹被删), 重编一次建立基线: ", target_res)
 		return false
-	# 生成的构建配置变过(换模板/加插件/改参数) → 也要重配+重编。
-	# 必须连 generated/*_sources.cmake 一起比: 增删一个 .cpp 只会重写源清单,
-	# CMakeLists.txt 一个字节都不动 —— 只看它的话，删掉的代码会一直留在库里。
-	var zone := GDExtensionProbeTool.BUILD_ZONE
-	var cfgs: Array[String] = [zone + "/CMakeLists.txt"]
-	for f in FileTool.list_files(_host._abs(zone + "/generated"), PackedStringArray([".cmake", ".cpp"])):
-		cfgs.append(FileTool.abs_to_res(f))
-	for cfg in cfgs:
-		if FileAccess.file_exists(cfg) and int(FileAccess.get_modified_time(cfg)) > deployed:
-			return false
+	var now := GDExtensionStampTool.compute(src_dir, tgt, _cmake_abs())
+	if now == "":
+		return false
+	if now != stamped:
+		_host._log("源码/编译参数/godot-cpp 构建脚本已变, 需要重编: ", target_res)
+		return false
 	return true
 
-## 输出目录里是否已有一个"比已部署库新、且不比源码旧"的产物 —— 即上次编译完成但没部署。
-func _artifact_ready(info: Dictionary, type: String, arch: String, target_res: String,
-		out_dir_override := "", tgt := "") -> bool:
-	var out_dirs: Array = info.get("out_dirs", [])
-	var target := tgt if tgt != "" else String(info.get("target", ""))
-	var out_dir := out_dir_override
-	if out_dir == "" and not out_dirs.is_empty():
-		out_dir = String(out_dirs[0])
-	if out_dir == "" or target == "":
-		return false
-	var deployed_ms := 0
-	if FileAccess.file_exists(_host._abs(target_res)):
-		deployed_ms = int(FileAccess.get_modified_time(_host._abs(target_res)))
-	# 同上: 只看本 target 的源码, 否则别的插件改一行就会让这里误判"产物过期"。
-	var src_ms := GDExtensionProbeTool._native_src_mtime(PackedStringArray([".cpp", ".h", ".hpp", ".c"]), tgt)
-	var best := 0
-	for cand in [_probe._default_out_file(target), _probe._canonical_file(target, type, arch)]:
-		if cand == "":
-			continue
-		var p := out_dir.path_join(cand)
-		if not FileAccess.file_exists(p):
-			continue
-		# 共享输出目录: 直出库文件名不带架构, 另一架构的编译会把它覆盖成本架构以外的代码。
-		# 只比时间会把那份当成"上次编译好没部署"的产物, 故按内容确认。
-		var real := _probe._binary_archs(p)
-		if not real.is_empty() and not real.has(arch):
-			continue
-		best = maxi(best, int(FileAccess.get_modified_time(p)))
-	return best > 0 and best > deployed_ms and best >= src_ms
+## 部署完成后重写指纹(只在这一步之后, 才能保证"有指纹 == 产物确实是这份内容编的")。
+func _stamp(target_res: String, tgt: String) -> void:
+	var art: String = _host._abs(target_res)
+	var src_dir := GDExtensionProbeTool._native_src_dir_of(tgt)
+	if src_dir == "":
+		return
+	var fp := GDExtensionStampTool.compute(src_dir, tgt, _cmake_abs())
+	# 只有"这次真的产出了新库"才盖章。否则(编译被跳过、或产物回退到上次的规范名文件)
+	# 把这次的指纹写上去, 等于给旧二进制发新身份证 —— 之后它对任何内容都判"新鲜"。
+	if not _produced:
+		return
+	# 内容没变就不重写: 否则每次点构建都会刷新 sidecar 的 mtime, 白白制造"有变化"的假象。
+	if fp == "" or fp == GDExtensionStampTool.read(art):
+		return
+	if GDExtensionStampTool.write(art, fp, String(Engine.get_version_info().get("string", ""))):
+		_host._log("构建指纹已更新: ", art.get_file() + GDExtensionStampTool.SUFFIX)
+	else:
+		_host._log("警告: 构建指纹写入失败(下次会再编一遍): ", art.get_file() + GDExtensionStampTool.SUFFIX)
 
 ## 同目录改名。
 func _rename_lib(dir_path: String, from_file: String, to_file: String) -> bool:
@@ -120,10 +130,14 @@ func _rename_lib(dir_path: String, from_file: String, to_file: String) -> bool:
 	if from_abs == to_abs:
 		return true
 	if FileAccess.file_exists(to_abs) and DirAccess.remove_absolute(to_abs) != OK:
+		# 被编辑器锁着(已加载的 dll 在 Windows 上删不掉): 旁置一份再覆盖。
+		# 只有一份旧产物值得留(回滚用), 但旁置文件名带 ticks 各不相同, 会越攒越多 ——
+		# 所以旁置前先把同类旧副本清掉, 保证这类文件永远最多 1 个。
+		_drop_old_aside(to_abs)
 		var aside := "%s.old.%d" % [to_abs, Time.get_ticks_usec()]
 		if DirAccess.rename_absolute(to_abs, aside) != OK:
 			return false   # 连重命名都不行: 调用方回退到"按实盘名部署 + 改写声明"
-		_host._log("旧产物被占用, 已旁置: ", aside.get_file(), "(下次构建时清理)")
+		_host._log("旧产物被占用, 已旁置: ", aside.get_file(), "(下次部署时替换)")
 	return DirAccess.rename_absolute(from_abs, to_abs) == OK
 
 ## 共享输出目录里的同名直出库若是别的架构(上一轮编译刚覆盖), 删掉它再编 ——
@@ -365,3 +379,61 @@ func _cleanup_native(native_dir: String, keep: PackedStringArray) -> void:
 	dir.list_dir_end()
 	if removed > 0:
 		_host._log("Native 仅保留 CMake 声明的各平台产物, 已清理 ", removed, " 项。")
+
+## 指纹要读的构建配置**文件**。
+## 必须是文件而不是目录: compute() 对不存在的路径会静默返回空的编译参数段,
+## 于是"编译参数改了也不重编"(实测踩过, 因为两个调用点各自拼路径、其中一个传了目录)。
+func _cmake_abs() -> String:
+	return GDExtensionProbeTool.static_abs(GDExtensionProbeTool.BUILD_ZONE).path_join("CMakeLists.txt")
+
+## 清掉 <库名>.old.* 里除"最新一份"之外的副本。
+## why: 旁置名带 ticks 永不重复, 不做这一步就会在 Native/ 里越攒越多
+## (实测攒下 4 个 1.6 MB 的副本); 留最新的一个够回滚, 多一个都不值。
+func _drop_old_aside(base_abs: String) -> void:
+	var dir_path := base_abs.get_base_dir()
+	var prefix := base_abs.get_file() + ".old."
+	var dir := DirAccess.open(dir_path)
+	if dir == null:
+		return
+	var found: Array[String] = []
+	dir.list_dir_begin()
+	var e := dir.get_next()
+	while e != "":
+		if not dir.current_is_dir() and e.begins_with(prefix):
+			found.append(e)
+		e = dir.get_next()
+	dir.list_dir_end()
+	if found.size() <= 1:
+		return
+	found.sort()
+	# 带 ticks 的名字按字典序即为时间序, 保留最后一个(= 最新)
+	for i in found.size() - 1:
+		dir.remove(found[i])
+
+## 删掉链接器留下的中间产物: 导入库(.dll.a/.lib/.a)与模块定义(.def)。
+## 它们既不是 .gdextension 声明的东西, 也不是运行时要加载的文件, 留在发布目录里
+## 只会让"这个目录该有什么"变得没法一眼判断(还被 git 当成未跟踪文件)。
+## 独立成一次(而不是并进 _final_cleanup): 跳过编译的分支不调终清, 那里也会留下残留。
+func _drop_linker_junk(targets: Array) -> void:
+	var seen := {}
+	for tg in targets:
+		var target := String(tg.get("target", ""))
+		var native_dir := String(tg.get("out_dir", ""))
+		if target == "" or native_dir == "" or seen.has(native_dir):
+			continue
+		seen[native_dir] = true
+		var dir := DirAccess.open(native_dir)
+		if dir == null:
+			continue
+		dir.include_hidden = true
+		dir.list_dir_begin()
+		var e := dir.get_next()
+		while e != "":
+			var low := e.to_lower()
+			var junk := low.ends_with(".dll.a") or low.ends_with(".lib") \
+					or low.ends_with(".def") or low == "lib%s.a" % target
+			if not dir.current_is_dir() and junk:
+				if dir.remove(e) == OK:
+					_host._log("清理链接中间产物: ", e)
+			e = dir.get_next()
+		dir.list_dir_end()

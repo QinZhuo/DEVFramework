@@ -228,10 +228,63 @@ func test_build_guard_is_shared() -> void:
 
 ## 构建新鲜度必须看 generated/*_sources.cmake —— 增删一个 .cpp 只重写源清单,
 ## CMakeLists.txt 一个字节都不动, 只看它会漏判(删掉的代码会一直留在库里)。
-func test_up_to_date_sees_generated_sources() -> void:
+## 新鲜度只看内容: 判据里不能出现任何时间戳/本项目缓存的存在性。
+func test_freshness_is_content_based() -> void:
 	var text: String = FileAccess.get_file_as_string("res://addons/DEVFramework/Core/Editor/Generate/GDExtensionDeployTool.gd")
-	assert_true(text.contains("generated"), "_up_to_date 必须把 generated/ 纳入比较")
-	assert_true(text.contains("list_files"), "要枚举 generated 目录而不是只比一个固定文件")
+	var fn_start := text.find("func _up_to_date")
+	assert_true(fn_start >= 0, "必须存在 _up_to_date")
+	var fn_end := text.find("\nfunc ", fn_start + 10)
+	var body: String = text.substr(fn_start, fn_end - fn_start)
+	assert_true(body.contains("GDExtensionStampTool.compute"), "_up_to_date 必须比内容指纹")
+	assert_true(not body.contains("get_modified_time"), "_up_to_date 不能比 mtime: 拷贝/checkout 都会改它")
+	assert_true(not body.contains("generated"), "_up_to_date 不该再枚举生成的配置(mtime 判据已废弃)")
+
+## 指纹只由"内容"决定: 同一份源码 + 同一套编译参数, 在不同项目里必须算出同一个值。
+## 这条用例的真实价值: 三个项目共用 junction 进来的同一份 C++ 时, 不该各编一遍。
+func test_stamp_ignores_project_paths() -> void:
+	var cmake_abs := "user://stamp_probe/CMakeLists.txt"
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path("user://stamp_probe"))
+	var proj := ProjectSettings.globalize_path("user://stamp_probe").replace("\\", "/").trim_suffix("/")
+	var text := "".join([
+		"cmake_minimum_required(VERSION 3.17)\n",
+		"set(DEV_PROJECT_ROOT \"%s\" CACHE PATH \"r\")\n" % proj,
+		"add_compile_options(-ffile-prefix-map=%s=/build)\n" % proj,
+		"add_compile_options(-msse4.2 -mpopcnt)\n",
+		"# ---- probe ----\n",
+		"target_compile_options(probe PRIVATE -ffile-prefix-map=%s=/build)\n" % proj,
+	])
+	assert_true(FileTool.write_text(cmake_abs, text) == OK, "写测试用 CMakeLists")
+	var flag: String = GDExtensionStampTool.flag_text(ProjectSettings.globalize_path(cmake_abs), "probe")
+	assert_true(flag.contains("<PATH>"), "项目绝对路径必须被抹成占位符, 否则同一份代码在不同项目哈希不同")
+	assert_true(not flag.contains(proj), "抹平后不应残留项目路径")
+	assert_true(flag.contains("-msse4.2"), "真正的编译选项必须进指纹")
+	assert_true(not flag.contains("DEV_PROJECT_ROOT"), "输出目录/项目根与产物内容无关, 不进指纹")
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(cmake_abs))
+
+## 增量正确性: 改一个字节就必须换指纹, 并据此触发重编。
+func test_stamp_reacts_to_source_bytes() -> void:
+	var dir := "user://stamp_src"
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(dir))
+	var f := dir + "/a.cpp"
+	FileTool.write_text(f, "int a() { return 1; }\n")
+	var cmake_abs := "user://stamp_probe2/CMakeLists.txt"
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path("user://stamp_probe2"))
+	FileTool.write_text(cmake_abs, "add_compile_options(-O3)\n")
+	var abs_src := ProjectSettings.globalize_path(dir)
+	var abs_cmake := ProjectSettings.globalize_path(cmake_abs)
+	var f1: String = GDExtensionStampTool.compute(abs_src, "t", abs_cmake)
+	assert_true(f1 != "", "指纹必须算得出来")
+	# 只改内容、不动文件名
+	FileTool.write_text(f, "int a() { return 2; }\n")
+	var f2: String = GDExtensionStampTool.compute(abs_src, "t", abs_cmake)
+	assert_true(f1 != f2, "源码内容变化必须改变指纹")
+	# 只改编译参数
+	FileTool.write_text(cmake_abs, "add_compile_options(-O2)\n")
+	var f3: String = GDExtensionStampTool.compute(abs_src, "t", abs_cmake)
+	assert_true(f2 != f3, "编译参数变化必须改变指纹")
+	DirAccess.remove_absolute(abs_src.path_join("a.cpp"))
+	DirAccess.remove_absolute(abs_cmake)
+	assert_true(GDExtensionStampTool.compute(abs_src, "t", abs_cmake) == "", "没有源码时算不出指纹(调用方据此重编)")
 
 
 func _write(path: String, text: String) -> void:
