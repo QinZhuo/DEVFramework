@@ -20,10 +20,11 @@ const HARD_TIMEOUT_SETTING := "dev_framework/test/hard_timeout_sec"
 const DEFAULT_HARD_TIMEOUT_SEC := 1800
 ## 设置 <=0 时退化为这个值(24 小时): 免得 deadline 落在过去, 一开跑就判中止。
 const NO_LIMIT_MS := 86400000
-## 选择器里的慢用例开关: all=只跑快用例 / all+slow=全跑 / slow=只跑慢用例。
-const SELECTOR_ALL := "all"
-const SELECTOR_ALL_SLOW := "all+slow"
+## 选择器里的慢用例开关: fast(默认)=只跑快用例 / slow=只跑慢用例 / all=全跑。
+## 别把 all 想成"快用例" —— all 就是字面意义的全部; 只要快用例请用 fast 或不传。
+const SELECTOR_FAST := "fast"
 const SELECTOR_SLOW := "slow"
+const SELECTOR_ALL := "all"
 
 static func hard_timeout_ms() -> int:
 	var sec := int(ProjectSettings.get_setting(HARD_TIMEOUT_SETTING, DEFAULT_HARD_TIMEOUT_SEC))
@@ -90,10 +91,8 @@ static func _run_all(script: String, mode: String, logger: Object) -> Dictionary
 		return await _run_inline(script, mode, logger, deadline)
 
 	var lowered := script.strip_edges().to_lower()
-	var run_all_mode := lowered == SELECTOR_ALL
-	var only_slow := lowered == SELECTOR_SLOW
-	var include_slow := lowered == SELECTOR_ALL_SLOW
-	var selector := "" if run_all_mode or only_slow or include_slow else script
+	var whole_set := lowered == SELECTOR_FAST or lowered == SELECTOR_SLOW or lowered == SELECTOR_ALL
+	var selector := "" if whole_set else script
 	var slow_filter := slow_filter_of(script)
 	var case_paths: Array = []
 	_collect_cases(TESTS_DIR, case_paths)
@@ -143,7 +142,7 @@ static func _run_all(script: String, mode: String, logger: Object) -> Dictionary
 			PerfTool.fmt_ms(float(est["ms"])),
 			(float(elapsed) - float(est["ms"])) / maxf(float(est["ms"]), 1.0) * 100.0]
 	if not (acc["slow"] as Array).is_empty():
-		text += "\n[慢用例] 本轮跳过 %d 个慢用例(all 默认只跑快用例): 用 script=\"slow\" 只跑它们, 或 \"all+slow\" 全跑。" % (acc["slow"] as Array).size()
+		text += "\n[慢用例] 本轮跳过 %d 个慢用例(默认 fast 只跑快用例): 用 script=\"slow\" 只跑它们, 或 \"all\" 全跑。" % (acc["slow"] as Array).size()
 		for s in acc["slow"]:
 			text += "\n  SLOW %s" % str((s as Dictionary).get("case", ""))
 	var summary := _summary(acc, script, mode, text)
@@ -358,7 +357,7 @@ static func _no_case_summary(acc: Dictionary, script_label: String, mode: String
 		var slow: Array = acc.get("slow", [])
 		if not slow.is_empty():
 			# 全被慢用例过滤掉 ≠ 选择器打错: 直接告诉人该用什么选择器, 别让人去查脚本名。
-			acc["failures"].append("没有可执行的快用例（选择器 '%s'，模式 %s）—— 跳过 %d 个慢用例, 用 script=\"slow\" 或 \"all+slow\" 运行" % [
+			acc["failures"].append("没有可执行的快用例（选择器 '%s'，模式 %s）—— 跳过 %d 个慢用例, 用 script=\"slow\" 或 \"all\" 运行" % [
 				script_label, mode, slow.size()])
 		else:
 			acc["failures"].append("没有可执行的测试用例（选择器 '%s'，模式 %s）—— 检查脚本名/进程模式/解析错误" % [
@@ -448,12 +447,12 @@ static func _error_result(msg: String, script_label: String, mode: String) -> Di
 		"text": "测试结果[v2|%s]: %s" % [_mode_label(mode), msg],
 	}
 
-## 选择器 → 慢用例过滤口径(纯函数, 便于用例钉住): all→exclude / slow→only / 其它→include。
+## 选择器 → 慢用例过滤口径(纯函数, 便于用例钉住): 空/fast→exclude / slow→only / all→include / 其它→include。
 ## **显式点名必须是 include**: 早先默认 exclude 时, script="test_game_replay" 被静默挡掉,
 ## 结果跑的是同名前缀的 *_env* 脚本 —— 3 项 698ms 就"全绿"了, 是最容易骗过人的假通过。
 static func slow_filter_of(selector: String) -> String:
 	var lowered := selector.strip_edges().to_lower()
-	if lowered == SELECTOR_ALL:
+	if lowered == "" or lowered == SELECTOR_FAST:
 		return "exclude"
 	if lowered == SELECTOR_SLOW:
 		return "only"
@@ -461,10 +460,10 @@ static func slow_filter_of(selector: String) -> String:
 
 
 ## 慢用例过滤口径(纯函数, 便于用例直接钉住): "" = 照跑, 否则返回"被慢用例过滤跳过"的原因。
-## [param filter] exclude(all: 只跑快用例) / only(slow: 只跑慢用例) / include(all+slow: 全跑)。
+## [param filter] exclude(fast/默认: 只跑快用例) / only(slow: 只跑慢用例) / include(all: 全跑)。
 static func slow_skip_reason(is_slow: bool, filter: String) -> String:
 	if is_slow and filter == "exclude":
-		return "慢用例(分钟级): all 默认跳过, 用 script=\"slow\" 或 \"all+slow\" 显式运行"
+		return "慢用例(分钟级): 默认 fast 跳过, 用 script=\"slow\" 或 \"all\" 显式运行"
 	return ""
 
 

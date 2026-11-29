@@ -2,7 +2,7 @@ extends TestCase
 
 ## 运行器「慢用例选择 + 硬超时中止」口径的回归。
 ##
-## 为什么锁: ①慢用例能占掉一次全量八成时间, all 必须默认跳过它们(否则又回到「跑不完」);
+## 为什么锁: ①慢用例能占掉一次全量八成时间, 默认(fast)必须跳过它们(否则又回到「跑不完」);
 ## ②硬超时到点时, 没跑过的方法要记 not_run 而不是 FAIL —— 判失败会让人去查从没执行过的代码。
 
 const TestRunner := preload("res://addons/DEVFramework/Test/TestRunner.gd")
@@ -12,19 +12,20 @@ const JobTool := preload("res://addons/DEVFramework/Core/Tool/JobTool.gd")
 ## 选择器 → 过滤口径: 显式点名必须 include(早先默认 exclude 时, 跑 test_game_replay 实际跑的是
 ## 同名前缀的 *_env*, 3 项 698ms 就"全绿"—— 假通过比失败更难发现)。
 func test_selector_maps_to_filter() -> void:
-	assert_eq(TestRunner.slow_filter_of("all"), "exclude", "all 只跑快用例")
-	assert_eq(TestRunner.slow_filter_of("ALL"), "exclude", "选择器大小写不敏感")
+	assert_eq(TestRunner.slow_filter_of(""), "exclude", "不传选择器 = 默认 fast, 只跑快用例")
+	assert_eq(TestRunner.slow_filter_of("fast"), "exclude", "fast 只跑快用例")
+	assert_eq(TestRunner.slow_filter_of("FAST"), "exclude", "选择器大小写不敏感")
 	assert_eq(TestRunner.slow_filter_of("slow"), "only", "slow 只跑慢用例")
-	assert_eq(TestRunner.slow_filter_of("all+slow"), "include", "all+slow 全跑")
+	assert_eq(TestRunner.slow_filter_of("all"), "include", "all = 快+慢全跑(不是\"全部快用例\")")
 	assert_eq(TestRunner.slow_filter_of("test_game_replay"), "include", "显式点名必须照跑, 不能被慢用例过滤拦掉")
 	assert_eq(TestRunner.slow_filter_of("cross,test_replay_matches"), "include", "逗号多选同理")
 
 
 func test_slow_filter_semantics() -> void:
-	assert_ne(TestRunner.slow_skip_reason(true, "exclude"), "", "all(exclude) 必须跳过慢用例")
+	assert_ne(TestRunner.slow_skip_reason(true, "exclude"), "", "fast(exclude) 必须跳过慢用例")
 	assert_eq(TestRunner.slow_skip_reason(false, "exclude"), "", "快用例不受慢用例过滤影响")
 	assert_eq(TestRunner.slow_skip_reason(true, "only"), "", "script=slow 时慢用例照跑")
-	assert_eq(TestRunner.slow_skip_reason(true, "include"), "", "all+slow 时慢用例照跑")
+	assert_eq(TestRunner.slow_skip_reason(true, "include"), "", "script=all 时慢用例照跑")
 
 
 ## 整轮硬超时必须与 job 判死解耦: 复用同一条常量正是「12 分钟全量永远跑不完」的根因。

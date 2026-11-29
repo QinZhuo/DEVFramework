@@ -120,7 +120,7 @@ const BUILTIN_TESTS := """# run_tests: 默认在独立子进程里跑
 ## 慢用例
 
 - 用例覆写 `is_slow() -> true` 标记分钟级用例(整场回放/实战对拍)。
-- `script="all"` 只跑快用例, `"slow"` 只跑慢用例, `"all+slow"` 全跑; 显式点名(`script="test_game_replay"`)不受影响。
+- 选择器: `"fast"`(默认, 同不传)=只跑快用例, `"slow"`=只跑慢用例, `"all"`=快+慢全跑; 显式点名(`script="test_game_replay"`)一律照跑, 不受慢用例过滤影响。
 - 被跳过的慢用例在结果里单独列出(`SLOW` 段), 不算跳过也不算失败。
 
 ## 报告
