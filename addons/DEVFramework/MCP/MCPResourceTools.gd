@@ -37,9 +37,10 @@ static func register(add_tool: Callable) -> void:
 		_handle_project_setting)
 
 	add_tool.call("save",
-		"保存当前场景或全部已打开场景 + 项目设置。scope=scene(默认)只存当前编辑场景; scope=all 存全部场景并写 project.godot。'只存当前场景'与'存全部'是同一个问题的两个取值, 分成两个工具会让人赌'没有别的场景是脏的'。",
+		"保存当前场景或全部已打开场景 + 项目设置。scope=scene(默认)只存当前编辑场景; scope=all 存全部场景并写 project.godot。'只存当前场景'与'存全部'是同一个问题的两个取值, 分成两个工具会让人赌'没有别的场景是脏的'。**存的是编辑器当前的场景** —— 多调用方共用一个编辑器时, 别人一次 open_scene 就会把它换掉, 故建议带 path 做前置校验。",
 		{"type": "object", "properties": {
 			"scope": {"type": "string", "enum": ["scene", "all"], "description": "保存范围, 默认 scene=当前编辑场景; all=全部已打开场景 + 项目设置"},
+			"path": {"type": "string", "description": "scope=scene 的可选前置条件: 你以为当前编辑的是哪个场景(res://)。与编辑器实际场景不一致时**不做任何保存**并返回 error_category=conflict(带 scene_current), 避免把别人的场景当成自己的存下去。"},
 		}},
 		_handle_save)
 
@@ -155,6 +156,14 @@ static func _handle_save(args: Dictionary) -> Dictionary:
 		return MCPResult.fail("未知的 scope: '%s'(只能是 scene 或 all)" % scope)
 	if not Engine.is_editor_hint():
 		return MCPResult.fail("仅在编辑器模式可用(保存的是编辑器里打开的场景)")
+	# 保存的是"编辑器当前场景"这个全局资源: 先校验它还是不是调用方以为的那个, 再动手。
+	var expect := VariantTool.get_string(args, "path", "").strip_edges()
+	if not expect.is_empty():
+		if scope != "scene":
+			return MCPResult.fail("path 只对 scope=scene 有意义(scope=all 保存所有已打开场景, 不接受单一目标)")
+		var drift := MCPEditorEnv.scene_guard(expect)
+		if not drift.is_empty():
+			return drift
 	if scope == "scene":
 		var root := EditorInterface.get_edited_scene_root()
 		if root == null:

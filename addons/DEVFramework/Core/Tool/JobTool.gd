@@ -22,13 +22,32 @@ static var _seq := 0
 ## 当前正在跑的 job(同一时刻只允许一个: 长任务通常改共享状态, 并发会互相污染)
 static var _active := ""
 
-## 启动任务并**立即返回**快照。
+## 启动任务并**立即返回**快照(刻意不含 await: 老调用点不必改写)。
+## 已有任务在跑时**不启动**, 回别人的快照并标 started_now=false —— 免得调用方把别人的结果
+## 当成自己的(那是最难查的误判)。要排队请用 start_or_queue()。
 static func start(key: String, work: Callable) -> Dictionary:
 	if _active != "":
-		var running := status(_active)
-		running["already_running"] = true
-		running["hint"] = "已有任务在跑(%s), 这是它的快照; 用 job_wait 轮询而不是重复启动" % str(running.get("key", ""))
-		return running
+		return _already_running_snapshot("已有任务在跑(%s)。**本次没有启动你的任务**, 上面是它的快照。" % str(status(_active).get("key", "")))
+	return _launch(key, work)
+
+
+## 排队启动: queue_wait_ms>0 且已有任务在跑时, 先等它结束(最多这么久)再启动自己的。
+## 多调用方共用同一实例时, "第二个人的测试"才不会变成"第一个人的 job 快照"。
+## 含 await ⇒ **调用方必须 await**; 不需要排队的普通启动请用 start()(它不是协程)。
+static func start_or_queue(key: String, work: Callable, queue_wait_ms: int) -> Dictionary:
+	if _active != "" and queue_wait_ms > 0:
+		var deadline := Time.get_ticks_msec() + queue_wait_ms
+		while _active != "" and Time.get_ticks_msec() < deadline:
+			await Engine.get_main_loop().process_frame
+		if _active != "":
+			var busy := _already_running_snapshot("排队等了 %dms 仍未轮到(前一个任务还在跑), 本次没有启动你的任务。" % queue_wait_ms)
+			busy["queued"] = true
+			return busy
+	return start(key, work)
+
+
+## 真正建 job 并推到下一帧执行。start / start_or_queue 共用, 免得两处各写一份建表逻辑。
+static func _launch(key: String, work: Callable) -> Dictionary:
 	_seq += 1
 	# 带进程标识: 编辑器与游戏进程各自独立计数, 都从 job_1 开始 ⇒ 撞号时
 	var id := "%s_job_%d" % [_proc_tag(), _seq]
@@ -44,7 +63,20 @@ static func start(key: String, work: Callable) -> Dictionary:
 	var starter := func() -> void: _run(id, work)
 	# 用 Callable.call_deferred（Godot 的"下一帧空闲"原语），而不是 0 秒 SceneTreeTimer：
 	starter.call_deferred()
-	return status(id)
+	var snap := status(id)
+	# 与 _already_running_snapshot 对称: 调用方只认这一个字段就知道"这次到底跑没跑我的任务"。
+	snap["started_now"] = true
+	return snap
+
+
+## "已有任务在跑"的统一返回。核心是 started_now=false: 否则调用方会把别人的 job_id 当成这次的结果。
+static func _already_running_snapshot(prefix: String) -> Dictionary:
+	var running := status(_active)
+	running["already_running"] = true
+	running["started_now"] = false
+	running["hint"] = prefix + " 要排队请带 queue=true 重新调用; 要读它的结果用 job_wait(job_id=\"%s\")。" % str(running.get("job_id", ""))
+	return running
+
 
 ## 等任务结束(最多 wait_ms)。
 static func wait(job_id: String, wait_ms := DEFAULT_WAIT_MS) -> Dictionary:

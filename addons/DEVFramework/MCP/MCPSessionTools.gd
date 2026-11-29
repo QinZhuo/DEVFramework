@@ -27,11 +27,12 @@ static func tools() -> Array:
 	return [
 		{
 			"name": "run_tests",
-			"desc": "运行单元测试(Scripts/Test/ 下 extends TestCase, test_ 方法自动发现)。script 必填: 脚本名子串 / 'all'=全量 / 内联 GDScript 源码(不落盘)。process 必填: editor|game|both。**长任务**: wait_sec 默认 5, 超窗口返回 {job_id, running:true}, 用 job_wait 继续等; 建议 wait_sec=0~5 避免客户端 30s 超时丢 job_id。详见 resources: devframework://docs/run_tests",
+			"desc": "运行单元测试(Scripts/Test/ 下 extends TestCase, test_ 方法自动发现)。script 必填: 脚本名子串 / 'all'=全量 / 内联 GDScript 源码(不落盘)。process 必填: editor|game|both。**长任务**: wait_sec 默认 5, 超窗口返回 {job_id, running:true}, 用 job_wait 继续等; 建议 wait_sec=0~5 避免客户端 30s 超时丢 job_id。**单实例同一时刻只跑一个测试**: 别人在跑时用 queue=true 排队, 否则你拿到的是别人的快照(started_now=false)。详见 resources: devframework://docs/run_tests",
 			"schema": {"type": "object", "properties": {
 				"process": {"type": "string", "enum": ["editor", "game", "both"], "description": "在哪个进程跑: editor=编辑器进程(只跑进程无关用例); game=游戏进程(跑 needs_game_process() 用例; 无运行中的游戏时自动启动一个); both=先 editor 段再 game 段并合并(**同步阻塞**, 跑全量用)。"},
 				"script": {"type": "string", "description": "必填。二选一(靠内容自动判别): ①测试脚本路径子串(如 'test_game_replay'), 只运行匹配的用例文件; 'all'=全量(**不推荐**: 耗时可能过长)。②**内联 GDScript 源码**——含换行 或 以 'extends ' 开头即判为源码, 需 `extends TestCase` 并定义 test_ 开头的断言方法, 直接编译运行、**不落盘**, 适合临时验证(上限 8192 字符)。单个词(含打错的脚本名)一律按选择器处理。"},
 				"wait_sec": {"type": "number", "minimum": 0, "maximum": 25, "description": "启动后最多阻塞等待秒数(默认 5, 0=立即返回 job_id, 上限 25)。长测试建议 0~5, 再用 job_wait(job_id) 轮询，避免客户端 30s 超时丢失 job_id。"},
+				"queue": {"type": "boolean", "description": "默认 false: 已有其他任务在跑时**不启动你的测试**, 直接回 started_now=false 的忙碌快照(容易误读成自己的结果)。true=先排队等前一个任务结束(最多 20s)再启动, 这才是「第二个 agent 也要跑测试」该用的姿势。"},
 			}, "required": ["process", "script"]},
 			"handler": _handle_run_tests,
 		},

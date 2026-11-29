@@ -129,7 +129,44 @@ const BUILTIN_CONV := """# 本 MCP 服务器的工具契约约定
 | game_stopped | 游戏没跑 | `game_control(action=start)` |
 | game_breaked | 游戏被断点/脚本错误暂停 | `game_control(action=continue)` |
 | stale_code | 磁盘改了但进程还是旧代码 | `game_control(action=start)` 重启 |
+| conflict | 你要写的东西在你读取之后已被别人改动 | 重新读, 合并后用新 hash 重试(别用同一 hash 盲重试) |
 | internal | 服务器内部错误 | 看日志, 别盲目重试 |
+
+## 并发写入(乐观并发)
+
+多个调用方(多 AI / 多子代理)可能同时读写同一个工程, 而 `write_file` 是整份覆盖。
+约定:
+
+- `read_file` / `read_file(probe=true)` / `write_file` 的结果都带 `content_hash`(整文件 sha256,
+  形如 `sha256:ab12...`)。
+- `write_file(if_match=...)` 三种取值: 传旧 `content_hash`(仅当内容没被人改过才写)、`"*"`
+  (仅当文件已存在)、`"absent"`(仅当文件不存在, 安全新建)。
+- 条件不满足时**一个字节都不写**, 返回 `error_category=conflict`, 结果里带 `current_hash` 与
+  `wrote_bytes=0`。拿 `current_hash` 重新读 → 合并 → 用新 hash 重写即可。
+- 落盘是"同目录临时文件 + rename"的整份替换: 不会出现被清空或写了一半的文件, 故拿到
+  `content_hash` 就确实对应一份完整内容。
+
+## 共享编辑器: 一个实例只有一个"当前场景"
+
+同一实例上可能同时连着多个调用方(多 AI / 多子代理), 而编辑器状态是**共享**的:
+
+- `open_scene` 换掉的是全局"当前编辑场景", `save(scope=scene)` 存的也是它。别人一次
+  `open_scene` 就能让你的后续改动/保存落到**另一个场景**上, 而且**不报错**。
+- 所以写场景类工具(`add_node` / `remove_node` / `set_node_property` / `apply_scene_edits` /
+  `call_node_method` / `undo_redo`)支持可选 `scene`: 声明"我以为当前是哪个场景", 不符就回
+  `error_category=conflict` 且**一个改动都不做**; `save(scope=scene)` 同理用 `path`。
+- 撤销历史按场景根取: 换了场景, Ctrl+Z 撤的是别人那个场景的栈。
+- 要真正并行(各自开场景/各自跑测试), 用**不同项目实例** + `use_instance` 路由。一个编辑器实例
+  不可能同时编辑两个场景, 这是引擎约束, 工具层绕不过去。
+
+## 长任务单飞
+
+`run_tests` / `build_native` 同一时刻只跑一个(它们改的都是共享状态):
+
+- 默认: 已有任务在跑时**不启动你的任务**, 结果里 `started_now=false`、`already_running=true`,
+  附的是**别人**的 job 快照 —— 不要把它当成自己的结果。
+- `queue=true`: 先排队等前一个结束(最多 20s)再启动。
+- 只有 `started_now=true` 的返回才是你自己的任务; 不确定就 `job_list` 看 `active` 是谁。
 
 ## 多实例路由
 

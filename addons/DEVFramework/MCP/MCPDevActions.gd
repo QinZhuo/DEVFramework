@@ -56,6 +56,7 @@ static func tools() -> Array:
 				# 【为什么不写进 required】JSON Schema 的 required 是整条工具的, 无法按 action 分档;
 				# 写进去会让 status 也变成必须带 plugin。故由 MCPRuntime 在 build 分支强制并给出可选值清单。
 				"plugin": {"type": "string", "description": "action=build 时**必填**: 要构建的原生目标(插件的 target 名, 如 dev / voxelsupport); 确实要全部时显式传 \"all\"。action=status 可省略"},
+				"queue": {"type": "boolean", "description": "action=build 时: 已有其他长任务(如 run_tests)在跑时, true=排队等它结束(最多 20s)再构建; 默认 false 直接回 started_now=false 的忙碌快照。"},
 			}, "required": ["action"]},
 			"handler": _handle_build_native,
 		},

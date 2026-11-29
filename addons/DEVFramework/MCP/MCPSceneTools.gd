@@ -38,23 +38,23 @@ static func register(add_tool: Callable) -> void:
 
 	add_tool.call("set_node_property",
 		"修改编辑场景中节点属性(调试用), UndoRedo提交可按Ctrl+Z撤。仅改内存, 需 save(scope=\"scene\") 写回.tscn。支持任意属性含 Node2D/Node3D 的 position/rotation/scale(Vector 可传 '1,2'/'1,2,3' 字符串)。",
-		{"type": "object", "properties": {"path": MCPToolContract.node_path(), "property": {"type": "string", "description": "属性名"}, "value": {"description": "新值(支持数字/字符串/布尔; Vector2 等可传 '1,2' 字符串)"}}, "required": ["path", "property"]},
+		{"type": "object", "properties": {"path": MCPToolContract.node_path(), "property": {"type": "string", "description": "属性名"}, "value": {"description": "新值(支持数字/字符串/布尔; Vector2 等可传 '1,2' 字符串)"}, "scene": MCPToolContract.scene_expect()}, "required": ["path", "property"]},
 		_handle_set_node_property)
 
 	add_tool.call("call_node_method",
 		"调用编辑场景中节点的方法(调试触发逻辑, 如播放动画/切换状态)。args以数组传参。【副作用】这是**真执行而非观测**: 方法体会真的跑起来, 可能改节点状态、触发信号, 或走进游戏业务逻辑(扣血/切状态/存档), 故重复调用会叠加出额外副作用, 只想看状态请用 get_node_info。",
-		{"type": "object", "properties": {"path": MCPToolContract.node_path(), "method": {"type": "string", "description": "方法名"}, "args": {"type": "array", "description": "参数数组"}}, "required": ["path", "method"]},
+		{"type": "object", "properties": {"path": MCPToolContract.node_path(), "method": {"type": "string", "description": "方法名"}, "args": {"type": "array", "description": "参数数组"}, "scene": MCPToolContract.scene_expect()}, "required": ["path", "method"]},
 		_handle_call_node_method)
 
 	## -- 场景编辑 --
 	add_tool.call("add_node",
 		"在当前编辑场景添加节点或实例化子场景。node_type为类名或.tscn的res://路径。UndoRedo提交可Ctrl+Z撤。",
-		{"type": "object", "properties": {"parent": {"type": "string", "description": "父节点路径(编辑场景内), 缺省为场景根"}, "node_type": {"type": "string", "description": "节点类型类名或子场景 res:// 路径"}, "name": {"type": "string", "description": "新节点名称(可选)"}}, "required": ["node_type"]},
+		{"type": "object", "properties": {"parent": {"type": "string", "description": "父节点路径(编辑场景内), 缺省为场景根"}, "node_type": {"type": "string", "description": "节点类型类名或子场景 res:// 路径"}, "name": {"type": "string", "description": "新节点名称(可选)"}, "scene": MCPToolContract.scene_expect()}, "required": ["node_type"]},
 		_handle_add_node)
 
 	add_tool.call("remove_node",
 		"从当前编辑场景删除指定节点(含子树)。**【不可撤销】** 不走 UndoRedo(节点删除的撤销会保留已删节点引用, 保存场景时触发 'Trying to assign invalid previously freed instance'), 故 Ctrl+Z 不能把它变回来。要删多个节点请用 apply_scene_edits 一次提交; 若拿不准, 先 get_node_info 确认再删。",
-		{"type": "object", "properties": {"path": MCPToolContract.node_path()}, "required": ["path"]},
+		{"type": "object", "properties": {"path": MCPToolContract.node_path(), "scene": MCPToolContract.scene_expect()}, "required": ["path"]},
 		_handle_remove_node)
 
 	## duplicate_node / connect_signal 的入参是 apply_scene_edits 里同名 op 的真子集(少了…
@@ -80,6 +80,7 @@ static func register(add_tool: Callable) -> void:
 				"required": ["action"],
 			}},
 			"dry_run": MCPToolContract.dry_run_arg(),
+			"scene": MCPToolContract.scene_expect(),
 		}, "required": ["ops"]},
 		_handle_apply_scene_edits)
 
@@ -89,6 +90,7 @@ static func register(add_tool: Callable) -> void:
 		{"type": "object", "properties": {
 			"action": {"type": "string", "enum": ["undo", "redo"], "description": "undo=撤销, redo=重做, 默认 undo"},
 			"steps": {"type": "integer", "minimum": 1, "description": "连续执行几步, 默认 1"},
+			"scene": MCPToolContract.scene_expect(),
 		}, "required": ["action"]},
 		_handle_undo_redo)
 
@@ -269,6 +271,9 @@ static func _declares_object(node: Node, pname: String) -> bool:
 	return false
 
 static func _handle_set_node_property(args: Dictionary) -> Dictionary:
+	var drift := MCPEditorEnv.scene_guard(VariantTool.get_string(args, "scene", ""))
+	if not drift.is_empty():
+		return drift
 	var path: String = VariantTool.get_string(args, "path")
 	var property: String = VariantTool.get_string(args, "property")
 	# "value" 是全服务器**唯一**允许裸读的入参键: 目标类型事先未知, 只能先取
@@ -297,6 +302,9 @@ static func _handle_set_node_property(args: Dictionary) -> Dictionary:
 	})
 
 static func _handle_call_node_method(args: Dictionary) -> Dictionary:
+	var drift := MCPEditorEnv.scene_guard(VariantTool.get_string(args, "scene", ""))
+	if not drift.is_empty():
+		return drift
 	var path: String = VariantTool.get_string(args, "path")
 	var method: String = VariantTool.get_string(args, "method")
 	var args_arr: Array = VariantTool.get_array(args, "args")
@@ -354,6 +362,9 @@ static func _apply_add_node(parent: Node, new_node: Node, root: Node, undo: Edit
 			undo.add_undo_method(new_node, "set_owner", null)
 
 static func _handle_add_node(args: Dictionary) -> Dictionary:
+	var drift := MCPEditorEnv.scene_guard(VariantTool.get_string(args, "scene", ""))
+	if not drift.is_empty():
+		return drift
 	var parent_path := VariantTool.get_string(args, "parent")
 	var node_type := VariantTool.get_string(args, "node_type")
 	var new_name := VariantTool.get_string(args, "name")
@@ -396,6 +407,9 @@ static func _apply_remove_node(node: Node, root: Node) -> String:
 	return ""
 
 static func _handle_remove_node(args: Dictionary) -> Dictionary:
+	var drift := MCPEditorEnv.scene_guard(VariantTool.get_string(args, "scene", ""))
+	if not drift.is_empty():
+		return drift
 	var path := VariantTool.get_string(args, "path")
 	var root: Node = MCPEditorEnv.edited_root()
 	if root == null:
@@ -436,6 +450,9 @@ static func _apply_connect_signal(source: Node, signal_name: String, target: Nod
 
 ## ======= 批量编辑: 一次事务改多处 =======
 static func _handle_apply_scene_edits(args: Dictionary) -> Dictionary:
+	var drift := MCPEditorEnv.scene_guard(VariantTool.get_string(args, "scene", ""))
+	if not drift.is_empty():
+		return drift
 	var ops: Array = VariantTool.get_array(args, "ops")
 	if ops.is_empty():
 		return MCPResult.fail("ops 不能为空")
@@ -620,6 +637,9 @@ static func _dry_run_edits(ops: Array, root: Node) -> Dictionary:
 
 ## 撤销/重做。
 static func _handle_undo_redo(args: Dictionary) -> Dictionary:
+	var drift := MCPEditorEnv.scene_guard(VariantTool.get_string(args, "scene", ""))
+	if not drift.is_empty():
+		return drift
 	var root := MCPEditorEnv.edited_root()
 	if root == null:
 		return MCPResult.fail("当前没有打开的场景")

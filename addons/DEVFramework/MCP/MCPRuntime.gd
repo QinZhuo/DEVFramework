@@ -99,13 +99,25 @@ func _run_tests_start(args: Dictionary, mode: String) -> Dictionary:
 	var wait_sec := clampf(VariantTool.get_float(args, "wait_sec", 5.0), 0.0, 25.0)
 	return await _run_as_job("run_tests:%s" % script,
 		func() -> Dictionary: return await tr.run_all(script, mode, server._logger),
-		int(wait_sec * 1000.0))
+		int(wait_sec * 1000.0), _queue_wait_ms(args))
+
+
+## 排队等前一个长任务的上限: 必须小于客户端单次调用的 30s 窗口, 否则调用方先超时, 连 job_id 都拿不到。
+const QUEUE_WAIT_MS := 20000
+
+
+## queue=true 才排队(默认不排队 = 旧行为)。多 agent 共用一个实例时, 排队是"我也要跑"的正确姿势。
+func _queue_wait_ms(args: Dictionary) -> int:
+	return QUEUE_WAIT_MS if VariantTool.get_bool(args, "queue") else 0
 
 
 ## 长任务统一收口: 启动 → 等一个窗口(窗口内跑完就直接给结果) → 补"怎么轮询"的提示。
 ## 所有返回 job 凭据的工具都走这里, 否则等待时长与提示文案又会各写一份。
-func _run_as_job(key: String, work: Callable, wait_ms: int = JobTool.DEFAULT_WAIT_MS) -> Dictionary:
-	var snap: Dictionary = JobTool.start(key, work)
+func _run_as_job(key: String, work: Callable, wait_ms: int = JobTool.DEFAULT_WAIT_MS, queue_wait_ms: int = 0) -> Dictionary:
+	var snap: Dictionary = await JobTool.start_or_queue(key, work, queue_wait_ms)
+	# started_now=false ⟹ 本次没启动(别人的任务在跑): 原样交回快照并提示排队, 绝不能当"我的任务"去等结果。
+	if bool(snap.get("already_running", false)):
+		return server._ok_json(_with_job_hint(snap))
 	if bool(snap.get("running", false)) and wait_ms > 0:
 		# 只等调用方指定的窗口：wait_sec=0 时立即把 job_id 交回去，客户端不会因为 30s 超时丢凭据。
 		snap = await JobTool.wait(str(snap.get("job_id", "")), mini(wait_ms, JobTool.DEFAULT_WAIT_MS))
@@ -135,7 +147,8 @@ func call_run_tests_routed(args: Dictionary) -> Dictionary:
 		# both = 编辑器段 + 游戏段, 天然是长任务 ⇒ 同样走 job: 超窗就交客户端轮询, 不要阻塞到跑完
 		var both_script := VariantTool.get_string(args, "script").strip_edges()
 		return await _run_as_job("run_tests:both:%s" % both_script,
-			func() -> Dictionary: return await _run_tests_both(both_script))
+			func() -> Dictionary: return await _run_tests_both(both_script),
+			JobTool.DEFAULT_WAIT_MS, _queue_wait_ms(args))
 	if process == "game":
 		return await _run_tests_in_game(args)
 	var tr: Variant = _load_optional(TEST_RUNNER_PATH)
@@ -461,7 +474,8 @@ func call_build_native_local(args: Dictionary) -> Dictionary:
 				return server._fail("build 必须指定 plugin(要全部构建请显式传 \"all\")。可选: %s"
 						% ", ".join(PackedStringArray(_native_target_names())))
 			return await _run_as_job("build_native",
-				func() -> Dictionary: return await ge.build_now(restart, plugin))
+				func() -> Dictionary: return await ge.build_now(restart, plugin),
+				JobTool.DEFAULT_WAIT_MS, _queue_wait_ms(args))
 	return server._fail("action 必须是 status / build, 收到: '%s'" % action)
 
 

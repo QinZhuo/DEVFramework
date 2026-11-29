@@ -14,6 +14,10 @@ const CAT_GAME_STOPPED := "game_stopped"  # 游戏进程已结束/崩溃: 必须
 const CAT_GAME_BREAKED := "game_breaked"  # 游戏被调试器暂停(脚本错误/断点): 进程活着但主循环停着
 const CAT_STALE_CODE := "stale_code"      # 代码已改动而本进程跑的是旧版: 需重启对应进程
 const CAT_INTERNAL := "internal"          # 服务器内部错误: 不应重试同参数
+## 乐观并发失败: 目标在你读取之后已被别人改了(if_match 不成立)。与 validation 分开的理由:
+## validation 改参数也没用(参数本身合法), 而 conflict 的正确动作是"重新读一次再合并重试" ——
+## 两者混同会让模型要么盲目重试, 要么放弃一个其实能成功的写入。
+const CAT_CONFLICT := "conflict"
 
 
 ## 统一工具结果封装
@@ -119,6 +123,26 @@ static func err_game_breaked(text: String, recovery: String = "") -> Dictionary:
 
 static func err_stale_code(text: String, recovery: String) -> Dictionary:
 	return err(text, CAT_STALE_CODE, true, recovery)
+
+
+## 乐观并发冲突。必须是**结构化**的: 调用方要能直接读到 current_hash 才能合并后重写,
+## 只给一句话就只剩"整份覆盖"或"放弃"两条路。
+## facts 会并进 structuredContent(与 content[].text 的 JSON), 故两侧信息一致。
+static func err_conflict(text: String, recovery: String, facts: Dictionary = {}) -> Dictionary:
+	var data := {
+		"message": text,
+		"error_category": CAT_CONFLICT,
+		"is_retryable": true,
+		"recovery": recovery,
+	}
+	for key in facts:
+		data[key] = facts[key]
+	return make(text, true, {
+		"error_category": CAT_CONFLICT,
+		"is_retryable": true,
+		"recovery": recovery,
+		"structuredContent": data,
+	}, JSON.stringify(data))
 
 
 ## recovery 可省略(传空串等价): 省略时退回通用的"看日志"指引。需要具体下一步的调用点应显式给出。

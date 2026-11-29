@@ -56,19 +56,25 @@ static func file_path(path_desc: String, with_dry_run: bool = false) -> Dictiona
 static func read_file() -> Dictionary:
 	return {"type": "object", "properties": {
 		"path": str_arg(_FILE_PATH_DESC),
-		"probe": {"type": "boolean", "description": "只探测存在性, 不读取内容: 返回 exists/is_file/is_directory/size。默认 false"},
+		"probe": {"type": "boolean", "description": "只探测存在性, 不读取内容: 返回 exists/is_file/is_directory/size/content_hash。默认 false"},
 		"offset": {"type": "integer", "minimum": 0, "description": "起始字符下标, 默认 0。**单位是字符不是字节**, 与 next_char_offset 同单位"},
 		"limit": {"type": "integer", "minimum": 1, "description": "本次最多返回的字符数, 默认 0=不限(仍受全局输出上限约束)。被上限截断时按 next_char_offset 续读"},
 	}, "required": ["path"]}
 
-## 文件写入 schema(mode 决定覆盖还是追加)。
+## 文件写入 schema(mode 决定覆盖还是追加, if_match 决定是否允许覆盖别人的改动)。
 static func write_content() -> Dictionary:
 	return {"type": "object", "properties": {
 		"path": str_arg(_FILE_PATH_DESC),
 		"content": {"type": "string", "description": "要写入/追加的内容"},
 		"mode": {"type": "string", "enum": ["overwrite", "append"], "description": "写入模式, 默认 overwrite=整份覆盖(不可撤销); append=追加到末尾(目标不存在则创建)"},
+		"if_match": {"type": "string", "description": "乐观并发前置条件, 默认不加条件(整份覆盖, 后写者赢)。三种取值: ①上一次 read_file/write_file 返回的 content_hash —— 仅当文件当前哈希仍是它才写; ②\"*\" —— 仅当文件已存在; ③\"absent\" —— 仅当文件不存在(安全新建, 不会覆盖别人刚建的同名文件)。条件不满足时不写任何字节, 返回 error_category=conflict 与当前 content_hash。"},
 		"dry_run": dry_run_arg(),
 	}, "required": ["path", "content"]}
+
+## 场景游标前置条件(可选)。与 node_path() 并列而不是塞进它: 只读工具不需要它。
+static func scene_expect() -> Dictionary:
+	return {"type": "string", "description": "可选前置条件: 你以为当前编辑的是哪个场景(res:// 路径)。与编辑器实际场景不一致时**不做任何改动**并返回 error_category=conflict(带 scene_current)。多调用方共用一个编辑器时用它防「我 open_scene 之后被别人的一次 open_scene 切走」。"}
+
 
 ## 场景内节点路径参数(读/写/调方法/删节点共用)。
 static func node_path() -> Dictionary:

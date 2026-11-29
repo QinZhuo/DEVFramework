@@ -54,7 +54,9 @@ var e := SomeEntity.new(defs[0])
 await AsyncTool.await_until(func(): return is_ready, 5000, "等就绪")   # 默认按物理 tick 计时
 var r := await AsyncTool.await_signal(some_signal, 3000, "等信号")     # {ok, args}
 var res := await AsyncTool.load_resource_async(path)
-var snap := JobTool.start("build", func(): return await do_work())     # 立即返回凭据
+var snap := JobTool.start("build", func(): return await do_work())      # 立即返回凭据(start 不是协程)
+if not snap.get("started_now", false):                                  # 别人的任务在跑, 本次没启动
+	snap = await JobTool.start_or_queue("build", work, 20000)           # 排队等前一个结束再启动(必须 await)
 snap = await JobTool.wait(snap.job_id)                                 # running == false 才是结果
 var scope := AsyncScope.new(host)                                      # 本轮流程持有的可撤销等待
 if not await scope.delay(0.2):
