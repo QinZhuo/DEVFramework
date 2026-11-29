@@ -4,7 +4,7 @@ class_name TweenProperty extends TweenValue
 @export var node: Node:
 	get():
 		if not node:
-			var parent = get_parent()
+			var parent := get_parent()
 			while parent is TweenAnimation:
 				parent = parent.get_parent()
 			node = parent
@@ -23,13 +23,14 @@ class_name TweenProperty extends TweenValue
 				notify_property_list_changed()
 		popup_property_selector.run()
 
-func _create_tweenr(tween: Tween):
-	_set_tweener_curve(tween.tween_property(node, property, _get_tween_final_value(), _get_tween_duration()))
+func _create_tweenr(tween: Tween) -> void:
+	_apply_tweener(tween.tween_property(node, property, _get_tween_final_value(), _get_tween_duration()))
 	super._create_tweenr(tween)
 
-func reset():
-	node.set_indexed(property, from_value)
-	super.reset()
+func _reset_values() -> void:
+	if node != null:
+		node.set_indexed(property, from_value)
+	super._reset_values()
 
 ## 可见性不归位：显隐是「谁用谁负责」的语义，由使用者（TweenView.tween_visible、
 ## 数组视图的槽位显隐、各视图 data setter）显式驱动，补间只是它的表现手段。

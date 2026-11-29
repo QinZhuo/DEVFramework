@@ -7,8 +7,10 @@ class_name TweenShake extends TweenProperty
 @export var noise: Noise
 @export var scale_curve: Curve
 @export var intensity: float = 1
+
 var noise_pos: float
 var last_time: float
+
 func _init() -> void:
 	noise = FastNoiseLite.new()
 	noise.fractal_type = FastNoiseLite.FractalType.FRACTAL_NONE
@@ -22,11 +24,13 @@ func _get_noise_2d(cur_time: float) -> Vector2:
 func _get_noise_3d(cur_time: float) -> Vector3:
 	return Vector3(_get_noise_1d(cur_time, 0), _get_noise_1d(cur_time, 1), _get_noise_1d(cur_time, 2))
 
-func _create_tweenr(tween: Tween):
-	var offset = offset_value
+func _create_tweenr(tween: Tween) -> void:
+	var offset: Variant = offset_value
 	var time := _get_tween_duration()
-	_set_tweener_curve(tween.tween_method(func(cur_time: float):
+	_apply_tweener(tween.tween_method(func(cur_time: float):
 		var p := cur_time / time
+		## last_time 的赋值必须在 if 外面：新一次播放的时间线从 0 开始，靠它自然复位，
+		## 否则第二次播放会因 cur_time > last_time 恒假而卡住（实测这条已经是安全的，别再改回去）
 		if cur_time > last_time:
 			noise_pos += cur_time - last_time
 		last_time = cur_time

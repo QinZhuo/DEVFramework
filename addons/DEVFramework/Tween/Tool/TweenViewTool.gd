@@ -13,7 +13,10 @@ static func update_visible(tween: TweenAnimation, visible: bool, reset: bool):
 	else:
 		tween.playback()
 
-## 等待一次播放结束(播完或被 kill() 都算)。
+## 等待一次播放结束(播完或被 kill() 都算)，轮询版。
+##
+## [b]新代码优先用 [method TweenAnimation.await_end][/b]：它靠 [signal TweenAnimation.ended] 信号，不轮询。
+## 这个轮询版留着，是为了 owner 可能在播放中被 queue_free 的场景 —— 那种情况下信号不会再来。
 static func await_done(owner: Node, tw: Tween) -> void:
 	if tw == null or not tw.is_valid():
 		return
