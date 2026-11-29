@@ -156,6 +156,15 @@ const _GAME_TESTS_OPEN_TOOLS := ["run_tests", "job_wait", "job_cancel", "job_lis
 ## 逐条 JSON-RPC 请求日志的开关(现场可 set, 不必重启)。
 static var _log_rpc := false
 
+## 本次注册表对应的"脚本世代"(见 MCPRegistryGuard.generation)。空 = 未重建过(启动时的注册)。
+var _registry_generation := ""
+## 本轮注册里"脚本编译不过"的域: 非空时整个重建作废(保留上一代表 + 如实报出)。
+var _broken_domains: Array = []
+## 不可热换脚本(声明 class_name 的基建文件)在**本进程启动时**的修改时间。
+## 它变了只能 restart_editor —— 但 refresh_tools 会照常报"成功", 所以要主动把这件事报出来。
+var _infra_mtimes := {}
+
+
 ## 最近一次工具契约自检的问题列表(空 = 通过), 由 refresh_tools 回给调用方。
 var _tool_audit_issues: Array[String] = []
 var _tool_audit_handlers := {}
@@ -335,9 +344,12 @@ func _on_session_continued(_session_id: int) -> void:
 
 ## 把宿主侧状态注入各域(bind 也可重复调用: 域是同一份静态状态)。
 func _bind_domains() -> void:
-	_mod("MCPDevActions").bind(_rebuild_registry, _runtime)
-	_mod("MCPSessionTools").bind(_runtime)
-	_mod("MCPInstanceTools").bind(_hub, _router())
+	if _bind_domain("MCPDevActions", "tools"):
+		_mod("MCPDevActions").bind(_rebuild_registry, _runtime)
+	if _bind_domain("MCPSessionTools", "tools"):
+		_mod("MCPSessionTools").bind(_runtime)
+	if _bind_domain("MCPInstanceTools", "tools"):
+		_mod("MCPInstanceTools").bind(_hub, _router())
 
 
 ## 编辑器进程: 编辑器模式显式启动(由 plugin.gd 在启用插件时调用)。
@@ -361,6 +373,41 @@ func start_editor() -> void:
 		start()
 	# 中枢先建: 实例域工具要读它。绑定放在本函数而非注册处, 因为注册也可能由 refresh_tools 触发。
 	_bind_domains()
+	# 两类"只有启动时才能建立"的参照点, 都必须在工具可被调用之前就位:
+	#   _infra_mtimes: 改了不可热换的脚本也能被 refresh_tools 如实报 restart_required;
+	#   _seed_scene_baselines: 用户自己在 UI 里打开的场景原本没有保存基线(= 不拦)。
+	_record_infra_mtimes()
+	_seed_scene_baselines()
+	# 启动时建出来的这张表就是"磁盘这一代"的产物: 记下世代, 第一次 refresh_tools 才能走快路径。
+	# 有坏域时**不记**: 那种表是残缺的, 必须让 refresh 真正重建一次(并在失败时如实拒绝)。
+	if _broken_domains.is_empty():
+		_registry_generation = _domain_generation()
+		_last_stale_leaves = _stale_leaf_scripts()
+
+
+## 给"已经打开"的场景补保存基线。
+## 场景基线只在 open_scene / save / 外部写盘时记录, 于是编辑器启动前就打开的场景(用户自己点开的)
+## 没有基线 —— 而 scene_save_guard 在没有基线时**不拦**(证明不了冲突)。多个调用方共用一个编辑器时,
+## 这恰好是最容易被整份覆盖的一类, 所以启动时按当前磁盘内容补一次基线: 之后任何外部改动都能对比出来。
+func _seed_scene_baselines() -> void:
+	if not Engine.is_editor_hint():
+		return
+	# 走 _mod 而不是 const preload: MCPEditorEnv 引用 EditorInterface, 不能进导出包解析图。
+	var env: Variant = _mod("MCPEditorEnv")
+	if env == null or not (env is GDScript) or not (env as GDScript).has_script_method("remember_scene_baseline"):
+		return
+	var seeded := 0
+	for p in EditorInterface.get_open_scenes():
+		var sp := str(p).strip_edges()
+		if sp.is_empty():
+			continue
+		var hash := MCPFileTools.content_hash(sp)
+		if hash.is_empty():
+			continue
+		env.remember_scene_baseline(sp, hash)
+		seeded += 1
+	if seeded > 0:
+		LogTool.log("MCP", "已为 %d 个打开中的场景建立保存基线(多调用方保存时会先比对磁盘)" % seeded)
 
 
 ## ------- 多实例中枢: 启动与绑定 -------
@@ -538,20 +585,200 @@ func _process(_delta: float) -> void:
 
 ## tools/list 内容指纹: 把当前注册表压成一个短十六进制串。
 func _schema_fingerprint() -> String:
-	return "%08x" % (JSON.stringify(_tool_defs).hash() & 0xFFFFFFFF)
+	var guard: Variant = _registry_guard()
+	if guard == null:
+		return ""
+	return str(guard.fingerprint(_tool_defs))
 
 
-## 重建注册表并返回 {count, fingerprint, issues, stale_leaves}; 文案由 MCPDevActions 统一拼。
-func _rebuild_registry() -> Dictionary:
+## 重建工具注册表 —— **事务化**: 建到新表里, 任何一个域不可用就整体回滚到上一代。
+##
+## 为什么不能"边建边换": GDScript 没有 try/catch, 而坏域脚本在 _mod(X).register() 那一刻抛运行期
+## 错误会**中断当前函数**, 于是表里只剩前半段注册的域, 后半段一个工具都没有 —— 客户端看到的是
+## "工具凭空消失", 服务器却报重建成功(历史事故: 8 个场景工具掉出注册表)。
+## 判据刻意**不是"重编译源码"**: 那会把声明 class_name 的基础设施脚本与"警告即错误"的脚本误杀
+## (实测 MCPUITools.gd / MCPDevServer.gd 等 4 个), 好脚本被拒 → 改代码永远不生效。见 MCPRegistryGuard。
+func _rebuild_registry(force := false) -> Dictionary:
 	if not Engine.is_editor_hint():
-		return {"count": 0, "fingerprint": "", "issues": ["仅在编辑器模式可用"], "stale_leaves": [] as Array}
+		return {"count": 0, "fingerprint": "", "issues": ["仅在编辑器模式可用"],
+			"stale_leaves": [] as Array, "rebuilt": false, "broken_scripts": [] as Array,
+			"generation": "", "disk_generation": ""}
+	var disk_gen := _domain_generation()
+	# 快路径: 磁盘世代没变 ⇒ 重编译 32 个脚本纯属白烧 500ms(实测 516~755ms)。
+	# 判据与"是否真的换了表"同源(世代戳), 所以没有"漏掉改动"的窗口; 要强制重来传 force=true。
+	var guard_for_fast: Variant = _registry_guard()
+	if guard_for_fast != null and bool(guard_for_fast.should_use_fast_path(disk_gen, _registry_generation, _tool_defs.size(), force)):
+		# 别让上一轮失败留下的坏域清单一直挂在这里: 世代相同就说明当前表就是"最后一次成功重建"的结果,
+		# 那次重建成功必然是零坏域。不清掉的话, whoami/get_project_info 会一直报一个已经不存在的 broken。
+		_broken_domains.clear()
+		return {"rebuilt": false, "fast_path": true, "count": _tool_defs.size(),
+			"fingerprint": _schema_fingerprint(), "issues": _tool_audit_issues.duplicate(),
+			"stale_leaves": _last_stale_leaves.duplicate(),
+			"generation": _registry_generation, "disk_generation": disk_gen,
+			"broken_scripts": [] as Array, "requires_restart": _restart_required()}
+	var prev := _registry_snapshot()
 	# 注册走 _mod()(从源码重编译磁盘版本), 因此域文件里新增/改动的工具也免重启生效。
 	_register_editor_tools()
+	if not _broken_domains.is_empty():
+		_registry_restore(prev)
+		return _registry_refused(_broken_domains.duplicate(true), disk_gen)
+	_registry_generation = disk_gen
+	_last_stale_leaves = _stale_leaf_scripts()
 	var count := _tool_defs.size()
 	var fp := _schema_fingerprint()
-	LogTool.log("MCP", "手动重建工具注册表: %d 个工具, 指纹 %s" % [count, fp])
-	return {"count": count, "fingerprint": fp, "issues": _tool_audit_issues.duplicate(),
-		"stale_leaves": _stale_leaf_scripts()}
+	LogTool.log("MCP", "手动重建工具注册表: %d 个工具, 指纹 %s, 世代 %s" % [count, fp, disk_gen])
+	return {"rebuilt": true, "count": count, "fingerprint": fp,
+		"issues": _tool_audit_issues.duplicate(), "stale_leaves": _last_stale_leaves.duplicate(),
+		"generation": disk_gen, "disk_generation": disk_gen, "broken_scripts": [] as Array,
+		"requires_restart": _restart_required()}
+
+
+## 拒绝重建(保留上一代): 结构化报出"哪些脚本坏了", 别让调用方以为已经换表。
+func _registry_refused(problems: Array, disk_gen: String) -> Dictionary:
+	var text := _paths_text(problems)
+	LogTool.log("MCP", "拒绝重建工具注册表(保留上一代 %d 个工具): %d 个域脚本不可用 —— %s" % [_tool_defs.size(), problems.size(), text])
+	return {"rebuilt": false, "count": _tool_defs.size(), "fingerprint": _schema_fingerprint(),
+		"issues": [] as Array, "stale_leaves": _stale_leaf_scripts(),
+		"generation": _registry_generation, "disk_generation": disk_gen,
+		"broken_scripts": problems, "requires_restart": _restart_required()}
+
+
+static func _paths_text(problems: Array) -> String:
+	var parts: PackedStringArray = []
+	for b in problems:
+		if b is Dictionary:
+			parts.append("%s (%s)" % [str((b as Dictionary).get("path", "?")).get_file(), str((b as Dictionary).get("error", ""))])
+	return ", ".join(parts)
+
+
+## 注册表快照/还原: 五个索引必须同增同减, 漏一个就会出现"handler 在、schema 不在"的错位。
+func _registry_snapshot() -> Dictionary:
+	return {
+		"handlers": _tool_handlers.duplicate(),
+		"defs": _tool_defs.duplicate(),
+		"schemas": _tool_schemas.duplicate(),
+		"kinds": _tool_kinds.duplicate(),
+		"audit": _tool_audit_handlers.duplicate(),
+		"mod_cache": _mod_cache.duplicate(),
+		"audit_issues": _tool_audit_issues.duplicate(),
+		"generation": _registry_generation,
+	}
+
+
+func _registry_restore(snap: Dictionary) -> void:
+	_tool_handlers = snap["handlers"]
+	_tool_defs = snap["defs"]
+	_tool_schemas = snap["schemas"]
+	_tool_kinds = snap["kinds"]
+	_tool_audit_handlers = snap["audit"]
+	_mod_cache = snap["mod_cache"]
+	_tool_audit_issues = snap["audit_issues"]
+	_registry_generation = str(snap["generation"])
+
+
+## 参与编译检查与世代戳的脚本清单(MCP 目录全部 + 项目 provider)。
+func _domain_paths() -> Array:
+	var guard: Variant = _registry_guard()
+	if guard == null:
+		return []
+	return guard.script_paths(MCP_DIR, _provider_script_paths())
+
+
+## 可热换的脚本子集: 声明 class_name 的基建文件永远换不掉, 算进世代戳只会制造假信号。
+func _hot_paths() -> Array:
+	var guard: Variant = _registry_guard()
+	if guard == null:
+		return []
+	return guard.hot_swappable(_domain_paths())
+
+
+## 上一代重建时算出的"叶子脚本未换代"清单: 快路径(磁盘没变)直接复用它, 免得为了报态再读一遍磁盘。
+var _last_stale_leaves: Array = []
+
+
+## 磁盘上"可热换脚本"的世代戳(stat 级, 便宜)。重建成功后记下来, 供调用方判断"是否同一代"。
+func _domain_generation() -> String:
+	var guard: Variant = _registry_guard()
+	var paths: Array = _hot_paths()
+	if guard == null or paths.is_empty():
+		return ""
+	return str(guard.generation(paths))
+
+
+## 记下不可热换脚本的当前 mtime(启动时调一次), 之后靠比对判断"改了它但没重启"。
+func _record_infra_mtimes() -> void:
+	_infra_mtimes.clear()
+	var guard: Variant = _registry_guard()
+	if guard == null:
+		return
+	for p in _domain_paths():
+		var path := str(p)
+		if bool(guard.declares_class_name(path)):
+			_infra_mtimes[path] = int(FileAccess.get_modified_time(path))
+
+
+## 改了但没重启的基建脚本: 这些文件的改动**不会**因为 refresh_tools 而生效。
+func _restart_required() -> Array:
+	var out: Array = []
+	for path in _infra_mtimes:
+		var now := int(FileAccess.get_modified_time(str(path)))
+		if now != int(_infra_mtimes[path]):
+			out.append(str(path))
+	out.sort()
+	return out
+
+
+## 资源文档域(devframework://docs/...)。不可用时返回 null, 请求侧降级而不是崩。
+func _docs_domain() -> Variant:
+	var docs: Variant = _mod("MCPResourceDocs")
+	if docs == null or not (docs is GDScript) or not (docs as GDScript).has_script_method("list_all"):
+		return null
+	return docs
+
+
+## 注册表守护脚本(纯函数域)。它自己坏了就返回 null —— 调用方据此拒绝重建。
+func _registry_guard() -> Variant:
+	var g: Variant = _mod("MCPRegistryGuard")
+	if g == null or not (g is GDScript):
+		return null
+	return g
+
+
+func _provider_script_paths() -> Array:
+	var v: Variant = ProjectSettings.get_setting(SETTING_PROVIDERS, PackedStringArray())
+	if v is Array:
+		return v
+	if v is PackedStringArray:
+		return Array(v)
+	return []
+
+
+## 一个域脚本能不能用? 不能就记进 _broken_domains 并**跳过**它。
+## 直接 _mod(X).register() 在坏脚本上会抛错并中断整个重建, 所以每个域调用前都要先过这一关。
+## method 必须是该域**真实存在的 static 函数**(register / tools / build / audit_tools ...):
+## 编译失败的脚本对象不是 null, 但它一个方法都没有 —— 这正是唯一可靠的判据。
+func _bind_domain(name: String, method := "register") -> bool:
+	var path := "%s/%s.gd" % [MCP_DIR, name]
+	for b in _broken_domains:
+		if str((b as Dictionary).get("path", "")) == path:
+			return false
+	var guard: Variant = _registry_guard()
+	if guard == null:
+		_broken_domains.append({"path": path, "error": "注册表守护脚本不可用"})
+		return false
+	var mod: Variant = _mod(name)
+	var err := ""
+	if not bool(guard.domain_usable(mod, method)):
+		err = "脚本无法加载: 编译失败或缺少 static func %s()" % method
+	elif not bool(guard.source_matches_disk(mod, path)):
+		# 这条最隐蔽: 磁盘那份编不过, _script_from_disk 静默回退到缓存里的旧版本 —— 工具照常工作,
+		# 但跑的是旧代码。必须当失败处理, 否则"改了代码没生效"永远查不出来。
+		err = "磁盘版本编译失败(当前跑的是缓存的旧版本): 修好语法后重试"
+	if err.is_empty():
+		return true
+	_broken_domains.append({"path": path, "error": err})
+	push_warning("[MCP] 域脚本不可用, 本轮跳过: %s (%s)" % [path, err])
+	return false
 
 
 ## 域里 const preload 绑定的"叶子"脚本: 改它们**不会**随 refresh_tools 换代。
@@ -577,10 +804,12 @@ func _stale_leaf_scripts() -> Array:
 	var stale: Array = []
 	for leaf in leaves.keys():
 		var path := "%s/%s" % [MCP_DIR, leaf]
-		if FileAccess.get_file_as_string(path).is_empty():
+		# 只读一次磁盘: 这里每个叶子原本读两遍, 而它在每次 refresh 里都跑。
+		var disk_text := FileAccess.get_file_as_string(path)
+		if disk_text.is_empty():
 			continue
 		var cached: Variant = ResourceLoader.load(path)
-		if not (cached is GDScript) or str(cached.source_code).strip_edges() != FileAccess.get_file_as_string(path).strip_edges():
+		if not (cached is GDScript) or str(cached.source_code).strip_edges() != disk_text.strip_edges():
 			stale.append(str(leaf))
 	stale.sort()
 	return stale
@@ -752,6 +981,12 @@ func _reset_tools() -> void:
 
 func _register_editor_tools() -> void:
 	_reset_tools()
+	_broken_domains.clear()
+	# 两个"元"脚本必须先可用: 没它们其余域连"注册"这个动作都做不了(直接调用会中断整个重建)。
+	if not _bind_domain("MCPRegistryGuard", "script_paths"):
+		return
+	if not _bind_domain("MCPToolMeta", "build"):
+		return
 	# 绑定必须在 _reset_tools 之后、各域 tools() 之前: _reset_tools 会清 _mod_cache,
 	# 域类随之重编译, 上一轮的静态绑定就失效了。
 	_bind_domains()
@@ -767,9 +1002,9 @@ func _register_editor_tools() -> void:
 ## 注册"编辑器与运行时都可用"的域。走 _mod: 编辑器侧热重载, 运行时侧也能读源码。
 func _register_shared_domains() -> void:
 	# MCPLogTools / MCPDevTools 不在此注册工具(get_logs / eval_code 等在游戏侧域注册)。
-	_mod("MCPValidateTools").register(_add_tool)
-	_mod("MCPFileTools").register(_add_tool)
-	_mod("MCPCodeIndex").register(_add_tool)
+	for name in ["MCPValidateTools", "MCPFileTools", "MCPCodeIndex"]:
+		if _bind_domain(name):
+			_mod(name).register(_add_tool)
 
 
 ## 注册**编辑器专属**的域与工具(依赖 EditorInterface / 编辑器会话), 不进导出包解析图。
@@ -777,13 +1012,15 @@ func _register_editor_only_domains() -> void:
 	_register_scene_tools()
 	_register_project_tools()
 	# restart_editor / script_status(依赖编辑器类); eval_code 留在导出安全的 MCPDevTools 里。
-	_mod("MCPDevToolsEditor").register(_add_tool)
-	_mod("MCPResourceTools").register(_add_tool)
+	for name in ["MCPDevToolsEditor", "MCPResourceTools"]:
+		if _bind_domain(name):
+			_mod(name).register(_add_tool)
 	# 运维域(游戏运行/重建注册表/构建原生扩展)与多实例域, 只提供工具表, 状态由宿主经 bind 注入。
-	for t in _mod("MCPDevActions").tools():
-		_add_tool(t["name"], t["desc"], t["schema"], t["handler"])
-	for t in _mod("MCPInstanceTools").tools():
-		_add_tool(t["name"], t["desc"], t["schema"], t["handler"])
+	for name in ["MCPDevActions", "MCPInstanceTools"]:
+		if not _bind_domain(name, "tools"):
+			continue
+		for t in _mod(name).tools():
+			_add_tool(t["name"], t["desc"], t["schema"], t["handler"])
 
 
 ## eval 运行上下文(见 _register_shared_domains)。方法引用即 Callable, 避免三处各写一份 lambda。
@@ -799,6 +1036,8 @@ func _session_facts_provider() -> Dictionary:
 		"bridge_ready": _has_game_session() and _game_ready,
 		# 断点暂停是**必须能看见**的状态: 游戏在跑但主循环停摆, 依赖帧的工具都会挂起。
 		"game_breaked": _has_game_session() and debugger_plugin != null and debugger_plugin.is_breaked(),
+		# 工具表健康: 启动时某域编译不过会**静默少几个工具**(要到调用时才撞 Unknown tool), 所以放在 basic 里。
+		"registry": registry_health(),
 	}
 	# 多实例身份随会话事实一起报, 否则多开时两个项目的 basic 段除 project_name 完全一样。
 	if _hub != null:
@@ -817,17 +1056,23 @@ func _session_facts_provider() -> Dictionary:
 ## 没有运行的游戏时也必须可用; 需要操作"正在运行的游戏"的项目工具应改用脚本 + eval_code(process=game)。
 func _register_providers() -> void:
 	# 资源注册表与服务器说明都随每轮工具注册一起重建(与 _reset_tools 同节奏), 避免残留。
-	var docs: Variant = _mod("MCPResourceDocs")
-	docs.clear()
-	# 内置长文(工具描述里按 devframework://docs/... 引用)。必须在 clear 之后注册,
-	# 否则会被清掉; 放在 provider 之前, 让 provider 同 uri 时能覆盖内置版本。
-	docs.register_builtin()
+	var docs: Variant = null
+	if _bind_domain("MCPResourceDocs", "register_builtin"):
+		docs = _mod("MCPResourceDocs")
+		docs.clear()
+		# 内置长文(工具描述里按 devframework://docs/... 引用)。必须在 clear 之后注册,
+		# 否则会被清掉; 放在 provider 之前, 让 provider 同 uri 时能覆盖内置版本。
+		docs.register_builtin()
 	_provider_instructions = []
 	var paths: Variant = ProjectSettings.get_setting(SETTING_PROVIDERS, PackedStringArray())
 	if not (paths is Array or paths is PackedStringArray):
 		return
 	# tool_kinds 是能力标记: 老版 provider 只收 add_tool 一个参数, 不看它;
 	# 新版据此决定要不要给 add_tool 多传第 5 个参数(分类), 避免在老版框架上报参数过多。
+	# provider 依赖的两个契约脚本也必须先确认可用, 否则 register() 里取 ctx 会中断整轮注册。
+	if not _bind_domain("MCPToolContract", "check") or not _bind_domain("MCPResult", "ok"):
+		_provider_instructions = []
+		return
 	var ctx := {"schema": _mod("MCPToolContract"), "result": _mod("MCPResult"), "tool_kinds": true}
 	for p in paths:
 		var path := str(p).strip_edges()
@@ -847,7 +1092,7 @@ func _register_providers() -> void:
 			# 静默是本域最贵的失败模式(要到调用时才撞 Unknown tool), 所以这里升级成告警。
 			if _tool_handlers.size() == before:
 				push_warning("[MCP] provider 注册了 0 个工具: %s —— 检查它的 register() 是否因契约缺失/条件不满足而提前返回" % path)
-		if script.has_method("resources"):
+		if script.has_method("resources") and docs != null:
 			docs.register(script.resources())
 		if script.has_method("instructions"):
 			var line := str(script.instructions()).strip_edges()
@@ -874,8 +1119,10 @@ func _audit_tools() -> void:
 	# 自检规则本身在 MCPToolAudit 里; 这里只负责喂数据 + 报结果。
 	# 不做"名单里的工具名是否都已注册"的反向校验: 分模式注册会被误报成名单未同步。
 	# extra_scripts: provider 脚本在 MCP 目录之外, 须并入源码扫描, 否则其 handler 切不到。
-	var provider_paths: Variant = ProjectSettings.get_setting(SETTING_PROVIDERS, PackedStringArray())
-	var extra: Array = Array(provider_paths) if (provider_paths is Array or provider_paths is PackedStringArray) else []
+	var extra: Array = _provider_script_paths()
+	if not _bind_domain("MCPToolAudit", "audit_tools"):
+		_tool_audit_issues = ["契约自检脚本不可用(MCPToolAudit.gd)"]
+		return
 	_tool_audit_issues = _mod("MCPToolAudit").audit_tools(_tool_defs, _tool_handlers, get_script().resource_path, _tool_audit_handlers, _mode == MODE_EDITOR, extra, _tool_kinds)
 	# 自检通过是常态, 静默即可; 只在发现问题时报警, 否则每次启动都要宣告一遍"没问题"。
 	if not _tool_audit_issues.is_empty():
@@ -885,12 +1132,15 @@ func _audit_tools() -> void:
 ## ------- 工具实现 =======
 
 func _register_scene_tools() -> void:
-	_mod("MCPSceneTools").register(_add_tool)
+	if _bind_domain("MCPSceneTools"):
+		_mod("MCPSceneTools").register(_add_tool)
 
 
 ## -- 项目信息 --
 ## 注入 provider 且**现取现用**(不拍快照): 用户随时启停游戏, 快照会过期。
 func _register_project_tools() -> void:
+	if not _bind_domain("MCPProjectTools"):
+		return
 	var project_tools: Variant = _mod("MCPProjectTools")
 	project_tools.set_session_facts_provider(_session_facts_provider)
 	project_tools.register(_add_tool)
@@ -925,6 +1175,84 @@ func _cors_headers(headers: Dictionary) -> Dictionary:
 
 func _make_session_id(headers: Dictionary) -> String:
 	return _transport()._make_session_id(headers)
+
+
+## ======= 调用方会话(多 agent 共用一个实例时的归属) =======
+## 所有协作原语 —— "谁的 job"、"谁能取消"、"谁改了这个文件" —— 都要先知道"这是谁发的"。
+## 身份来自 MCP 规范里的 Mcp-Session-Id 请求头; 没有该头的老客户端统一记为 shared(不误拦, 但也护不住),
+## 那种情况下工具可以显式传 actor 补上。
+static var _actor_now := "shared"
+static var _sessions := {}   # actor -> {actor, first_seen, last_seen, calls, last_method, client_info}
+
+## 会话头 → 归属标识。transport 的默认会话名视为"没有身份"(所有老客户端都会落到它上面)。
+static func _actor_key(headers: Dictionary) -> String:
+	var sid := str(headers.get("mcp-session-id", "")).strip_edges()
+	if sid.is_empty() or sid == "dev-framework-default-session":
+		return "shared"
+	return sid
+
+
+## 会话表上限: 它是诊断用的"谁在连我", 不是审计日志 —— 长跑实例(几万个请求/多 agent)只增不减
+## 会一直涨内存。超过就按 last_seen 淘汰最久没动的那个(shared 是兜底身份, 永不淘汰)。
+const MAX_SESSIONS := 64
+
+
+## 每处理一条请求登记一次(给 whoami 与排查"谁在连我"用)。
+static func _touch_session(actor: String, rpc_method: String) -> void:
+	var rec: Dictionary = _sessions.get(actor, {})
+	if rec.is_empty():
+		rec = {"actor": actor, "first_seen": int(Time.get_unix_time_from_system()), "calls": 0, "client_info": ""}
+		_evict_sessions_if_needed()
+	rec["last_seen"] = int(Time.get_unix_time_from_system())
+	rec["calls"] = int(rec.get("calls", 0)) + 1
+	rec["last_method"] = rpc_method
+	_sessions[actor] = rec
+
+
+## 会话表满了就淘汰最久没动的非 shared 记录(LRU 近似: last_seen 越小越先走)。
+static func _evict_sessions_if_needed() -> void:
+	while _sessions.size() >= MAX_SESSIONS:
+		var victim := ""
+		var oldest := 0
+		for k in _sessions:
+			var key := str(k)
+			if key == "shared":
+				continue
+			var seen := int((_sessions[k] as Dictionary).get("last_seen", 0))
+			if victim.is_empty() or seen < oldest:
+				victim = key
+				oldest = seen
+		if victim.is_empty():
+			return
+		_sessions.erase(victim)
+
+
+## 当前请求的调用方标识; 工具显式传了 actor 就用它(兜底: 客户端不发会话头)。
+func actor(args: Dictionary = {}) -> String:
+	var explicit := str(args.get("actor", "")).strip_edges()
+	return explicit if not explicit.is_empty() else _actor_now
+
+
+## 注册表健康摘要: 给 whoami / get_project_info 这类"一眼看全"的工具用。
+## 破坏性失败(启动时某域就编译不过)在以前是静默少几个工具, 只能到调用时撞 Unknown tool 才发现。
+func registry_health() -> Dictionary:
+	return {
+		"tool_count": _tool_defs.size(),
+		"generation": _registry_generation,
+		"disk_generation": _domain_generation(),
+		"broken_scripts": _broken_domains.duplicate(true),
+		"requires_restart": _restart_required(),
+	}
+
+
+## 本进程见过的调用方快照(按调用次数降序)。
+func sessions_snapshot() -> Array:
+	var out: Array = []
+	for k in _sessions:
+		out.append((_sessions[k] as Dictionary).duplicate(true))
+	out.sort_custom(func(a, b): return int(a.get("calls", 0)) > int(b.get("calls", 0)))
+	return out
+
 
 
 ## 协议版本协商: 回一个"客户端大概率也认识"的版本。
@@ -967,6 +1295,11 @@ func _handle_jsonrpc(req: Dictionary, proto: String = PROTOCOL_VERSION) -> Dicti
 				# 标明是**请求体**声明的版本; 外层 _on_request 还会就协议头/_meta 的版本另行判定。
 				LogTool.log("MCP", "initialize 请求体声明的版本 %s 不受支持, 协商降级为 %s (支持: %s)" % [requested_proto, agreed, str(SUPPORTED_PROTOCOL_VERSIONS)])
 			LogTool.log("MCP", "客户端初始化: %s (协议: %s -> %s)" % [client_info, requested_proto, agreed])
+			if not client_info.is_empty():
+				var rec: Dictionary = _sessions.get(_actor_now, {})
+				rec["actor"] = _actor_now
+				rec["client_info"] = client_info
+				_sessions[_actor_now] = rec
 			# 能力协商(声明工具列表变更通知与日志能力)
 			return {
 				"jsonrpc": "2.0",
@@ -1043,14 +1376,21 @@ func _handle_jsonrpc(req: Dictionary, proto: String = PROTOCOL_VERSION) -> Dicti
 		# resources: 静态文档入口(内嵌内容)。短连接架构发不出推送。
 		# 注意 resources/read 的成功与失败**都**放在 result 里(失败时带 isError + content)。
 		"resources/list":
+			# 文档域可能是坏脚本: 降级成空表, 别让一个 resources 请求把整条 JSON-RPC 路径打断。
+			var docs_list: Variant = _docs_domain()
 			return {"jsonrpc": "2.0", "id": req_id, "result": _decorate_result(
-				{"resources": _mod("MCPResourceDocs").list_all()}, proto, true)}
+				{"resources": [] if docs_list == null else docs_list.list_all()}, proto, true)}
 		"resources/read":
 			var rparams: Variant = req.get("params", {})
 			var rdict: Dictionary = rparams if rparams is Dictionary else {}
+			var docs_read: Variant = _docs_domain()
+			if docs_read == null:
+				return {"jsonrpc": "2.0", "id": req_id, "result": {
+					"content": [{"type": "text", "text": "资源文档域(MCPResourceDocs.gd)当前不可用: 脚本编译失败或缺少 read()。修好脚本后 refresh_tools 重试。"}],
+					"isError": true}}
 			# 成功与失败都在 result 里(失败时是 _err_validation, 自带 content+isError)。
 			return {"jsonrpc": "2.0", "id": req_id,
-				"result": _decorate_result(MCPResult.for_protocol(_mod("MCPResourceDocs").read(str(rdict.get("uri", "")))), proto, true)}
+				"result": _decorate_result(MCPResult.for_protocol(docs_read.read(str(rdict.get("uri", "")))), proto, true)}
 		"ping":
 			return {"jsonrpc": "2.0", "id": req_id, "result": {}}
 		# 不做分级过滤(那要贯穿整条日志管线), 但级别取值必须校验并如实回 applied=false。
@@ -1321,6 +1661,11 @@ func _err_game_breaked(text: String, recovery: String = "") -> Dictionary:
 	return MCPResult.err_game_breaked(text, recovery)
 
 
+## 乐观并发冲突: 目标在你读取之后变了(if_match/基线不成立)。调用方正确的动作是"重新读一次再合并"。
+func _err_conflict(text: String, recovery: String, facts: Dictionary = {}) -> Dictionary:
+	return MCPResult.err_conflict(text, recovery, facts)
+
+
 func _err_internal(text: String, recovery: String = "") -> Dictionary:
 	return MCPResult.err_internal(text, recovery)
 
@@ -1380,41 +1725,34 @@ func _register_game_play_tools() -> void:
 	# preload 实例, 故必须绑这个对象而非 _mod 出的那份。
 	MCPLogTools.bind_logger(_logger)
 	# eval ctx provider: eval_code(process=game) 经 MCPDevTools.eval_code 取运行上下文。
-	_mod("MCPDevTools").set_eval_ctx_provider(_eval_ctx_provider)
+	if _bind_domain("MCPDevTools", "set_eval_ctx_provider"):
+		_mod("MCPDevTools").set_eval_ctx_provider(_eval_ctx_provider)
 	# 输入模拟域(先查后点 + 等待条件): 整域一张表, 注册顺序即工具表顺序。
-	for t in _mod("MCPSimulateTools").tools():
-		_register_game_play_tool(t["name"], t["desc"], t["schema"], t["handler"])
+	if _bind_domain("MCPSimulateTools", "tools"):
+		for t in _mod("MCPSimulateTools").tools():
+			_register_game_play_tool(t["name"], t["desc"], t["schema"], t["handler"])
 
 	# take_screenshot 的 name/desc/schema 由 MCPScreenshotTools.spec() 单副本提供。
-	var _shot_spec: Variant = _mod("MCPScreenshotTools").spec()
-	_register_game_play_tool(_shot_spec["name"],
-		_shot_spec["desc"],
-		_shot_spec["schema"],
-		_runtime_take_screenshot,
-		_call_take_screenshot)
+	if _bind_domain("MCPScreenshotTools", "spec"):
+		var _shot_spec: Variant = _mod("MCPScreenshotTools").spec()
+		_register_game_play_tool(_shot_spec["name"],
+			_shot_spec["desc"],
+			_shot_spec["schema"],
+			_runtime_take_screenshot,
+			_call_take_screenshot)
 
 	# eval_code: 统一入口, process 必填。编辑器进程里 editor=本进程、game=转发; 运行时只有 game。
-	var eval_schema := {
-		"type": "object",
-		"properties": {
-			"process": {"type": "string", "enum": ["editor", "game"], "description": "在哪个进程执行: editor=编辑器进程; game=游戏进程(需游戏运行; 导出运行时=本进程)。必填。"},
-			"code": MCPToolContract.code_arg(),
-			"timeout_ms": MCPToolContract.code_timeout_arg(),
-			"auto_resume": {"type": "boolean", "description": "仅 process=game 有意义: 游戏断点暂停时先 game_control(action=continue) 再执行(默认 false)。"},
-			"allow_stale": {"type": "boolean", "description": "跳过脚本新鲜度闸门，允许在'磁盘已改、进程仍是旧代码'时执行。仅供只读排查；写操作不要用。默认 false。"},
-		},
-		"required": ["process"],
-	}
 	_register_game_play_tool("eval_code",
 		"执行一段 GDScript(方法体, 缩进由服务器处理; 可 return, 支持 await)。process 必填: editor=编辑器进程; game=游戏进程(需游戏在跑)。**【副作用】执行任意代码, 不可自动重试; 纯观测优先用专用只读工具。** 节点路径用 /root/...。改过 .gd 后 game 侧可能报 stale_code。详见 resources: devframework://docs/eval_code",
-		eval_schema,
+		MCPToolContract.eval_code_schema(),
 		_call_eval_code_local,
 		_call_eval_code_routed)
 
 	# 会话域(用例/job/性能/日志): 同一张表在两个进程都注册, 进程差异收在域内。
 	# 两个进程都用同一个 handler, 不能留空让宿主套上"转发到游戏"的默认包装。
-	for t in _mod("MCPSessionTools").tools():
-		_register_game_play_tool(t["name"], t["desc"], t["schema"], t["handler"], t["handler"])
+	if _bind_domain("MCPSessionTools", "tools"):
+		for t in _mod("MCPSessionTools").tools():
+			_register_game_play_tool(t["name"], t["desc"], t["schema"], t["handler"], t["handler"])
 	# 游戏进程只走本函数(编辑器走 start_editor), 域不绑就会在 _runtime_provider.call() 上空调用崩溃。
 	# 必须在 _reset_tools() 之后: 它清 _mod_cache, 重编译出的域实例会丢掉静态 bind。
 	_bind_domains()

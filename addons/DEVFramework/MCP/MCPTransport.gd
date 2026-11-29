@@ -112,6 +112,9 @@ func on_request(method: String, path: String, query: String, headers: Dictionary
 	# 默认只记**首次**版本协商那一条; 全量开关打开时才记其余请求。
 	if bool(server._log_rpc) or (rpc_method == "initialize" and not bool(server._version_negotiated)):
 		LogTool.log("MCP", "POST %s | 版本 %s | 会话 %s" % [rpc_method, effective, sid if not sid.is_empty() else "-"])
+	# 归属先于派发写入: 之后所有工具(含跨 await 的)都能知道"这条请求是谁发的"。
+	server._actor_now = server._actor_key(headers)
+	server._touch_session(server._actor_now, rpc_method)
 	var response: Dictionary = await server._handle_jsonrpc(req, effective)
 	if rpc_method == "initialize" and not response.is_empty():
 		server._version_negotiated = true

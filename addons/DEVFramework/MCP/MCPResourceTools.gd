@@ -7,7 +7,13 @@ extends RefCounted
 const MCPResult := preload("res://addons/DEVFramework/MCP/MCPResult.gd")
 const MCPToolContract := preload("res://addons/DEVFramework/MCP/MCPToolContract.gd")
 const MCPEditorEnv := preload("res://addons/DEVFramework/MCP/MCPEditorEnv.gd")
+const MCPFileTools := preload("res://addons/DEVFramework/MCP/MCPFileTools.gd")
 const MCPScreenshotTools := preload("res://addons/DEVFramework/MCP/MCPScreenshotTools.gd")
+
+## project.godot 是"整份写"的共享文件: 见 _project_write_guard 的说明。
+const PROJECT_FILE := "res://project.godot"
+## 上一次由本进程写 project.godot 之后的磁盘 hash(基线)。空 = 还没写过, 证明不了冲突。
+static var _project_baseline := ""
 
 ## 预览/渲染图每调用一次新增一个文件, 不设上限会堆出几百个没人看的中间产物。
 ## 落盘产物属"可重建", 保留最近 N 个足够回看; 要长期留存请自己挪出这个目录。
@@ -24,23 +30,30 @@ static func register(add_tool: Callable) -> void:
 		_handle_open_scene)
 
 	add_tool.call("set_main_scene",
-		"设置项目主场景并保存project.godot。",
-		{"type": "object", "properties": {"path": MCPToolContract.str_arg("主场景 res:// 路径")}, "required": ["path"]},
+		"设置项目主场景并保存project.godot。**project.godot 是整份写**: 磁盘在你上次写入后被别的进程改过时拒绝写入(见 error_category=conflict), 避免静默覆盖别人的设置。",
+		{"type": "object", "properties": {
+			"path": MCPToolContract.str_arg("主场景 res:// 路径"),
+			"if_match": MCPToolContract.if_match_arg("res://project.godot"),
+			"force": MCPToolContract.force_arg("确认要覆盖别人刚写进 project.godot 的设置"),
+		}, "required": ["path"]},
 		_handle_set_main_scene)
 
 	add_tool.call("project_setting",
 		"读写任意项目设置项(如 application/config/name)。value 缺省=读取; 提供 value=写入并保存。数组/对象值会自动还原为真正的 Variant。",
 		{"type": "object", "properties": {
 			"name": {"type": "string", "description": "设置项名称"},
-			"value": {"description": "可选: 新值; 缺省则只读"}
+			"value": {"description": "可选: 新值; 缺省则只读"},
+			"if_match": MCPToolContract.if_match_arg("res://project.godot"),
+			"force": MCPToolContract.force_arg("确认要覆盖别人刚写进 project.godot 的设置"),
 		}, "required": ["name"]},
 		_handle_project_setting)
 
 	add_tool.call("save",
-		"保存当前场景或全部已打开场景 + 项目设置。scope=scene(默认)只存当前编辑场景; scope=all 存全部场景并写 project.godot。'只存当前场景'与'存全部'是同一个问题的两个取值, 分成两个工具会让人赌'没有别的场景是脏的'。**存的是编辑器当前的场景** —— 多调用方共用一个编辑器时, 别人一次 open_scene 就会把它换掉, 故建议带 path 做前置校验。",
+		"保存当前场景或全部已打开场景 + 项目设置。scope=scene(默认)只存当前编辑场景; scope=all 存全部场景并写 project.godot。'只存当前场景'与'存全部'是同一个问题的两个取值, 分成两个工具会让人赌'没有别的场景是脏的'。**存的是编辑器当前的场景** —— 多调用方共用一个编辑器时, 别人一次 open_scene 就会把它换掉, 故建议带 path 做前置校验。**保存前会校验磁盘**: 若场景文件在你(编辑器)加载后被别人改过(例如另一个调用方 write_file 过它), 本次保存被拒绝并回 error_category=conflict + 两边 hash; 确认要覆盖才带 force=true。scope=all 时任一场景冲突就整体不存。",
 		{"type": "object", "properties": {
 			"scope": {"type": "string", "enum": ["scene", "all"], "description": "保存范围, 默认 scene=当前编辑场景; all=全部已打开场景 + 项目设置"},
 			"path": {"type": "string", "description": "scope=scene 的可选前置条件: 你以为当前编辑的是哪个场景(res://)。与编辑器实际场景不一致时**不做任何保存**并返回 error_category=conflict(带 scene_current), 避免把别人的场景当成自己的存下去。"},
+			"force": MCPToolContract.force_arg("确认要用编辑器内存覆盖磁盘上别人刚改过的场景/项目设置"),
 		}},
 		_handle_save)
 
@@ -83,7 +96,39 @@ static func _handle_open_scene(args: Dictionary) -> Dictionary:
 	if path.is_empty() or not ResourceLoader.exists(path):
 		return MCPResult.fail("场景不存在: %s" % path)
 	EditorInterface.open_scene_from_path(path)
-	return MCPResult.ok("已打开场景 %s" % path)
+	# 刚打开 ⇒ 编辑器内存 == 磁盘, 这是最可靠的一次基线时刻: 之后有人改磁盘, save 就能拦住。
+	var hash := MCPFileTools.content_hash(path)
+	MCPEditorEnv.remember_scene_baseline(path, hash)
+	return MCPResult.ok_json({
+		"path": path,
+		"content_hash": hash,
+		"message": "已打开场景 %s" % path,
+	})
+
+
+## ======= project.godot 是"整份写"的共享文件 =======
+## ProjectSettings.save() 把**内存里的整份设置表**序列化回 project.godot, 而引擎没有"先重新读取再合并"
+## 的接口 —— 所以这个文件天生做不到"只改一个键": 谁的内存旧, 谁 save 就把别人的新键抹掉。
+## 跨进程只能拒绝不能合并, 最低限度是把**静默覆盖**变成可发现的 conflict。
+## 基线为空(本进程还没写过)时不拦: 证明不了冲突。
+static func _project_write_guard(args: Dictionary) -> Dictionary:
+	var current := MCPFileTools.content_hash(PROJECT_FILE)
+	var if_match := VariantTool.get_string(args, "if_match", "").strip_edges()
+	if not if_match.is_empty() and not MCPFileTools.if_match_satisfied(if_match, current):
+		return MCPResult.err_conflict(
+			"project.godot 已变化: 你的 if_match 是 %s, 磁盘当前是 %s。本次没有写入任何内容。" % [
+				if_match, current if not current.is_empty() else "(文件缺失)"],
+			"重新读一次再决定(project_setting 不带 value 就是读); 确认要覆盖时才带 force=true。",
+			{"path": PROJECT_FILE, "if_match": if_match, "current_hash": current, "wrote_bytes": 0})
+	if VariantTool.get_bool(args, "force"):
+		return {}
+	var base := _project_baseline
+	if base.is_empty() or current.is_empty() or base == current:
+		return {}
+	return MCPResult.err_conflict(
+		"拒绝写 project.godot: 它在你上次写入之后已被别的进程改动过(可能是另一个编辑器实例、git checkout 或外部工具)。再写就是整份覆盖那份设置。\n  基线: %s\n  当前: %s" % [base, current],
+		"重启编辑器让它读到磁盘上的新设置后再改; 或确认要覆盖对方改动时带 force=true。",
+		{"path": PROJECT_FILE, "expected_hash": base, "current_hash": current, "wrote_bytes": 0})
 
 
 ## 设置主场景。
@@ -97,9 +142,20 @@ static func _handle_set_main_scene(args: Dictionary) -> Dictionary:
 	var current := str(ProjectSettings.get_setting("application/run/main_scene", ""))
 	if not current.is_empty() and _to_res_path(current) == target:
 		return MCPResult.ok("主场景已指向该场景(project.godot 存为 %s), 无需改动" % current)
+	var blocked := _project_write_guard(args)
+	if not blocked.is_empty():
+		return blocked
+	var before := MCPFileTools.content_hash(PROJECT_FILE)
 	ProjectSettings.set_setting("application/run/main_scene", path)
-	ProjectSettings.save()
-	return MCPResult.ok("已设置主场景: %s" % path)
+	var err := ProjectSettings.save()
+	_project_baseline = MCPFileTools.content_hash(PROJECT_FILE)
+	return MCPResult.ok_json({
+		"path": path,
+		"previous_hash": before,
+		"content_hash": _project_baseline,
+		"error_code": err,
+		"message": "已设置主场景: %s" % path,
+	})
 
 
 ## uid:// 或裸路径 → res:// 路径, 解析不出来返回空串。
@@ -141,9 +197,21 @@ static func _handle_set_project_setting(args: Dictionary) -> Dictionary:
 			var parsed: Variant = JSON.parse_string(s)
 			if parsed is Array or parsed is Dictionary:
 				value = parsed
+	var blocked := _project_write_guard(args)
+	if not blocked.is_empty():
+		return blocked
+	var before := MCPFileTools.content_hash(PROJECT_FILE)
 	ProjectSettings.set_setting(name, value)
-	ProjectSettings.save()
-	return MCPResult.ok("已设置 %s = %s 并保存" % [name, str(value)])
+	var err := ProjectSettings.save()
+	_project_baseline = MCPFileTools.content_hash(PROJECT_FILE)
+	return MCPResult.ok_json({
+		"name": name,
+		"value": str(value),
+		"previous_hash": before,
+		"content_hash": _project_baseline,
+		"error_code": err,
+		"message": "已设置 %s = %s 并保存" % [name, str(value)],
+	})
 
 
 ## 保存(scope=scene|all)。两个取值是两种意图: 想只存当前时不该去赌"没有别的场景是脏的",
@@ -164,23 +232,59 @@ static func _handle_save(args: Dictionary) -> Dictionary:
 		var drift := MCPEditorEnv.scene_guard(expect)
 		if not drift.is_empty():
 			return drift
+	var force := VariantTool.get_bool(args, "force")
 	if scope == "scene":
 		var root := EditorInterface.get_edited_scene_root()
 		if root == null:
 			return MCPResult.fail("当前没有正在编辑的场景。要存全部已打开的场景请用 scope=all")
+		var scene_path := str(root.scene_file_path)
+		# 新建还没落盘的场景没有磁盘基线, 直接存。
+		var before := MCPFileTools.content_hash(scene_path)
+		var blocked := MCPEditorEnv.scene_save_guard(scene_path, before, force)
+		if not blocked.is_empty():
+			return blocked
 		var ps_scene := EditorInterface.save_scene()
+		var after := MCPFileTools.content_hash(scene_path)
+		if ps_scene == OK:
+			MCPEditorEnv.remember_scene_baseline(scene_path, after)
 		return MCPResult.ok_json({
 			"scope": "scene",
-			"scene": str(root.scene_file_path),
+			"scene": scene_path,
 			"error_code": ps_scene,
+			"previous_hash": before,
+			"content_hash": after,
 			"message": "已保存当前场景" if ps_scene == OK else "保存当前场景失败(错误码 %d)" % ps_scene,
 		})
+	# scope=all: 先逐个校验, 有任何一个被外部改过就整体拒绝 —— 不能"存了一半"。
+	var drifted: Array = []
+	for p in EditorInterface.get_open_scenes():
+		var sp := str(p).strip_edges()
+		if sp.is_empty():
+			continue
+		var cur := MCPFileTools.content_hash(sp)
+		var one := MCPEditorEnv.scene_save_guard(sp, cur, force)
+		if not one.is_empty():
+			drifted.append(one.get("structuredContent", {}))
+	if not drifted.is_empty():
+		return MCPResult.err_conflict(
+			"拒绝保存全部场景: %d 个场景的磁盘内容在编辑器加载后已被别人改动, 现在保存会整份覆盖它们。本次一个场景都没存。" % drifted.size(),
+			"逐个 open_scene 重新加载(或确认要覆盖时才带 force=true)后再存; 只想存当前场景请用 scope=scene。",
+			{"conflicts": drifted, "saved": false})
+	var proj_blocked := _project_write_guard(args)
+	if not proj_blocked.is_empty():
+		return proj_blocked
 	# save_all_scenes() 返回 void, 拿不到逐场景的错误码 —— 只能报"已请求保存"。
 	EditorInterface.save_all_scenes()
 	var ps := ProjectSettings.save()
+	for p in EditorInterface.get_open_scenes():
+		var sp := str(p).strip_edges()
+		if not sp.is_empty():
+			MCPEditorEnv.remember_scene_baseline(sp, MCPFileTools.content_hash(sp))
+	_project_baseline = MCPFileTools.content_hash(PROJECT_FILE)
 	return MCPResult.ok_json({
 		"scope": "all",
 		"project_settings_error_code": ps,
+		"project_file_hash": _project_baseline,
 		"message": "已保存全部打开的场景, 项目设置(err=%d)" % ps,
 	})
 

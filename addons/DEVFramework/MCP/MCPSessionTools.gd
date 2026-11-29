@@ -27,12 +27,15 @@ static func tools() -> Array:
 	return [
 		{
 			"name": "run_tests",
-			"desc": "运行单元测试(Scripts/Test/ 下 extends TestCase, test_ 方法自动发现)。script 必填: 脚本名子串 / 'all'=全量 / 内联 GDScript 源码(不落盘)。process 必填: editor|game|both。**长任务**: wait_sec 默认 5, 超窗口返回 {job_id, running:true}, 用 job_wait 继续等; 建议 wait_sec=0~5 避免客户端 30s 超时丢 job_id。**单实例同一时刻只跑一个测试**: 别人在跑时用 queue=true 排队, 否则你拿到的是别人的快照(started_now=false)。详见 resources: devframework://docs/run_tests",
+			"desc": "运行单元测试(Scripts/Test/ 下 extends TestCase, test_ 方法自动发现)。script 必填: 脚本名子串 / 'all'=全量 / 内联 GDScript 源码(不落盘)。process 必填: editor|game|both。**长任务**: wait_sec 默认 5, 超窗口返回 {job_id, running:true}, 用 job_wait 继续等; 建议 wait_sec=0~5 避免客户端 30s 超时丢 job_id。**默认不在编辑器进程里跑**: 起独立 headless 子进程, 不重置静态态/不抢日志/不阻塞(只有 in_process=true 才原地跑)。**单实例同一时刻只跑一个测试**: 别人在跑时用 queue=true 排队, 否则你拿到的是别人的快照(started_now=false)。详见 resources: devframework://docs/run_tests",
 			"schema": {"type": "object", "properties": {
-				"process": {"type": "string", "enum": ["editor", "game", "both"], "description": "在哪个进程跑: editor=编辑器进程(只跑进程无关用例); game=游戏进程(跑 needs_game_process() 用例; 无运行中的游戏时自动启动一个); both=先 editor 段再 game 段并合并(**同步阻塞**, 跑全量用)。"},
+				"process": {"type": "string", "enum": ["editor", "game", "both"], "description": "在哪个进程跑: editor=进程无关用例(**默认在独立 headless 子进程里跑, 不动编辑器**); game=游戏进程(跑 needs_game_process() 用例; 无运行中的游戏时自动启动一个); both=先 editor 段(同样默认子进程)再 game 段并合并, 跑全量用。子进程读**磁盘**上的脚本: 编辑器里未保存的改动不会被测到, 先 save。"},
+				"timeout_sec": {"type": "number", "minimum": 0, "description": "子进程硬超时秒数(默认 1800, 0=不限)。到点杀掉子进程并判失败(带日志尾部), 不会拖住编辑器。"},
 				"script": {"type": "string", "description": "必填。二选一(靠内容自动判别): ①测试脚本路径子串(如 'test_game_replay'), 只运行匹配的用例文件; 'all'=全量(**不推荐**: 耗时可能过长)。②**内联 GDScript 源码**——含换行 或 以 'extends ' 开头即判为源码, 需 `extends TestCase` 并定义 test_ 开头的断言方法, 直接编译运行、**不落盘**, 适合临时验证(上限 8192 字符)。单个词(含打错的脚本名)一律按选择器处理。"},
 				"wait_sec": {"type": "number", "minimum": 0, "maximum": 25, "description": "启动后最多阻塞等待秒数(默认 5, 0=立即返回 job_id, 上限 25)。长测试建议 0~5, 再用 job_wait(job_id) 轮询，避免客户端 30s 超时丢失 job_id。"},
 				"queue": {"type": "boolean", "description": "默认 false: 已有其他任务在跑时**不启动你的测试**, 直接回 started_now=false 的忙碌快照(容易误读成自己的结果)。true=先排队等前一个任务结束(最多 20s)再启动, 这才是「第二个 agent 也要跑测试」该用的姿势。"},
+				"in_process": {"type": "boolean", "description": "默认 false: 在**独立的 headless 子进程**里跑(不动你正在用的编辑器: 不重置静态态、不抢日志、不阻塞)。只有需要直接断言当前编辑器内存态(打开的场景/选中节点)时才传 true —— 那会把编辑器正在用的静态态复位, 与别人正在改的东西相撞。"},
+				"actor": MCPToolContract.actor_arg(),
 			}, "required": ["process", "script"]},
 			"handler": _handle_run_tests,
 		},
@@ -47,15 +50,18 @@ static func tools() -> Array:
 		},
 		{
 			"name": "job_list",
-			"desc": "列出本进程记得的 job(最近的在前, 摘要级: 状态/进度/耗时/ETA/是否已请求取消)。用于「不知道 job_id 但想知道那个任务怎样了」—— 例如上一次响应被客户端超时丢掉了。要完整结果(含 result)仍用 job_wait(job_id)。",
-			"schema": MCPToolContract.no_arg(),
+			"desc": "列出本进程记得的 job(最近的在前, 摘要级: 状态/进度/耗时/ETA/是否已请求取消/是**谁**启动的 owner)。多子代理共用一个实例时用它确认「那个跑着的任务是不是我的」(每条带 mine)。要完整结果(含 result)仍用 job_wait(job_id)。",
+			"schema": {"type": "object", "properties": {"actor": MCPToolContract.actor_arg()}},
 			"handler": _handle_job_list,
 		},
 		{
 			"name": "job_cancel",
-			"desc": "请求取消长任务(在任务的下一个检查点生效; 正在 await 的协程无法中途掐断, 所以可能还要等当前用例跑完)。",
+			"desc": "请求取消长任务(在任务的下一个检查点生效; 正在 await 的协程无法中途掐断, 所以可能还要等当前用例跑完)。**只能取消自己的 job**: 归属靠 job_token(启动时返回的一次性凭据, 最可靠) 或 actor(客户端没发会话头时全是 shared, 判不出来)。两者都证明不了、且不是自己的任务时会拒绝(回 error_category=conflict + 它的 owner), 确认要打断别人的任务才带 force=true。",
 			"schema": {"type": "object", "properties": {
 				"job_id": {"type": "string", "description": "要取消的 job_id。"},
+				"job_token": MCPToolContract.token_arg("启动这个 job"),
+				"actor": MCPToolContract.actor_arg(),
+				"force": MCPToolContract.force_arg("确认要打断别的调用方正在跑的任务"),
 			}, "required": ["job_id"]},
 			"handler": _handle_job_cancel,
 		},
@@ -70,6 +76,12 @@ static func tools() -> Array:
 				"key": {"type": "string", "description": "action=history 时的 key 子串过滤(如 'test:' 只看测试基线, 'job:run_tests' 只看测试任务); 省略=全部。"},
 			}, "required": ["process", "action"]},
 			"handler": _handle_perf,
+		},
+		{
+			"name": "whoami",
+			"desc": "我是谁 + 本进程工具表健康: 调用方标识(actor)、还连着哪些调用方、编辑器还是游戏进程、工具数/世代/坏域/需重启文件。多子代理共用一个实例时, 先用它确认自己的身份(actor 是否 shared)与工具表是否完整, 再把 job_cancel/job_list 的 actor 校验对上; 排查「谁在动我的场景/谁占着长任务」也看这里。",
+			"schema": {"type": "object", "properties": {"actor": MCPToolContract.actor_arg()}},
+			"handler": _handle_whoami,
 		},
 		{
 			"name": "get_logs",
@@ -103,6 +115,26 @@ static func _handle_job_wait(args: Dictionary) -> Dictionary:
 	if Engine.is_editor_hint():
 		return await rt.call_job_wait_routed(args)
 	return await rt.call_job_wait_local(args)
+
+## 身份自检: 归属校验(job_cancel/game_control)都基于这个 actor, 对不上时最先查这里。
+static func _handle_whoami(args: Dictionary) -> Dictionary:
+	var rt: Variant = _rt()
+	if rt == null:
+		return MCPResult.err_internal("会话域未绑定运行时", "调用 refresh_tools 重建注册表; 仍失败说明宿主注册后没走 _bind_domains")
+	var srv: Variant = rt.server
+	var me: String = str(srv.actor(args))
+	var payload := {
+		"actor": me,
+		"explicit": not str(args.get("actor", "")).strip_edges().is_empty(),
+		"process": "editor" if Engine.is_editor_hint() else "game",
+		"sessions": srv.sessions_snapshot(),
+		"scope": "actor 默认取 MCP 会话头(Mcp-Session-Id); 不发该头的客户端会落到 shared, 那种情况下归属校验退化成'人人可取消' —— 这时只有启动任务返回的 job_token / game_token 能证明归属。",
+		"registry": srv.registry_health(),
+	}
+	if me.is_empty() or me == "shared":
+		payload["identity_warning"] = "你是 shared: 客户端没发 Mcp-Session-Id, 也没显式传 actor。多子代理共用一个实例时请每次调用都传 actor=(你的名字), 或保存长任务返回的 job_token; 否则 job_cancel/game_control 的归属校验形同虚设。"
+	return MCPResult.ok_json(payload)
+
 
 static func _handle_job_list(args: Dictionary) -> Dictionary:
 	var rt: Variant = _rt()

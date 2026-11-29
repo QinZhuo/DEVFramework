@@ -30,17 +30,22 @@ static func tools() -> Array:
 	return [
 		{
 			"name": "game_control",
-			"desc": "游戏运行控制。start=以调试模式启动(等效F5, 自动建 EngineDebugger 调试线, 缺省用主场景, 已在运行则先停旧实例); stop=停止; continue=解除因脚本错误/断点造成的暂停(报 error_category=game_breaked 时用它, 未暂停时是安全空操作)。**【副作用】start/stop 会抢占用户手头正在调试的游戏进程 —— 执行前先用 get_editor_activity 确认没有人在调试, 执行后游戏不会自动恢复。**",
+			"desc": "游戏运行控制。start=以调试模式启动(等效F5, 自动建 EngineDebugger 调试线, 缺省用主场景, 已在运行则先停旧实例)并在结果里给 game_token; stop=停止(要停别人启动的游戏需带 game_token 或 force); continue=解除因脚本错误/断点造成的暂停(报 error_category=game_breaked 时用它, 未暂停时是安全空操作)。**【副作用】start/stop 会抢占用户手头正在调试的游戏进程 —— 执行前先用 get_editor_activity 确认没有人在调试, 执行后游戏不会自动恢复。**",
 			"schema": {"type": "object", "properties": {
 				"action": {"type": "string", "enum": ["start", "stop", "continue"], "description": "启动/停止/解除断点暂停"},
-				"scene": {"type": "string", "description": "action=start 时可选: 要运行的场景 res:// 或 uid:// 路径"}
+				"scene": {"type": "string", "description": "action=start 时可选: 要运行的场景 res:// 或 uid:// 路径"},
+				"game_token": MCPToolContract.token_arg("game_control(action=start)"),
+				"actor": MCPToolContract.actor_arg(),
+				"force": MCPToolContract.force_arg("确认要停掉/重启别人启动的调试游戏实例"),
 			}, "required": ["action"]},
 			"handler": _handle_game_control,
 		},
 		{
 			"name": "refresh_tools",
 			"desc": "重建 MCP 工具注册表并跑契约自检, 返回工具数与 schema_fingerprint(同值=注册表没变)。只对**域脚本**(MCP 目录下除 MCPDevServer.gd 以外的文件)的改动有效; 改了 MCPDevServer.gd 自身必须 restart_editor —— 那种情况下本工具仍报成功, 靠 fingerprint 不变识别。客户端不会自动刷新 tools/list(服务器发不出 list_changed), 需重连 MCP。详见 resources: devframework://docs/refresh_tools",
-			"schema": MCPToolContract.no_arg(),
+			"schema": {"type": "object", "properties": {
+				"force": {"type": "boolean", "description": "默认 false=磁盘世代没变时直接回当前指纹(不重编译, 约 10ms)。传 true 强制整表重建并重跑契约自检。"},
+			}},
 			"handler": _handle_refresh_tools,
 		},
 		{
@@ -74,34 +79,61 @@ static func _handle_game_control(args: Dictionary) -> Dictionary:
 ## 自检结果必须回给调用方: 只落到编辑器日志里等于没查(AI 改完框架脚本看不见对错)。
 ## 判定"是否真的生效"以 schema_fingerprint 跨次对比为准 —— 客户端缓存了旧 tools/list 时,
 ## 只有指纹能说明服务器侧到底换没换。
-static func _handle_refresh_tools(_args: Dictionary) -> Dictionary:
+static func _handle_refresh_tools(args: Dictionary) -> Dictionary:
 	if not Engine.is_editor_hint():
 		return MCPResult.err_validation("仅在编辑器模式可用", "游戏进程与导出包里没有可重建的编辑域")
 	if not _rebuild.is_valid():
 		return MCPResult.err_internal("注册表重建回调未绑定", "restart_editor 后重试")
-	var r: Dictionary = _rebuild.call()
+	var r: Dictionary = _rebuild.call(bool(args.get("force", false)))
 	var count := int(r.get("count", 0))
 	var fp := str(r.get("fingerprint", ""))
 	var issues: Array = r.get("issues", [])
 	var stale: Array = r.get("stale_leaves", [])
-	# 叶子改动不生效是"看起来成功了其实跑旧代码", 必须单独说, 不能混进 audit 的通过/失败。
+	var broken: Array = r.get("broken_scripts", [])
+	var gen := str(r.get("generation", ""))
+	var disk_gen := str(r.get("disk_generation", ""))
+	# 拒绝重建必须**是错误**: 回 ok 会让调用方以为磁盘改动已生效, 而实际上跑的还是旧表。
+	if not broken.is_empty():
+		var parts: PackedStringArray = []
+		for b in broken:
+			if b is Dictionary:
+				parts.append("%s (%s)" % [str((b as Dictionary).get("path", "?")), str((b as Dictionary).get("error", ""))])
+		var res := MCPResult.err_validation(
+			"拒绝重建工具注册表: %d 个域脚本当前不可用(编译失败, 或磁盘改了但正在跑缓存的旧版本)。\n  - %s\n本次**没有换表**: 仍在用上一代(%d 个工具, 世代 %s), 磁盘上的改动尚未生效(工具不会凭空消失, 但也不是新版)。" % [broken.size(), "\n  - ".join(parts), count, gen],
+			"修好上述脚本后重试 refresh_tools(预检通过才会换表); 要立刻让编辑器可用就 restart_editor —— 坏脚本所在的域会整体缺失, 其余域照常。")
+		var sc: Dictionary = res.get("structuredContent", {})
+		sc["kept_registry"] = true
+		sc["tool_count"] = count
+		sc["generation"] = gen
+		sc["disk_generation"] = disk_gen
+		sc["broken_scripts"] = broken
+		sc["requires_restart"] = r.get("requires_restart", [])
+		res["structuredContent"] = sc
+		return res
+	var rebuilt := bool(r.get("rebuilt", true))
+	var fast := bool(r.get("fast_path", false))
+	var restart: Array = r.get("requires_restart", [])
+	# 三类"看起来成功、其实没生效"必须各自单独说, 不能混进 audit 的通过/失败:
+	#   叶子脚本(const preload, 换代才生效) / 基建脚本(声明 class_name, 只能重启) / 快路径(压根没重编译)。
 	var stale_note := "" if stale.is_empty() else "【叶子脚本未换代】%s 是域里 const preload 绑定的, 磁盘已改但当前仍跑旧版(需要 restart_editor, 或等编辑器文件系统重扫后再 refresh_tools)。" % ", ".join(PackedStringArray(stale))
-	if issues.is_empty():
-		return MCPResult.ok_json({
-			"tool_count": count,
-			"schema_fingerprint": fp,
-			"audit": "pass",
-			"stale_leaves": stale,
-			"message": "%s服务器侧工具注册表已重建: %d 个工具, 契约自检通过, 指纹 %s。判定'是否真的生效'以本指纹跨次对比为准(指纹不变即注册表没变)。【客户端不一定同步】本服务器是短连接 HTTP, 发不出 notifications/tools/list_changed(capabilities 已如实报 listChanged:false), 因此客户端若缓存了旧的 tools/list, 它手上的 schema 仍是旧的 —— 需在 IDE 侧重连 MCP 才会刷新; 在此之前, 以 tools/list 直查服务器为准, 不要拿会话开始时的快照当权威。" % [stale_note, count, fp],
-		})
-	return MCPResult.ok_json({
+	var restart_note := "" if restart.is_empty() else "【必须重启编辑器】%s 声明了 class_name(无法被热编译替换), 磁盘改动**没有**生效 —— 调 restart_editor。世代戳已不含这些文件, 所以『世代一致』并不代表它们已更新。" % ", ".join(PackedStringArray(restart))
+	var did := "沿用当前一代(磁盘没变, 未重编译)" if fast else "已重建"
+	var audit_text := "契约自检通过" if issues.is_empty() else "但契约自检发现 %d 个问题(见 issues)" % issues.size()
+	var payload := {
 		"tool_count": count,
 		"schema_fingerprint": fp,
-		"audit": "fail",
-		"issues": issues,
+		"generation": gen,
+		"disk_generation": disk_gen,
+		"rebuilt": rebuilt,
+		"fast_path": fast,
+		"audit": "pass" if issues.is_empty() else "fail",
 		"stale_leaves": stale,
-		"message": "%s服务器侧工具注册表已重建: %d 个工具, 但契约自检发现 %d 个问题(见 issues), 指纹 %s。判定'是否真的生效'以本指纹跨次对比为准。【客户端不一定同步】本服务器推不出 tools/list_changed, 客户端缓存的旧 tools/list 要到 IDE 侧重连 MCP 才刷新。" % [stale_note, count, issues.size(), fp],
-	})
+		"requires_restart": restart,
+		"message": "%s%s服务器侧工具注册表%s: %d 个工具, %s, 指纹 %s。判定'是否真的生效'以本指纹跨次对比为准(指纹不变即注册表没变)。【客户端不一定同步】本服务器是短连接 HTTP, 发不出 notifications/tools/list_changed(capabilities 已如实报 listChanged:false), 因此客户端若缓存了旧的 tools/list, 它手上的 schema 仍是旧的 —— 需在 IDE 侧重连 MCP 才会刷新; 在此之前, 以 tools/list 直查服务器为准, 不要拿会话开始时的快照当权威。" % [stale_note, restart_note, did, count, audit_text, fp],
+	}
+	if not issues.is_empty():
+		payload["issues"] = issues
+	return MCPResult.ok_json(payload)
 
 
 static func _handle_build_native(args: Dictionary) -> Dictionary:

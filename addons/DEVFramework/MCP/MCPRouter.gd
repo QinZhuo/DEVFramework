@@ -95,7 +95,13 @@ func forward(req: Dictionary, req_id: Variant, _tool_name: String, route: Dictio
 			(fargs as Dictionary).erase("instance")
 	# id 必须原样带过去: 客户端只认自己发的那个 id。
 	var timeout_ms := int(server._game_call_timeout_ms()) + margin_ms
-	var resp: Dictionary = await hub.forward(int(route["port"]), fwd, timeout_ms, proto)
+	# 身份也必须带过去: 目标实例会用它判"这是谁发起的 job/游戏"。参数里的显式 actor 优先于会话头。
+	var fwho := {}
+	if fparams is Dictionary:
+		var fa: Variant = (fparams as Dictionary).get("arguments", null)
+		if fa is Dictionary:
+			fwho = fa
+	var resp: Dictionary = await hub.forward(int(route["port"]), fwd, timeout_ms, proto, server.actor(fwho))
 	if resp.is_empty() or resp.has("__http_status"):
 		# 先探注册表里它还活着吗: 心跳过期与"TCP 拒绝"是两种不同诊断。
 		var still: Dictionary = hub.find_by_uid(str(route.get("uid", "")))

@@ -11,6 +11,7 @@ extends RefCounted
 ## 写路径守卫与 dry_run 不是冗余检查: 漏一次就能删错东西或损坏工程, 且**不报错**。
 const MCPResult := preload("res://addons/DEVFramework/MCP/MCPResult.gd")
 const MCPToolContract := preload("res://addons/DEVFramework/MCP/MCPToolContract.gd")
+const MCPEditorEnv := preload("res://addons/DEVFramework/MCP/MCPEditorEnv.gd")
 
 
 ## ======= 域注册入口 =======
@@ -141,6 +142,11 @@ static func _normalize_hash(value: String) -> String:
 		h = h.substr(HASH_PREFIX.length())
 	return h
 
+## 条件判定(公开): 场景/项目设置等域也要用同一套三形态语义, 各写一份必然漂移。
+static func if_match_satisfied(cond: String, current_hash: String) -> bool:
+	return _if_match_ok(cond, current_hash)
+
+
 ## 条件判定。三种形态: "*"=必须已存在, "absent"=必须不存在, 其余=必须等于当前哈希。
 static func _if_match_ok(cond: String, current_hash: String) -> bool:
 	if cond == IF_MATCH_ANY:
@@ -256,17 +262,27 @@ static func _handle_write_file(args: Dictionary) -> Dictionary:
 	var werr := _atomic_write(path, bytes)
 	if not werr.is_empty():
 		return MCPResult.fail(werr)
-	return MCPResult.ok_json({
+	var written := content_hash(path)
+	var out := {
 		"path": path,
 		"size": bytes.size(),
 		"mode": mode,
 		"existed": existed,
 		"previous_hash": current,
-		"content_hash": content_hash(path),
+		"content_hash": written,
 		"if_match": if_match,
 		"atomic": true,
 		"message": ("内容追加成功" if mode == "append" else "文件写入成功") + ("(已按 if_match 校验)" if not if_match.is_empty() else ""),
-	})
+	}
+	# 编辑器把这个文件当成场景打开着(有基线)且内容已变 ⇒ 它内存里那份现在是旧的。
+	# 这时候不提醒的话, 下一次 save 会静默把这次写入覆盖掉 —— 反过来也一样。
+	var base := MCPEditorEnv.scene_baseline(path)
+	if not base.is_empty() and base != written:
+		out["editor_copy_stale"] = true
+		out["hint"] = "该文件正被编辑器打开, 编辑器内存里是旧内容: 在编辑器里保存会触发 conflict(见 save 的基线校验); 要让编辑器接受磁盘内容, 先 open_scene(path=\"%s\") 重新加载。" % path
+		# 基线**故意不动**: 它代表"编辑器内存对应的磁盘内容"。写成新 hash 会让闸门失去意义 ——
+		# 编辑器内存仍是旧的, 下一次 save 就会把这份新内容整份覆盖, 而基线看起来却"一致"。
+	return MCPResult.ok_json(out)
 
 
 ## 冲突结果(结构化): 调用方要能直接读到 current_hash 才能"合并后重写", 只给一句话就只剩覆盖或放弃。

@@ -22,19 +22,45 @@ static var _seq := 0
 ## 当前正在跑的 job(同一时刻只允许一个: 长任务通常改共享状态, 并发会互相污染)
 static var _active := ""
 
+## 一次性凭据: 启动任务时返回, 取消时凭它证明"这是我的任务"。
+## 为什么需要它 —— 实测: 真实 MCP 客户端(dsh-mcp-connector)根本不发 Mcp-Session-Id, 于是所有调用方
+## 都叫 shared; 而"空/shared = 未知身份不参与判定"的规则让归属校验在默认配置下形同虚设。
+## token 与身份体系无关: 谁拿到它谁就能取消, 所以它只回给**启动者**(不进 status/job_list)。
+static func new_token() -> String:
+	return "%08x%04x" % [absi(Time.get_ticks_usec() & 0xFFFFFFFF), absi(randi() & 0xFFFF)]
+
+
+## 该 job 的凭据是否对得上(空 job_id 时按"当前 active"解析)。
+static func token_matches(job_id: String, token: String) -> bool:
+	if token.is_empty():
+		return false
+	var id := job_id if not job_id.is_empty() else _pick()
+	var job: Dictionary = _jobs.get(id, {})
+	if job.is_empty():
+		return false
+	return str(job.get("token", "")) == token
+
+
+## 两个归属标识是否算"不同人"。shared/空 = 未知身份, 不参与判定 —— 宁可少拦一次, 不可误拦。
+static func owners_differ(a: String, b: String) -> bool:
+	if a.is_empty() or b.is_empty() or a == "shared" or b == "shared":
+		return false
+	return a != b
+
+
 ## 启动任务并**立即返回**快照(刻意不含 await: 老调用点不必改写)。
 ## 已有任务在跑时**不启动**, 回别人的快照并标 started_now=false —— 免得调用方把别人的结果
 ## 当成自己的(那是最难查的误判)。要排队请用 start_or_queue()。
-static func start(key: String, work: Callable) -> Dictionary:
+static func start(key: String, work: Callable, owner := "") -> Dictionary:
 	if _active != "":
 		return _already_running_snapshot("已有任务在跑(%s)。**本次没有启动你的任务**, 上面是它的快照。" % str(status(_active).get("key", "")))
-	return _launch(key, work)
+	return _launch(key, work, owner)
 
 
 ## 排队启动: queue_wait_ms>0 且已有任务在跑时, 先等它结束(最多这么久)再启动自己的。
 ## 多调用方共用同一实例时, "第二个人的测试"才不会变成"第一个人的 job 快照"。
 ## 含 await ⇒ **调用方必须 await**; 不需要排队的普通启动请用 start()(它不是协程)。
-static func start_or_queue(key: String, work: Callable, queue_wait_ms: int) -> Dictionary:
+static func start_or_queue(key: String, work: Callable, queue_wait_ms: int, owner := "") -> Dictionary:
 	if _active != "" and queue_wait_ms > 0:
 		var deadline := Time.get_ticks_msec() + queue_wait_ms
 		while _active != "" and Time.get_ticks_msec() < deadline:
@@ -43,16 +69,19 @@ static func start_or_queue(key: String, work: Callable, queue_wait_ms: int) -> D
 			var busy := _already_running_snapshot("排队等了 %dms 仍未轮到(前一个任务还在跑), 本次没有启动你的任务。" % queue_wait_ms)
 			busy["queued"] = true
 			return busy
-	return start(key, work)
+	return start(key, work, owner)
 
 
 ## 真正建 job 并推到下一帧执行。start / start_or_queue 共用, 免得两处各写一份建表逻辑。
-static func _launch(key: String, work: Callable) -> Dictionary:
+## owner: 调用方标识(空=未知)。只用于归属与越权取消判定, 不参与调度。
+static func _launch(key: String, work: Callable, owner := "") -> Dictionary:
 	_seq += 1
 	# 带进程标识: 编辑器与游戏进程各自独立计数, 都从 job_1 开始 ⇒ 撞号时
 	var id := "%s_job_%d" % [_proc_tag(), _seq]
 	_jobs[id] = {
-		"job_id": id, "key": key, "status": "running",
+		# token 刻意与 owner 并列: owner 可能不可信(shared), token 永远是可信凭据。
+		"token": new_token(),
+		"job_id": id, "key": key, "owner": owner, "status": "running",
 		"progress": 0, "total": 0, "current": "", "message": "",
 		"started_at": Time.get_ticks_msec(), "started_us": Time.get_ticks_usec(), "finished_at": 0,
 		"result": {}, "cancel_requested": false, "samples": [],
@@ -66,6 +95,13 @@ static func _launch(key: String, work: Callable) -> Dictionary:
 	var snap := status(id)
 	# 与 _already_running_snapshot 对称: 调用方只认这一个字段就知道"这次到底跑没跑我的任务"。
 	snap["started_now"] = true
+	# 凭据只在这里出现一次: 之后 status/job_list 都不带(否则等于公开给所有调用方)。
+	snap["job_token"] = str(_jobs[id].get("token", ""))
+	if owner.is_empty() or owner == "shared":
+		snap["owner_verified"] = false
+		snap["token_hint"] = "本次调用方身份不可验证(owner=shared)。要保证只有你能取消这个任务: 取消时带上 job_token=%s, 或调用时传 actor。之后调 job_cancel 不带 token 时, 任何调用方都能取消它。" % snap["job_token"]
+	else:
+		snap["owner_verified"] = true
 	return snap
 
 
@@ -224,6 +260,7 @@ static func _snapshot(id: String, job: Dictionary) -> Dictionary:
 	return {
 		"job_id": id,
 		"key": str(job.get("key", "")),
+		"owner": str(job.get("owner", "")),
 		"status": str(job.get("status", "")),
 		"running": running,
 		"progress": int(job.get("progress", 0)),

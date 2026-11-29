@@ -71,6 +71,40 @@ static func write_content() -> Dictionary:
 		"dry_run": dry_run_arg(),
 	}, "required": ["path", "content"]}
 
+## 调用方标识(可选)。默认由服务器从 MCP 会话头推导, 老客户端没有会话头时统一为 shared;
+## 那种情况下显式传它才能让"谁的 job / 谁能取消"成立。
+static func actor_arg() -> Dictionary:
+	return {"type": "string", "description": "可选: 你的调用方标识。默认取 MCP 会话标识(客户端不发会话头时为 shared)。多子代理共用一个实例时强烈建议每个代理传自己的名字 —— 长任务的归属与取消校验都靠它。"}
+
+
+## eval_code 的完整 schema: 唯一一个"不在契约里"的内联 schema —— 它曾直接写死在 MCPDevServer 的
+## 注册处, 于是两处 schema 风格漂移时没人发现。放这里, 与其它工具共用同一套字段工厂。
+static func eval_code_schema() -> Dictionary:
+	return {"type": "object", "properties": {
+		"process": {"type": "string", "enum": ["editor", "game"], "description": "在哪个进程执行: editor=编辑器进程; game=游戏进程(需游戏运行; 导出运行时=本进程)。必填。"},
+		"code": code_arg(),
+		"timeout_ms": code_timeout_arg(),
+		"auto_resume": {"type": "boolean", "description": "仅 process=game 有意义: 游戏断点暂停时先 game_control(action=continue) 再执行(默认 false)。"},
+		"allow_stale": {"type": "boolean", "description": "跳过脚本新鲜度闸门, 允许在 磁盘已改、进程仍是旧代码 时执行。仅供只读排查; 写操作不要用。默认 false。"},
+	}, "required": ["process"]}
+
+
+## 一次性凭据(启动任务/游戏时返回)。身份不可验证(shared)时, 它是"这东西是我起的"的唯一证明。
+## 比 actor 更可信: 它不依赖客户端是否发会话头, 也不依赖调用方自觉报名字。
+static func token_arg(what: String) -> Dictionary:
+	return {"type": "string", "description": "可选但建议: %s 时返回的一次性凭据。带上它就能在不依赖 actor 的情况下证明归属; 传错会被直接拒绝。"}
+
+
+## 强制覆盖前置校验(默认 false)。逃生口: 只在调用方**确认过要覆盖别人改动**时才能用。
+static func force_arg(what: String) -> Dictionary:
+	return {"type": "boolean", "description": "默认 false。%s时才跳过前置校验 —— 用完这份数据就再也找不回来, 只有确认要覆盖对方改动时才传。" % what}
+
+
+## 共享文件(project.godot 等)的 if_match: 与 write_file 同一套三形态(hash / "*" / "absent")。
+static func if_match_arg(target: String) -> Dictionary:
+	return {"type": "string", "description": "可选前置条件(乐观并发): %s 当前的 content_hash / \"*\" 要求存在 / \"absent\" 要求不存在。不满足时**不做任何写入**并返回 error_category=conflict 与当前 hash。" % target}
+
+
 ## 场景游标前置条件(可选)。与 node_path() 并列而不是塞进它: 只读工具不需要它。
 static func scene_expect() -> Dictionary:
 	return {"type": "string", "description": "可选前置条件: 你以为当前编辑的是哪个场景(res:// 路径)。与编辑器实际场景不一致时**不做任何改动**并返回 error_category=conflict(带 scene_current)。多调用方共用一个编辑器时用它防「我 open_scene 之后被别人的一次 open_scene 切走」。"}

@@ -150,7 +150,7 @@ static func _apply_session_facts(info: Dictionary) -> void:
 	# session_active 与 game_running 同源, 不由外部注入。
 	info["session_active"] = facts.get("game_running")
 	# 多实例身份: 只在宿主注入时才出现(旧宿主/运行时进程没有这几个键), 缺省不写 null。
-	for key in ["instance_id", "instance_role", "mcp_port", "instance_note"]:
+	for key in ["instance_id", "instance_role", "mcp_port", "instance_note", "registry"]:
 		if facts.has(key):
 			info[key] = facts.get(key)
 	if not facts.is_empty():

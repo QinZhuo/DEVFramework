@@ -66,3 +66,46 @@ static func scene_guard(expect_raw: String) -> Dictionary:
 			want, current if not current.is_empty() else "(没有打开任何场景)"],
 		"先 open_scene(path=\"%s\") 把场景切回来再重试; 确认就是要作用于当前这个场景时, 省略 scene 参数。" % want,
 		{"scene_expected": expect, "scene_current": current})
+
+## ======= 场景文件基线: 编辑器内存 vs 磁盘 =======
+## 编辑器里的 save 是"把内存里的场景整份写回", 它不会问磁盘有没有被别人改过 —— 这是多调用方共用
+## 一个编辑器时唯一能**不报错就丢掉一整场改动**的路径, 而文件域的 if_match 完全看不见它(那只管
+## 文件域自己的读-写)。做法: 打开/保存/写盘时记下当时的磁盘 hash, 保存前再算一次, 不等就拒绝。
+## 没有基线时不拦(证明不了冲突): 编辑器刚重启、还没经过本工具打开过的场景就是这种情况, 只能是尽力而为。
+static var _scene_baselines := {}   # res://xxx.tscn -> "sha256:..."
+
+
+## 记下某个场景文件的磁盘内容 hash(打开/保存/外部写盘后调)。
+static func remember_scene_baseline(path: String, hash: String) -> void:
+	var key := path.strip_edges()
+	if key.is_empty():
+		return
+	_scene_baselines[key] = hash
+
+
+## 已知基线; 没有则空串。
+static func scene_baseline(path: String) -> String:
+	return str(_scene_baselines.get(path.strip_edges(), ""))
+
+
+static func forget_scene_baseline(path: String) -> void:
+	_scene_baselines.erase(path.strip_edges())
+
+
+## 测试/复位用: 丢掉全部基线。
+static func clear_scene_baselines() -> void:
+	_scene_baselines.clear()
+
+
+## 保存前校验: 磁盘当前 hash 与基线不一致 ⇒ 别人改过这个文件, 此时保存等于把他那份整份覆盖。
+## 返回 {} = 放行; 否则返回现成的 conflict 结果。force=true 跳过(调用方明确知道自己在覆盖)。
+static func scene_save_guard(path: String, current_hash: String, force: bool) -> Dictionary:
+	if force:
+		return {}
+	var base := scene_baseline(path)
+	if base.is_empty() or current_hash.is_empty() or base == current_hash:
+		return {}
+	return MCPResult.err_conflict(
+		"拒绝保存 %s: 磁盘内容在编辑器加载之后已被别人改动过, 现在保存会把那份改动整份覆盖。\n  编辑器基线: %s\n  磁盘当前:  %s" % [path, base, current_hash],
+		"① 先 open_scene(path=\"%s\") 重新加载磁盘版本(编辑器里未保存的改动会丢), 再重做你的编辑; ② 确认要覆盖对方改动时才带 force=true 保存。" % path,
+		{"path": path, "expected_hash": base, "current_hash": current_hash, "saved": false})

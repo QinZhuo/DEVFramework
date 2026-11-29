@@ -10,6 +10,12 @@ const MCPLogTools := preload("res://addons/DEVFramework/MCP/MCPLogTools.gd")
 ## MCPDevServer（Variant：跨编译代次不信任类型标注）
 var server = null
 
+## 当前运行中的游戏是谁启动的(空=未知)。start 写入, stop 校验并清空。
+## 没有它时, 第二个调用方的 game_control(action=stop) 会安静地掐掉别人的调试会话。
+static var _game_owner := ""
+## 启动游戏时发的一次性凭据(与 job_token 同思路): 身份不可验证时, 它是"我能停这个游戏"的唯一证明。
+static var _game_token := ""
+
 
 func _init(owner) -> void:
 	server = owner
@@ -21,6 +27,7 @@ func _init(owner) -> void:
 ## exclude_filter 排掉。直接写类名会让本文件在包内**解析失败**, 连带整个运行时 MCP 挂掉。
 ## 所以一律按路径 load, 不存在就返回一个可读错误, 而不是让脚本编不过。
 const TEST_RUNNER_PATH := "res://addons/DEVFramework/Test/TestRunner.gd"
+const TEST_PROCESS_PATH := "res://addons/DEVFramework/Test/TestProcess.gd"
 const GDE_REBUILD_PATH := "res://addons/DEVFramework/Core/Editor/Generate/GDExtensionRebuild.gd"
 
 
@@ -81,6 +88,83 @@ func call_run_tests_local(args: Dictionary) -> Dictionary:
 	return await _run_tests_start(args, tr.MODE_GAME)
 
 
+## ------- run_tests: 子进程(默认路径) -------
+## 默认在**独立的 headless 子进程**里跑: 编辑器进程内的 TestRunner 会 ResetTool.all() 复位静态态、
+## 挂自己的 logger 抢错误计数、整段占住主循环 —— 与用户/别的 agent 正在改的东西相撞, 排队解决不了。
+## 子进程读**磁盘**上的脚本, 所以"边改边测"要先保存(这也是测试本该断言的状态)。
+func _run_tests_child(args: Dictionary) -> Dictionary:
+	var script := VariantTool.get_string(args, "script").strip_edges()
+	if script.is_empty():
+		return server._fail("必须指定测试脚本(script: 脚本路径子串如 'test_game_replay', 或 'all' 全量, 或内联 GDScript 源码)")
+	var tr: Variant = _load_optional(TEST_RUNNER_PATH)
+	if tr == null:
+		return _missing_dep_error("run_tests", TEST_RUNNER_PATH)
+	var inline := ""
+	var selector := script
+	if tr.is_inline_source(script):
+		var pre: Variant = tr.precheck_inline(script, server._logger)
+		if pre != "":
+			return server._err_validation("内联测试代码预检未通过:\n%s" % pre,
+				"修正内联测试源码后重试; 或改成文件放到 %s 下再用 script 路径跑" % str(tr.TESTS_DIR))
+		inline = script
+		selector = ""
+	var timeout_sec := clampf(VariantTool.get_float(args, "timeout_sec", 1800.0), 0.0, 86400.0)
+	var wait_sec := clampf(VariantTool.get_float(args, "wait_sec", 5.0), 0.0, 25.0)
+	return await _run_as_job("run_tests:child:%s" % script.substr(0, 40),
+		func() -> Dictionary: return await _run_tests_child_sync(selector, inline, false, timeout_sec),
+		int(wait_sec * 1000.0), _queue_wait_ms(args), _owner(args))
+
+
+## 真正起子进程并整理成工具结果(供 run_tests 与 both 的编辑器段共用)。
+func _run_tests_child_sync(selector: String, inline: String, game_mode: bool, timeout_sec: float) -> Dictionary:
+	var tp: Variant = _load_optional(TEST_PROCESS_PATH)
+	if tp == null:
+		return _missing_dep_error("run_tests", TEST_PROCESS_PATH)
+	# 传当前 job 的取消探针: job_cancel 会真的杀掉子进程, 而不是只改个标记陪着它跑完。
+	var raw: Dictionary = await tp.run(server.get_tree(), selector, inline, game_mode, timeout_sec, JobTool.is_cancelled)
+	if not bool(raw.get("started", false)):
+		return server._err_internal("无法启动测试子进程: %s" % str(raw.get("error", "")),
+			"确认 Godot 可执行文件可启动; 需要在当前编辑器进程里原地跑时传 in_process=true。")
+	var rep: Dictionary = raw.get("report", {})
+	var out := {
+		"mode": "child_process",
+		"isolated": true,
+		"exit_code": int(raw.get("exit_code", -1)),
+		"timed_out": bool(raw.get("timed_out", false)),
+		"cancelled": bool(raw.get("cancelled", false)),
+		"elapsed_ms": int(raw.get("elapsed_ms", 0)),
+		"total": int(rep.get("total", 0)),
+		"passed": int(rep.get("passed", 0)),
+		"failed": int(rep.get("failed", 0)),
+		"text": str(rep.get("text", "")),
+		"report_path": str(raw.get("report_path", "")),
+		"log_path": str(raw.get("log_path", "")),
+		"command": str(raw.get("command", "")),
+		"summary": rep.get("summary", {}),
+	}
+	out["ok"] = not bool(out["timed_out"]) and not bool(out["cancelled"]) and int(out["failed"]) == 0 and int(out["total"]) > 0
+	if bool(out["cancelled"]):
+		out["text"] = "[子进程已按 job_cancel 终止] 未跑完, 结果不代表失败\n%s" % str(out.get("text", ""))
+	if rep.is_empty():
+		# 报告缺失最常见的两种原因: 子进程在跑用例之前就崩了 / 超时被杀。此时唯一线索是它的输出尾部。
+		out["report_missing"] = true
+		out["log_tail"] = str(raw.get("log_tail", ""))
+		out["text"] = "[子进程未产出报告] exit=%d\n%s" % [int(out["exit_code"]), str(out["log_tail"])]
+	return server._ok_json(out)
+
+
+## 子进程跑挂了(没报告/超时): 造一个"合法但失败"的 summary, 让 both 的合并与 failures 清单照常工作。
+func _child_failure_summary(tr: Variant, script: String, out: Dictionary) -> Dictionary:
+	var why := "子进程未产出报告"
+	if bool(out.get("timed_out", false)):
+		why = "子进程超时被终止"
+	var text := "<子进程> %s (exit=%d)" % [why, int(out.get("exit_code", -1))]
+	var tail := str(out.get("log_tail", ""))
+	if not tail.is_empty():
+		text += "\n" + tail
+	return tr._error_result(text, script, tr.MODE_EDITOR)
+
+
 ## 启动测试并等一个窗口: 窗口内跑完直接给结果, 超窗则返回 job 凭据交给客户端轮询。
 ## 调用方**不需要**知道 job 的存在 —— 返回体里有 `job_id` 且 `running` 时才需要 job_wait。
 func _run_tests_start(args: Dictionary, mode: String) -> Dictionary:
@@ -99,7 +183,7 @@ func _run_tests_start(args: Dictionary, mode: String) -> Dictionary:
 	var wait_sec := clampf(VariantTool.get_float(args, "wait_sec", 5.0), 0.0, 25.0)
 	return await _run_as_job("run_tests:%s" % script,
 		func() -> Dictionary: return await tr.run_all(script, mode, server._logger),
-		int(wait_sec * 1000.0), _queue_wait_ms(args))
+		int(wait_sec * 1000.0), _queue_wait_ms(args), _owner(args))
 
 
 ## 排队等前一个长任务的上限: 必须小于客户端单次调用的 30s 窗口, 否则调用方先超时, 连 job_id 都拿不到。
@@ -113,22 +197,36 @@ func _queue_wait_ms(args: Dictionary) -> int:
 
 ## 长任务统一收口: 启动 → 等一个窗口(窗口内跑完就直接给结果) → 补"怎么轮询"的提示。
 ## 所有返回 job 凭据的工具都走这里, 否则等待时长与提示文案又会各写一份。
-func _run_as_job(key: String, work: Callable, wait_ms: int = JobTool.DEFAULT_WAIT_MS, queue_wait_ms: int = 0) -> Dictionary:
-	var snap: Dictionary = await JobTool.start_or_queue(key, work, queue_wait_ms)
+## 调用方归属: 显式 actor 参数优先, 否则用服务器从 MCP 会话头推导出的标识。
+## 只用于"谁的 job / 能不能取消", 不参与调度 —— 缺省拿不到身份时退化为 shared(不拦)。
+func _owner(args: Dictionary) -> String:
+	return server.actor(args)
+
+
+func _run_as_job(key: String, work: Callable, wait_ms: int = JobTool.DEFAULT_WAIT_MS, queue_wait_ms: int = 0, owner := "") -> Dictionary:
+	var snap: Dictionary = await JobTool.start_or_queue(key, work, queue_wait_ms, owner)
 	# started_now=false ⟹ 本次没启动(别人的任务在跑): 原样交回快照并提示排队, 绝不能当"我的任务"去等结果。
 	if bool(snap.get("already_running", false)):
 		return server._ok_json(_with_job_hint(snap))
+	var token := str(snap.get("job_token", ""))
 	if bool(snap.get("running", false)) and wait_ms > 0:
 		# 只等调用方指定的窗口：wait_sec=0 时立即把 job_id 交回去，客户端不会因为 30s 超时丢凭据。
 		snap = await JobTool.wait(str(snap.get("job_id", "")), mini(wait_ms, JobTool.DEFAULT_WAIT_MS))
+		# 等待结果是 status 快照(刻意不含凭据) —— 不补回来的话, "跑得久"的任务就永远拿不到 job_token。
+		if not token.is_empty() and not snap.has("job_token"):
+			snap["job_token"] = token
 	return server._ok_json(_with_job_hint(snap))
 
 
 ## 未结束时补一句"怎么轮询"(客户端只认 job_id + running, 提示只是方便读)
 func _with_job_hint(snap: Dictionary) -> Dictionary:
+	var token := str(snap.get("job_token", ""))
 	if bool(snap.get("running", false)):
 		snap["hint"] = "任务超过 %d 秒仍在运行, 已转为 job: 调 job_wait(job_id=\"%s\") 轮询 —— 完成即返回结果, 且不会重跑" % [
 			JobTool.DEFAULT_WAIT_MS / 1000, str(snap.get("job_id", ""))]
+	if not token.is_empty():
+		# 凭据只在启动这一次回给你: 不写明"它有什么用", 调用方会当成无关字段丢掉。
+		snap["hint"] = str(snap.get("hint", "")) + "（job_token=%s: 请保存 —— 取消这个任务时带上它, 否则归属证明不了会被拒绝; 它之后不会再出现在 job_wait/job_list 里)" % token
 	return snap
 
 
@@ -146,14 +244,18 @@ func call_run_tests_routed(args: Dictionary) -> Dictionary:
 	if process == "both":
 		# both = 编辑器段 + 游戏段, 天然是长任务 ⇒ 同样走 job: 超窗就交客户端轮询, 不要阻塞到跑完
 		var both_script := VariantTool.get_string(args, "script").strip_edges()
+		var both_args := args.duplicate(true)
 		return await _run_as_job("run_tests:both:%s" % both_script,
-			func() -> Dictionary: return await _run_tests_both(both_script),
-			JobTool.DEFAULT_WAIT_MS, _queue_wait_ms(args))
+			func() -> Dictionary: return await _run_tests_both(both_args),
+			JobTool.DEFAULT_WAIT_MS, _queue_wait_ms(args), _owner(args))
 	if process == "game":
 		return await _run_tests_in_game(args)
 	var tr: Variant = _load_optional(TEST_RUNNER_PATH)
 	if tr == null:
 		return _missing_dep_error("run_tests", TEST_RUNNER_PATH)
+	# 默认子进程: 不动当前编辑器。只有需要断言编辑器内存态(打开的场景/选中节点)时才 in_process。
+	if not VariantTool.get_bool(args, "in_process"):
+		return await _run_tests_child(args)
 	return await _run_tests_start(args, tr.MODE_EDITOR)
 
 
@@ -193,14 +295,29 @@ func _run_tests_in_game(args: Dictionary) -> Dictionary:
 
 
 ## process=both: 编辑器段 → 游戏段，合并成一份汇总。
-func _run_tests_both(script: String) -> Dictionary:
+func _run_tests_both(args: Dictionary) -> Dictionary:
+	var script := VariantTool.get_string(args, "script").strip_edges()
 	var tr: Variant = _load_optional(TEST_RUNNER_PATH)
 	if tr == null:
 		return _missing_dep_error("run_tests", TEST_RUNNER_PATH)
 	if tr.is_inline_source(script):
 		# 内联源码只跑一次：它是临时逻辑验证，两段跑同一段代码只是翻倍耗时
-		return await tr.run_all(script, tr.MODE_EDITOR, server._logger)
-	var editor_sum: Dictionary = await tr.run_all(script, tr.MODE_EDITOR, server._logger)
+		if VariantTool.get_bool(args, "in_process"):
+			return await tr.run_all(script, tr.MODE_EDITOR, server._logger)
+		return await _run_tests_child(args)
+	var editor_sum: Dictionary
+	if VariantTool.get_bool(args, "in_process"):
+		editor_sum = await tr.run_all(script, tr.MODE_EDITOR, server._logger)
+	else:
+		# 编辑器段同样放子进程: both 最常见的用法是"全量", 而全量最不该占据用户正在用的编辑器。
+		var timeout_sec := clampf(VariantTool.get_float(args, "timeout_sec", 1800.0), 0.0, 86400.0)
+		var child: Dictionary = await _run_tests_child_sync(script, "", false, timeout_sec)
+		if bool(child.get("is_error", false)):
+			return child
+		var sc: Variant = child.get("structuredContent", null)
+		var child_out: Dictionary = sc if sc is Dictionary else {}
+		var sum: Variant = child_out.get("summary", null)
+		editor_sum = sum if sum is Dictionary and not (sum as Dictionary).is_empty() else _child_failure_summary(tr, script, child_out)
 	# 选择器一条都没匹配上(早退结果)：游戏段必然同样为空，不再白起一轮
 	if int(editor_sum.get("total", 0)) == 0 and int(editor_sum.get("failed", 0)) > 0:
 		return editor_sum
@@ -267,12 +384,20 @@ func call_game_control(args: Dictionary) -> Dictionary:
 		"start":
 			# 已在运行时自动停旧实例再启动：旧实例持有的是启动时固化的脚本, 而重启后才会重新读盘。
 			if _has_game_session():
-				await _call_stop_game({})
+				# 旧实例若是别人启动的, 重启等于替它按下停止 —— 同样要归属校验(带 force 才放行)。
+				var stopped: Dictionary = await _call_stop_game(args)
+				if bool(stopped.get("is_error", false)):
+					return stopped
 				if not await _wait_game_stopped(5.0):
 					return server._fail("旧游戏实例 5 秒内未停止, 无法重启。请用 game_control(action=stop) 确认状态后重试。")
-			return await _call_run_game(args)
+			var started: Dictionary = await _call_run_game(args)
+			if not bool(started.get("is_error", false)):
+				_game_owner = server.actor(args)
+				_game_token = JobTool.new_token()
+				started = _attach_game_token(started)
+			return started
 		"stop":
-			return await _call_stop_game({})
+			return await _call_stop_game(args)
 	return server._fail("未知 action: %s (可选 start/stop/continue)" % VariantTool.get_string(args, "action"))
 
 
@@ -334,16 +459,51 @@ func _call_run_game(args: Dictionary) -> Dictionary:
 	return server._ok("已启动游戏(调试模式, 场景=%s), 运行时工具已就绪。" % scene)
 
 
-func _call_stop_game(_args: Dictionary) -> Dictionary:
+## 把 game_token 同时挂进结构化结果与正文: 客户端可能只看正文, 只放 structuredContent 会让它拿不到凭据。
+func _attach_game_token(result: Dictionary) -> Dictionary:
+	var out := result.duplicate(true)
+	var sc: Variant = out.get("structuredContent", null)
+	var scd: Dictionary = (sc as Dictionary).duplicate(true) if sc is Dictionary else {}
+	scd["game_owner"] = _game_owner
+	scd["game_token"] = _game_token
+	scd["owner_verified"] = not (_game_owner.is_empty() or _game_owner == "shared")
+	out["structuredContent"] = scd
+	var content: Variant = out.get("content", null)
+	if content is Array and not (content as Array).is_empty():
+		var first: Variant = (content as Array)[0]
+		if first is Dictionary:
+			var c: Dictionary = first
+			c["text"] = str(c.get("text", "")) + "\n（game_token=%s —— 停止这个游戏时带上它; 不带 token 且身份不可验证时, stop 会被拒绝要求 force=true。）" % _game_token
+	return out
+
+
+func _call_stop_game(args: Dictionary) -> Dictionary:
 	if not Engine.is_editor_hint():
 		return server._fail("仅在编辑器模式可停止游戏")
 	if server.debugger_plugin == null or not server.debugger_plugin.has_active_session():
 		return server._fail("当前没有运行中的游戏")
+	var me: String = str(server.actor(args))
+	var token := VariantTool.get_string(args, "game_token").strip_edges()
+	var token_ok := not token.is_empty() and token == _game_token
+	var owner_known := not (_game_owner.is_empty() or _game_owner == "shared")
+	# 停别人的游戏是破坏性的: 他可能正在断点里看状态、正在跑截图/输入模拟。
+	# 归属不可证明(共享身份/没带 token)时**不静默放行**, 而是要求明示: 带 token 或 force。
+	if not VariantTool.get_bool(args, "force") and not token_ok and not (owner_known and not JobTool.owners_differ(_game_owner, me)):
+		return server._err_conflict(
+			"拒绝停止游戏: 启动者不可验证(game_owner=%s, 你是 %s, game_token 未命中)。" % [_game_owner if not _game_owner.is_empty() else "(未知)", me],
+			"按顺序试: ① 带上启动时返回的 game_token; ② 用 whoami 确认自己的 actor(多代理时应显式传 actor); ③ 确认要停别人的游戏才带 force=true。",
+			{"game_owner": _game_owner, "actor": me, "stopped": false, "token_matched": token_ok})
 	server._mod("MCPEditorEnv").stop_playing_scene()
+	var prior_owner := _game_owner
+	_game_owner = ""
+	_game_token = ""
 	server._game_ready = false
 	# 主动停止: 上一轮的错误副本不再代表当前状态, 别让下一次调用背上旧的"崩溃"提示
 	server._game_error_digest.clear()
-	return server._ok("已停止游戏")
+	var warn := ""
+	if not token_ok and not owner_known:
+		warn = "\n注意: 这次停止的凭据不可验证(启动者未知且未带 game_token) —— 多次出现说明各方都没传 actor, 归属校验等于没开。"
+	return server._ok("已停止游戏(启动者: %s)%s" % [prior_owner if not prior_owner.is_empty() else "unknown", warn])
 
 
 ## 等待游戏调试会话结束(供 start 前自动停止旧实例用)，超时返回 false
@@ -384,7 +544,33 @@ func call_job_wait_routed(args: Dictionary) -> Dictionary:
 
 
 func call_job_cancel_local(args: Dictionary) -> Dictionary:
-	return server._ok_json(JobTool.cancel(VariantTool.get_string(args, "job_id").strip_edges()))
+	var id := VariantTool.get_string(args, "job_id").strip_edges()
+	# 取消是**破坏性**操作: 别人的长任务(可能是全量测试/原生构建)不能被一句 job_cancel 掐掉。
+	var st := JobTool.status(id)
+	# 根本不存在的 job: 如实报"未知 job_id", 别让它伪装成"归属不可验证"(那会把调用方引去折腾 token)。
+	if st.has("error"):
+		return server._ok_json(st)
+	var owner := str(st.get("owner", ""))
+	var me: String = str(server.actor(args))
+	var token := VariantTool.get_string(args, "job_token").strip_edges()
+	var token_ok := JobTool.token_matches(id, token)
+	# 显式传了 token 却不匹配 ⇒ 一定是搞错了(拿了别的 job 的凭据), 必须硬拒, 不能落到 force 之外放行。
+	if not token.is_empty() and not token_ok and not VariantTool.get_bool(args, "force"):
+		return server._err_conflict(
+			"拒绝取消 job %s: job_token 与该 job 不匹配(它属于另一次启动)。" % (id if not id.is_empty() else "(active)"),
+			"核对 job_id 与启动时返回的 job_token; 只想看进度请用 job_wait/job_list(它们不需要凭据)。",
+			{"job_id": id, "actor": me, "cancelled": false, "token_matched": false})
+	var owner_known := not (owner.is_empty() or owner == "shared")
+	if not VariantTool.get_bool(args, "force") and not token_ok and not (owner_known and JobTool.owners_differ(owner, me) == false):
+		return server._err_conflict(
+			"拒绝取消 job %s: 归属不可验证(owner=%s, 你是 %s, 未带匹配的 job_token)。" % [id if not id.is_empty() else "(active)", owner if not owner.is_empty() else "(未知)", me],
+			"按顺序试: ① 带上该 job 启动时返回的 job_token; ② 用 whoami 确认自己的 actor(多代理时应显式传 actor); ③ 确认要打断别人的任务才带 force=true。",
+			{"job_id": id, "owner": owner, "actor": me, "cancelled": false, "token_matched": false})
+	var out := JobTool.cancel(id)
+	out["verified_by"] = "token" if token_ok else ("actor" if owner_known else "none")
+	if not token_ok and not owner_known:
+		out["warning"] = "该 job 的归属不可验证(owner=shared 且未带 job_token): 实际上任何调用方都能取消它。启动任务时带 actor、或把返回的 job_token 保存下来, 才是真的单飞。"
+	return server._ok_json(out)
 
 
 func call_job_cancel_routed(args: Dictionary) -> Dictionary:
@@ -393,14 +579,28 @@ func call_job_cancel_routed(args: Dictionary) -> Dictionary:
 
 ## 列出 job: 本地有就直接给本地; 本地空且有游戏会话时才去问游戏进程。
 ## 与 wait/cancel 的"先探本地"不同 —— 列表没有 id 可探, 本地"空列表"本身不是答案。
-func call_job_list_local(_args: Dictionary) -> Dictionary:
-	return server._ok_json(JobTool.list())
+func call_job_list_local(args: Dictionary) -> Dictionary:
+	var listed := JobTool.list()
+	var me: String = str(server.actor(args))
+	for it in listed.get("items", []):
+		var item: Dictionary = it
+		var owner := str(item.get("owner", ""))
+		# mine 是"这条是不是我起的": 未知身份(shared)时一律算 mine, 免得调用方误判为自己不该等。
+		item["mine"] = not JobTool.owners_differ(owner, me)
+		# 与 mine 并列的诚实字段: mine=true 也可能只是"两边都不可验证", 调用方据此决定要不要带 token。
+		item["owner_verified"] = not (owner.is_empty() or owner == "shared")
+	listed["actor"] = me
+	if me.is_empty() or me == "shared":
+		listed["identity_warning"] = "你的 actor 是 shared(客户端没发 Mcp-Session-Id, 也没显式传 actor): 此时 mine 全为 true、job_cancel 对人不对人 —— 要让归属真正生效, 启动长任务后保存返回的 job_token, 或每次调用都传 actor。"
+	return server._ok_json(listed)
 
 
 func call_job_list_routed(args: Dictionary) -> Dictionary:
-	var local: Dictionary = JobTool.list()
-	if int(local.get("count", 0)) > 0 or not _has_game_session():
-		return server._ok_json(local)
+	# 必须走 _local 版本: 归属标记(mine/actor)是在那里打的, 直接读 JobTool.list() 会漏掉。
+	var local: Dictionary = call_job_list_local(args)
+	var local_count := int((local.get("structuredContent", {}) as Dictionary).get("count", 0))
+	if local_count > 0 or not _has_game_session():
+		return local
 	var r: Dictionary = await server._call_runtime_proxy("job_list", args)
 	if not bool(r.get("is_error", false)):
 		return r
@@ -475,7 +675,7 @@ func call_build_native_local(args: Dictionary) -> Dictionary:
 						% ", ".join(PackedStringArray(_native_target_names())))
 			return await _run_as_job("build_native",
 				func() -> Dictionary: return await ge.build_now(restart, plugin),
-				JobTool.DEFAULT_WAIT_MS, _queue_wait_ms(args))
+				JobTool.DEFAULT_WAIT_MS, _queue_wait_ms(args), _owner(args))
 	return server._fail("action 必须是 status / build, 收到: '%s'" % action)
 
 
@@ -488,7 +688,12 @@ func _route_job(tool: String, args: Dictionary, local: Callable) -> Dictionary:
 		return await local.call(args)
 	if not _has_game_session():
 		return server._ok_json(probe)
-	var r: Dictionary = await server._call_runtime_proxy(tool, {"job_id": job_id})
+	# 只转 job_id 会把 actor/force/job_token 丢在编辑器侧 —— 游戏进程上的归属校验随即退化成 shared。
+	var fwd := {"job_id": job_id}
+	for k in ["actor", "force", "job_token"]:
+		if args.has(k):
+			fwd[k] = args[k]
+	var r: Dictionary = await server._call_runtime_proxy(tool, fwd)
 	if not bool(r.get("is_error", false)):
 		return r
 	return server._ok_json(probe)   # 两边都没有 → 返回本进程的原始错误

@@ -20,12 +20,41 @@ const BUILTIN_REFRESH := """# refresh_tools 的适用范围
 
 ## 它做不到什么(一定会骗你的那种)
 
-1. **MCPDevServer.gd 自身的方法体不会被热替换。** 那个文件里的 `_register_*` 函数、handler
-   内联实现、常量化描述, 改了之后 refresh 仍返回"成功", 但注册表原样不动 —— 指纹不变即是证据。
-   改它必须 `restart_editor`(或禁用再启用 DEVFramework 插件重建服务器实例)。
+1. **声明了 `class_name` 的脚本不会被热替换**: MCPDevServer.gd / MCPDebuggerPlugin.gd / MCPTcpHttpServer.gd
+   等基建文件改了之后 refresh 仍返回"成功", 但注册表原样不动。现在**不用你判断**: 这些文件不计入世代戳,
+   一旦它们的磁盘内容变了, 响应里会出现 `requires_restart=[...]` 并在正文里明确写"磁盘改动没有生效"。
+   改它们必须 `restart_editor`(或禁用再启用 DEVFramework 插件重建服务器实例)。
 2. **客户端不会自动刷新工具表。** 本服务器是短连接 HTTP, capabilities 里如实报了
    `tools.listChanged = false`, 发不出变更通知。客户端(IDE/Agent)缓存的 tools/list 仍是旧的,
    要在 IDE 侧重连 MCP。排查时以直接请求 `tools/list` 的结果为准, 别信会话开始时的快照。
+
+## 事务化重建(坏脚本时拒绝换表)
+
+重建是**在临时表里建、建好再换**: 每个域在调用之前先确认它**真的可用**(有预期的 static 入口,
+比如 `register()` / `tools()` / `build()`), 有一个域不可用就**整体回滚到上一代**, 并回 `error_category=validation`:
+
+- `kept_registry=true`、`broken_scripts=[{path, error}]`、`generation`(仍在用的世代)/`disk_generation`。
+- 为什么必须这样: GDScript 没有 try/catch, 坏脚本一旦进入注册流程, 会在 `域.register()` 那一刻
+  中断当前函数 —— 表里只剩前半段注册的域, 后半段工具凭空消失, 而服务器还回"重建成功"。
+- 判据看两件事: ①该域有没有预期的 static 入口(`register()` / `tools()` / `build()` ...);
+  ②已加载版本的源码与磁盘是否一致。②专门抓最隐蔽的一种——磁盘那份编不过时 `_script_from_disk`
+  会**静默回退到缓存里的旧版本**, 工具照常工作, 但跑的是旧代码, 报错也只落在日志里。
+- 判据**不是"重新编译一遍源码"**: 那样会把声明了 `class_name` 的基础设施脚本(独立重编译会报
+  `Class "X" hides a global script class`)和"警告即错误"下的域脚本误杀(本项目实测 4 个),
+  好脚本被拒 → 改代码永远不生效。正确判据是"这个脚本有没有预期的入口方法"(坏脚本对象不是 null,
+  但它一个方法都没有)。
+- 换表过程中某域中途不可用(例如编译通过但 register 内部提前 return) → **整体回滚**到上一代。
+- `generation`/`disk_generation` 是**可热换脚本**集合的 stat 级摘要(名字+字节数+修改秒): 两者相同 =
+  注册表与磁盘同一代; 不同 = 磁盘改了但还没成功换表。它只是便宜的近似, 精确认代仍看
+  `schema_fingerprint` 与 `stale_leaves`。声明 `class_name` 的基建脚本**不进世代戳**(它们永远换不掉,
+  算进去只会制造"世代一致 = 已生效"的假信号), 单独由 `requires_restart` 报。
+
+## 快路径(不重编译)
+
+每次重建都要把 ~32 个域脚本从源码重编译一遍, 实测 500~750ms。所以磁盘世代没变时**直接回当前表**:
+`rebuilt=false`、`fast_path=true`、指纹与上次相同, 耗时约 10ms, 契约自检也不再重跑。
+要强制整表重建(比如怀疑自检结果过期)就传 `force=true`。快路径的判据与"是否真的换了表"同源(世代戳),
+所以不存在"漏掉改动"的窗口。
 
 ## 典型误用
 
@@ -63,30 +92,44 @@ const BUILTIN_EVAL := """# eval_code 的执行环境
 纯观测优先用专用只读工具(get_scene_tree / get_node_info / get_logs / perf / get_interactables),
 它们不会因为"多看一眼"改变游戏状态。
 """
-const BUILTIN_TESTS := """# run_tests 的 job 模型
+const BUILTIN_TESTS := """# run_tests: 默认在独立子进程里跑
 
-## 为什么是 job 而不是一次调用
+## 两层: 子进程隔离 + job 轮询
+
+- `process=editor`(默认)**不在编辑器进程里跑**: 起一个全新的 headless 子进程(同一个 project.godot),
+  跑完经 `--report=<json>` 回传结构化结果。
+  为什么必须这样: 编辑器进程内的 TestRunner 会 `ResetTool.all()` 复位静态态、挂自己的 logger
+  抢走错误计数、整段占住主循环 —— 与用户/别的 agent 正在改的东西相撞, 而排队解决不了(同一个进程)。
+- 只有需要断言**编辑器内存态**(打开的场景/选中节点)时才 `in_process=true`; 那会把编辑器静态态复位。
+- 子进程读**磁盘**上的脚本与场景: 编辑器里未保存的改动不会被测到, 所以"边改边测"先 `save`。
+
+## 为什么还是 job
 
 全量测试可能跑几十秒到几分钟, 而 MCP 客户端有请求超时。所以:
-- `wait_sec`(0..25) 是"我愿意在这个调用里等多久";
-- 窗口内跑完 → 直接返回完整汇总;
-- 没跑完 → 返回 `{job_id, running: true, ...}`, 之后用 `job_wait(job_id)` 轮询。
+- `wait_sec`(0..25) 是"我愿意在这个调用里等多久"; 窗口内跑完 → 直接返回完整汇总;
+- 没跑完 → 返回 `{job_id, running: true, ...}`, 之后用 `job_wait(job_id)` 轮询 ——
+  它**固定等 28 秒**且不会重跑任务, 完成即带完整结果返回; 别用 sleep 循环去猜。
+- `timeout_sec`(默认 1800, 0=不限)是子进程硬超时: 到点杀进程并判失败(附输出尾部), 不会拖住编辑器。
+- `job_cancel` 会**真的杀掉子进程**(不只是改标记): 结果 `cancelled=true`、`ok=false` —— 那是
+  "没跑完", 不是"测试失败"。
 
-`job_wait` **固定等 28 秒**(不跑重跑任务), 完成即带完整结果返回; 仍未完成则回进度快照,
-接着调它即可。别用 sleep 循环去猜。
+## 结果字段
 
-## job 归属
+`mode=child_process` / `isolated=true` / `exit_code` / `total|passed|failed` / `text` /
+`report_path` / `log_path` / `command`。报告缺失时带 `report_missing=true` 与 `log_tail`
+(最常见原因: 子进程在跑用例之前就崩了)。
 
-job 状态存在**启动它的进程**里(editor 段的 job 在编辑器进程, game 段的 job 在游戏进程)。
-进程重启 = job 蒸发, 此时 `job_wait` 会明确报找不到, 不会假装成功。
+## 归属
 
-`job_cancel` 在下一个检查点生效; 正在 await 的协程无法中途掐断, 所以可能要等当前用例跑完。
+job 记 `owner`(调用方标识, 用 `whoami` 查自己的)。`job_cancel` 只能取消自己的; 取消别人的会回
+`error_category=conflict` 并给出对方 owner, 确认要打断才 `force=true`。
+job 状态存在**启动它的进程**里, 进程重启即蒸发 —— 此时 `job_wait` 明确报找不到, 不会假装成功。
 
 ## 段落与跳过
 
 `process=editor`: 只跑进程无关用例。`process=game`: 跑 need_game_process 用例(没有运行中的
-游戏时会自动启动一个)。`process=both`: 同步阻塞跑两段并合并 —— 长任务, 别配大 wait_sec。
-被跳过的用例在 `skipped` 里带原因(例如"需要游戏进程"), 别当成通过。
+游戏时会自动启动一个; 这段本来就在**游戏进程**里跑, 不碰编辑器)。`process=both`: 编辑器段(默认同样
+子进程)+ 游戏段并合并。被跳过的用例在 `skipped` 里带原因(例如"需要游戏进程"), 别当成通过。
 """
 const BUILTIN_SIM := """# UI 自动化: ref 语义与三类注入路径
 
@@ -109,6 +152,78 @@ const BUILTIN_SIM := """# UI 自动化: ref 语义与三类注入路径
 - `simulate_text`: **不注入按键**, 直接调控件的 `insert_text_at_caret` —— 否则中文进不去。
   所以它验证的是"输入之后的业务链路"(校验/提交/回填), 不是输入法本身。
 - `simulate_key`: 只认工具内置的键名表(space/enter/escape/tab/方向键/修饰键/单字符)。
+"""
+## 多调用方总览: 哪些护住了、哪些没有(工具描述里只留关键约束, 长文在此)。
+const BUILTIN_MULTI := """# 多个调用方同时操作一个项目
+
+一个实例通常服务一个"人", 但可能同时连着多个 AI / 子代理。下面按"会不会丢东西"排序。
+
+## 已经护住的
+
+| 场景 | 机制 |
+|---|---|
+| 同时改同一个文件 | `write_file(if_match=...)`: 条件不满足**一个字节都不写**, 回 `conflict` + `current_hash` |
+| 别人在我们读之后改了场景文件, 我们点保存 | **场景基线**: 保存前比对磁盘 hash, 不一致 → `conflict`, 整份覆盖不会发生 |
+| 改一个项目设置把别人的设置写回去 | **project.godot 基线**: `project_setting` / `set_main_scene` 前比对 |
+| 别人 `open_scene` 换了当前场景, 我们的编辑/保存落错地方 | 写场景类工具与 `save` 的 `scene` / `path` 前置条件 |
+| 同时跑两个长任务(全量测试/原生构建) | **单飞**: 第二个默认不启动(`started_now=false`), `queue=true` 排队 |
+| 别人取消我跑到一半的测试/构建 | **job_token**(启动时返回的一次性凭据) + owner 归属: 凭据对得上才放行, 都对不上且不是自己的要 `force=true` |
+| 我的测试把编辑器/别人的静态态复位了 | `run_tests` 默认在**独立 headless 子进程**里跑, 读磁盘代码 |
+| 别人停掉我正在调试的游戏 | `game_control(action=start)` 返回 `game_token`; stop 与 start 的自动重启都按 token/owner 校验 |
+
+## 身份: 默认是 shared(多代理必读)
+
+实测(2026-11, dsh-mcp-connector v1.0): **真实客户端不发 `Mcp-Session-Id` 请求头**, 于是所有调用方在服务器眼里
+都是 `shared`; 而"空/shared = 未知身份, 不参与判定"的规则意味着 `job_cancel` / `game_control(stop)` 的
+归属校验**默认等于没开** —— 任何调用方都能掐掉别人的任务, 而且不报错。
+
+三种收紧办法, 可靠性从高到低:
+
+1. **job_token / game_token(推荐)**: 启动长任务或游戏时, 结果里带一次性凭据。取消/停止时带上它,
+   服务器比对的是凭据本身, 与客户端发不发会话头无关。别把它当秘密存到别人看得到的地方, 它等于所有权。
+2. **显式传 actor**: 每次调用都带 `actor=(你的名字)`, 服务器据此判"是不是我起的"。依赖调用方自觉, 但查得快。
+3. **谁也不传 = 一律拒绝**: 归属证明不了时 `job_cancel`/`game_control(stop)` 会回 `conflict`, 要你按
+   ①token ②actor ③force 的顺序补证明。这是刻意选的:**破坏性操作宁可要一次显式确认, 也不静默放行**。
+
+`whoami` 会给出 `actor`、`identity_warning`(你是 shared 时出现)、以及 `registry`(工具数/世代/坏域/需重启文件);
+`job_list` 的每一项也有 `owner_verified`, `job_cancel` 成功时会报 `verified_by`(token/actor/none)。
+
+## 该怎么配合
+
+1. 先 `whoami` 确认身份: `actor` 是不是 shared? 是就显式传 `actor` 或改用 token。
+2. 启动长任务后**存下 `job_token`**; 取消时带上。启动游戏后存下 `game_token`, 停止时带上。
+3. 读-改-写一律带 `if_match`; 收到 `conflict` 就重新读, **不要**用同一 hash 盲重试。
+4. 长任务用 `wait_sec=0~5` 拿 `job_id` 再 `job_wait`; 要排队就 `queue=true`。
+5. 场景类写操作带 `scene`; 保存带 `path`。
+6. 边改边测: 先 `save`(子进程读磁盘), 别在全量测试里用 `in_process=true` 去碰别人的编辑器状态。
+
+## 还没护住(必须知道的边界)
+
+- **编辑器的"当前场景"本身没有锁**: 只能靠 `scene` 前置条件发现"已经变了", 不能阻止别人换。
+- **撤销栈是共享的**: `undo_redo` 撤的是该场景根上的全局栈, 可能撤掉别人的编辑。
+- **截图/预览产物按时间裁剪**(最多 32 个): 并发截图会挤掉旧文件, 别把路径当长期凭据。
+- **同一项目的多个编辑器实例默认共享 user://**: 目录由 project.godot 的 `config/name` 决定(本项目 =
+  `%APPDATA%/Godot/app_userdata/DEVFramework`), 同名副本会写到同一个目录。**这是引擎行为, 不必写代码**,
+  在副本的 project.godot 里加两行即可(或用 `project_setting` 写两次):
+  ```
+  application/config/use_custom_user_dir=true
+  application/config/custom_user_dir_name="DEVFramework_lane2"
+  ```
+  实测(Godot 4.7.2): 之后该副本的 `user://` = `%APPDATA%/DEVFramework_lane2`; 不设时仍是
+  `%APPDATA%/Godot/app_userdata/DEVFramework`。4.7.2 **没有** `--user-data-dir` 之类命令行开关
+  (`--help` 实测), 所以隔离只能走这两项设置。`.godot` 导入缓存本来就在工程目录内, 副本首次打开
+  会自己重建(只是一次性慢, 不需要共享)。
+- **写工具不得引入 await**: 写工具(MCPFileTools / MCPSceneTools / MCPProjectTools 的 handler)
+  目前**一处 await 都没有**, 而 Godot 是单线程 —— 没有 await 的 handler 在同一帧内跑完,
+  两个并发调用不可能交错, 也就不需要进程内锁。这条不变量一旦被破坏(有人在写 handler 里 await 一帧),
+  就必须改成 job 模型或加显式队列, 否则会出现"读到一半被别人改掉"。
+- **框架代码目录是共享的**: 一边改 `addons/` 一边用工具, 另一侧进程会处于"磁盘新、内存旧"的半新半旧
+  状态(stale_code / 注册表半更新)。改完再 `restart_editor` / `refresh_tools`。
+- **没有跨进程租约**: 不提供"抢占某个文件/场景"的租约。需要强隔离请用独立副本或独立实例
+  (见 docs/instances)。
+- **转发会带身份, 但只带得出"你传了什么"**: hub 转发到成员实例时会带 `Mcp-Session-Id: <actor>`;
+  actor 是 shared 时**不带**(带了等于伪造)。所以跨实例时, 显式 `actor` 或 token 仍然是最可靠的。
+- **token 不会出现在 `job_list`/`job_wait` 里**: 服务器只在启动那一刻回给你。丢了就只能靠 `force` 或等它跑完。
 """
 const BUILTIN_CONV := """# 本 MCP 服务器的工具契约约定
 
@@ -159,6 +274,19 @@ const BUILTIN_CONV := """# 本 MCP 服务器的工具契约约定
 - 要真正并行(各自开场景/各自跑测试), 用**不同项目实例** + `use_instance` 路由。一个编辑器实例
   不可能同时编辑两个场景, 这是引擎约束, 工具层绕不过去。
 
+## 整份写: 磁盘被外部改过就拒绝
+
+编辑器有两处是"把内存整份写回文件", 覆盖是**静默**的 —— 多调用方下这是最容易"不报错就丢改动"的路径:
+
+- **场景保存**(`save`): 打开场景时记下磁盘 hash(基线), 保存前重算; 不一致 → `error_category=conflict`
+  + 两边 hash + `saved=false`, **一个字节都不写**。`scope=all` 时任一场景冲突就整体不存(不会存一半)。
+- **project.godot**(`set_main_scene` / `project_setting` / `save(scope=all)`): 它本来就是整份写, 改一个键
+  会把别人的键一起写回旧值。基线不一致 → `conflict` + `wrote_bytes=0`。引擎没有"重新读取设置再合并"
+  的接口, 所以这里**只能拒绝不能合并**: 让编辑器重启读到磁盘上的新设置后再改。
+- 两者的逃生口都是 `force=true`, 也都支持显式 `if_match`(与 `write_file` 同一套三形态)。
+- `write_file` 改了一个正被编辑器打开着的场景时, 结果带 `editor_copy_stale=true`: 编辑器内存里已是旧版,
+  它下一次保存会被上面这道闸拦住。要让编辑器接受磁盘内容, 先 `open_scene` 重新加载。
+
 ## 长任务单飞
 
 `run_tests` / `build_native` 同一时刻只跑一个(它们改的都是共享状态):
@@ -167,6 +295,16 @@ const BUILTIN_CONV := """# 本 MCP 服务器的工具契约约定
   附的是**别人**的 job 快照 —— 不要把它当成自己的结果。
 - `queue=true`: 先排队等前一个结束(最多 20s)再启动。
 - 只有 `started_now=true` 的返回才是你自己的任务; 不确定就 `job_list` 看 `active` 是谁。
+
+每个 job 都记 `owner`(调用方标识, 见 `whoami`), 启动时还返回一次性 `job_token`, `job_list` 每条带 `mine`/`owner_verified`:
+
+- `job_cancel` **只取消能证明是自己的**: 判据是 ①`job_token` 对得上, 或 ②`actor` 具名且与 owner 相同。
+- 两者都证明不了(包括客户端不发会话头导致全叫 `shared` 的情况)时**拒绝**, 回 `conflict` +
+  `token_matched=false` + 恢复顺序(①token ②actor ③force)。确实要打断别人的任务才 `force=true`。
+- 显式传了 token 却不匹配 → 直接拒绝(不会退化成 force 兜底): 那说明拿错了凭据。
+- `game_control(action=stop)` 同一套: 停别人的调试游戏(及其 start 时的自动重启)要 `game_token` 或 `force=true`。
+- 身份默认取 MCP 会话(`Mcp-Session-Id`); 实测真实客户端(dsh-mcp-connector)不发这个头, 所以**默认全是 shared**
+  —— 这就是为什么 token 是主渠道, actor 只是辅助。
 
 ## 多实例路由
 
@@ -299,8 +437,8 @@ static func register_builtin() -> void:
 		},
 		{
 			"uri": "devframework://docs/run_tests",
-			"name": "run_tests 的 job 模型",
-			"description": "wait_sec 窗口、job_wait 固定 28 秒、job 状态归属进程",
+			"name": "run_tests: 子进程隔离 + job 模型",
+			"description": "默认 headless 子进程(in_process 才原地跑)、wait_sec/timeout_sec、job_wait 固定 28 秒、取消会杀子进程",
 			"content": BUILTIN_TESTS,
 		},
 		{
@@ -308,6 +446,12 @@ static func register_builtin() -> void:
 			"name": "UI 自动化: ref 语义与三类注入路径",
 			"description": "window/subviewport/3d 的差别, 为什么 3D 不给坐标",
 			"content": BUILTIN_SIM,
+		},
+		{
+			"uri": "devframework://docs/multi_caller",
+			"name": "多个 AI / 子代理同时操作一个项目: 哪些已护住、哪些没有",
+			"description": "归属(actor/owner)、整份写闸门、长任务单飞+排队、测试子进程隔离、尚未覆盖的边界",
+			"content": BUILTIN_MULTI,
 		},
 		{
 			"uri": "devframework://docs/conventions",

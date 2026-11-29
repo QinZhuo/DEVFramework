@@ -23,6 +23,8 @@ const READ_ONLY := [
 	"read_file",
 	# -- 崩溃取证: 只读日志与事件日志 --
 	"crash_report",
+	# -- 身份自检: 只读会话表 --
+	"whoami",
 	# -- job 轮询/列举: 只是看一个已在跑的任务 --
 	"job_wait", "job_list", "wait_for",
 ]

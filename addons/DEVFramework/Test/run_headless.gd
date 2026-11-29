@@ -47,19 +47,70 @@ func _run() -> void:
 	await process_frame
 	_finish(summary)
 
-## 打印结果并退出: 码 0=全通过 / 1=有失败, 供 CI 判定。
+## 打印结果并退出: 码 0=全通过 / 1=有失败 / 2=一个用例都没跑, 供 CI 与父进程判定。
 func _finish(summary: Dictionary) -> void:
 	print(str(summary.get("text", "")))
 	# 0 个用例绝不能算成功：CI 里"没跑"和"跑了全过"必须是两种结局。
 	var total := int(summary.get("total", 0))
+	var code := 1
 	if total <= 0:
 		printerr("[测试] 本轮执行了 0 个用例（选择器/进程模式/脚本解析/目录扫描），按失败处理。")
-		quit(2)
-		return
-	quit(0 if int(summary.get("failed", 1)) == 0 else 1)
+		code = 2
+	else:
+		code = 0 if int(summary.get("failed", 1)) == 0 else 1
+	_write_report(summary, code)
+	quit(code)
 
-## `-- --script <名字>`: 只跑指定用例; 缺省 = 全量(空串)
+## `--report=<绝对路径>`: 把结构化结果落成 JSON。
+## 父进程(编辑器的 run_tests)据此直接拿数字, 不必解析 stdout(还要对付引擎杂讯和本地化文案)。
+func _write_report(summary: Dictionary, code: int) -> void:
+	var path := _arg_value("--report=")
+	if path.is_empty():
+		return
+	var payload := {
+		"exit_code": code,
+		"total": int(summary.get("total", 0)),
+		"passed": int(summary.get("passed", 0)),
+		"failed": int(summary.get("failed", 0)),
+		"process": "game" if _wants_game_mode() else "editor",
+		"text": str(summary.get("text", "")),
+		"summary": summary,
+		"headless": true,
+		"engine": str(Engine.get_version_info().get("string", "")),
+		"finished_at": int(Time.get_unix_time_from_system()),
+	}
+	var json := JSON.stringify(payload, "  ")
+	if json.is_empty():
+		# summary 里可能混进非 JSON 安全值(Variant 引用等): 退化为只报数字与文案, 别让报告整个丢掉。
+		json = JSON.stringify({
+			"exit_code": code, "total": payload["total"], "passed": payload["passed"],
+			"failed": payload["failed"], "process": payload["process"], "text": payload["text"],
+			"headless": true,
+		}, "  ")
+	var f := FileAccess.open(path, FileAccess.WRITE)
+	if f == null:
+		printerr("[测试] 无法写报告文件: %s" % path)
+		return
+	f.store_string(json)
+	f.close()
+
+## 取 `--key=value` 形式的用户参数值; 没有则空串。
+func _arg_value(prefix: String) -> String:
+	for a in OS.get_cmdline_user_args():
+		var s := str(a)
+		if s.begins_with(prefix):
+			return s.trim_prefix(prefix)
+	return ""
+
+## `-- --script <名字>`: 只跑指定用例; 缺省 = 全量(空串)。
+## `-- --inline-file=<绝对路径>`: 内联源码从文件读 —— 8K 源码塞进命令行会被长度/引号搞坏。
 func _script_arg() -> String:
+	var inline_path := _arg_value("--inline-file=")
+	if not inline_path.is_empty():
+		if FileAccess.file_exists(inline_path):
+			return FileAccess.get_file_as_string(inline_path)
+		printerr("[测试] 内联源码文件不存在: %s" % inline_path)
+		return ""
 	var args := OS.get_cmdline_user_args()
 	var i := args.find("--script")
 	return str(args[i + 1]) if i >= 0 and i + 1 < args.size() else ""

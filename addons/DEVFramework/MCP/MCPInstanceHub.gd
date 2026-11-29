@@ -715,10 +715,15 @@ func register_to(hub_port: int, payload: Dictionary) -> Dictionary:
 ## 把一条 JSON-RPC 请求原样转发给目标实例的 MCP 端点, 返回它解析后的 JSON-RPC 响应。
 ## proto 经 HTTP 头带过去: 目标实例要按同一协议版本整形结果(2026-07-28 起 result 必须带
 ## structuredContent)。
-func forward(port: int, rpc: Dictionary, timeout_ms: int, proto: String = "") -> Dictionary:
+## actor 非空时以 Mcp-Session-Id 头带过去: 目标实例的 _actor_key 只认这个头, 不带就等于"身份不可验证"
+## (mcp-session-id: shared)。转发不传身份时, 目标侧的 job/游戏归属校验会静默退化成人人可取消。
+func forward(port: int, rpc: Dictionary, timeout_ms: int, proto: String = "", actor := "") -> Dictionary:
 	var extra := PackedStringArray()
 	if not proto.is_empty():
 		extra.append("mcp-protocol-version: " + proto)
+	var who := str(actor).strip_edges()
+	if not who.is_empty() and who != "shared":
+		extra.append("mcp-session-id: " + who)
 	return await post_json(port, "/mcp", rpc, timeout_ms, extra)
 
 
