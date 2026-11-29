@@ -41,6 +41,11 @@ func _wants_game_mode() -> bool:
 
 func _run() -> void:
 	_attach_logger()
+	# 子集运行时（--script test_x）root 窗口还没进入场景树：全量跑时前面的用例往往先放过一帧，
+	# 所以只有子集才会露出来。用例里大量「add_child 之后立刻读 global_position」的写法一旦遇到
+	# 未入树的节点，读到的永远是原点（node_3d.cpp:649 会刷 !is_inside_tree()），断言就莫名其妙地失败。
+	# 统一在这里等一帧，让 root 入树，用例不再依赖执行顺序。
+	await process_frame
 	var summary: Dictionary = await TestRunner.run_all(_script_arg(), TestRunner.MODE_EDITOR, _logger)
 	_detach_logger()
 	# 早退（选择器无匹配/解析失败）是同步返回的：若在 _initialize 阶段直接 quit()，

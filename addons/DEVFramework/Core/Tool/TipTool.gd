@@ -10,7 +10,7 @@ static var hover_delay := 0.12
 ## 收起延迟（秒）：与 hover_delay 成对，鼠标在按钮间移动时不出现空窗
 static var hide_delay := 0.06
 ## 一行最多显示的条数，超出丢弃
-const MAX_ITEMS := 4
+const MAX_ITEMS := 5
 
 ## 提示栈 {source, entries, priority}，数组顺序即出现顺序（同级后进优先）
 static var _stack: Array = []
