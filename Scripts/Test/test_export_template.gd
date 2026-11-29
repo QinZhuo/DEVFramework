@@ -158,9 +158,62 @@ func test_skip_reason_is_specific() -> void:
 	if plat == "":
 		return
 	var why := ExportTemplateBuildTool.skip_reason(plat)
-	# 三种合法结果: 空串(可跳过) / 产物不存在 / 没有指纹 / 输入已变化 / 缺指纹文件
+	# 合法结果: 空串(可跳过) / 产物不存在 / 没有指纹 / 输入已变化 / 缺指纹文件
 	var ok := why == "" or why.contains("产物") or why.contains("指纹") or why.contains("变化")
 	assert_true(ok, "跳过原因不可读: " + why)
+
+## 指纹必须只由**内容**决定: 把参与摘要的文件原样重写一遍(内容不变、只碰 mtime),
+## 指纹必须一模一样。这条是"三个项目共用一份源码树不再互相误判"的护栏 ——
+## 加固补丁每次构建都要改写这四个文件再还原, 早先用 mtime 时谁编谁就把别人的模板判过期。
+func test_fingerprint_ignores_mtime() -> void:
+	var src := ExportTemplateBuildTool.source_dir()
+	if not ExportTemplateProbeTool.source_ok(src):
+		return
+	var before := ExportTemplateBuildTool._recipe_stamp(src)
+	assert_true(before != "", "内容摘要不该为空")
+	for rel in ExportTemplateBuildTool.RECIPE_FILES:
+		var abs := src.path_join(rel)
+		if not FileAccess.file_exists(abs):
+			continue
+		var f := FileAccess.open(abs, FileAccess.READ)
+		if f == null:
+			continue
+		var bytes := f.get_buffer(f.get_length())
+		f.close()
+		# 原样写回: 内容一字节不变, 只有 mtime 会变
+		var w := FileAccess.open(abs, FileAccess.WRITE)
+		w.store_buffer(bytes)
+		w.close()
+	assert_eq(ExportTemplateBuildTool._recipe_stamp(src), before,
+			"改写(内容不变)不该改变构建指纹 —— 否则每次构建都会把别人的模板判成过期")
+
+## 跨平台模板查找不能按"本机架构"拼名字。
+## 场景: Apple Silicon 上打开一个 Windows 预设 —— template_arch() 给的是 arm64, 而项目里入库的
+## 模板是 x86_64(在 Windows/x86 机器上编的)。按前缀找才不会"有模板却找不到",
+## 从而避免导出回落到官方模板(不加密)。
+func test_existing_template_ignores_host_arch() -> void:
+	var dir := "user://__tpl_probe"
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(dir))
+	var dir_abs := ProjectSettings.globalize_path(dir)
+	# 造两个 Windows 模板: 主产物 + 控制台版本, 再加一个 sidecar 干扰
+	for f in ["windows_release_x86_64.exe", "windows_release_x86_64_console.exe", "windows_release_x86_64.exe.tplmeta"]:
+		var fh := FileAccess.open(dir_abs.path_join(f), FileAccess.WRITE)
+		fh.store_string("x")
+		fh.close()
+	var found := ExportTemplateDeployTool.existing_template(dir_abs, "windows", "template_release")
+	assert_eq(found, "windows_release_x86_64.exe", "该找到 x86_64 主产物, 且不能是 console / sidecar")
+	# Linux 模板没有扩展名, 同样不能被 sidecar 或 console 混淆
+	for f in ["linux_release.x86_64", "linux_release.x86_64.tplmeta"]:
+		var fh2 := FileAccess.open(dir_abs.path_join(f), FileAccess.WRITE)
+		fh2.store_string("x")
+		fh2.close()
+	assert_eq(ExportTemplateDeployTool.existing_template(dir_abs, "linuxbsd", "template_release"),
+			"linux_release.x86_64", "Linux 无扩展名模板必须精确命中, 不能是 .tplmeta")
+	# 清理
+	for f in ["windows_release_x86_64.exe", "windows_release_x86_64_console.exe",
+			"windows_release_x86_64.exe.tplmeta", "linux_release.x86_64", "linux_release.x86_64.tplmeta"]:
+		DirAccess.remove_absolute(dir_abs.path_join(f))
+	DirAccess.remove_absolute(dir_abs)
 
 ## 跨进程锁: 同一份源码树必须算出同一个锁名, 否则两个编辑器抢不到同一把锁
 func test_lock_path_is_stable_per_source_tree() -> void:

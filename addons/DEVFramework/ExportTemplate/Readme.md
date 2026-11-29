@@ -77,21 +77,19 @@ var bad := ExportTemplatePresetTool.problem()         # "" 表示预设没问题
 
 ## 构建指纹：输入没变就不重编
 
-先例 [joesturge/godot-secure-templater](https://github.com/joesturge/godot-secure-templater) 的核心卖点就是这个，这里照做。
+`ExportTemplateBuildTool.fingerprint(platform)` 是这些输入的 SHA-256：`target`、`platform`、`arch`、源码树 git HEAD、源码树 version.py 版本、当前密钥指纹、Python 解释器、SCons 版本、编译器、并行度、SCons 参数表、**加固补丁改动的 4 个引擎源码文件的字节内容**。
 
-`ExportTemplateBuildTool.fingerprint(platform)` 是这些输入的 SHA-256：`target`、`platform`、`arch`、源码树 git HEAD、源码树 version.py 版本、当前密钥指纹、Python 解释器、SCons 版本、加固开关、模块版本号。写进 `res://.godot/export_template/fingerprint.txt`。
+**全部按内容算，一个时间戳都不用。** 这不是洁癖 —— 加固补丁每次构建都要改写 `core/core_builders.py`、`core/io/file_access_pack.cpp`、`core/SCsub`、`SConstruct`，编完再 `git checkout` 还原。用 mtime 的话每编一次这四个文件的时间戳就被推到现在，于是**三个共用同一份源码树的项目互相把对方的模板判成过期**，各白编 4~7 分钟（实测：Showdown 编完，DEV 那个刚编的模板立刻被判「输入已变化」，而 git status 是干净的）。按内容算则完全免疫：打完补丁再还原，字节一字不差。
 
-`skip_reason(platform)` 返回空串才允许跳过；否则给出具体原因（产物还不存在 / 还没有构建指纹 / 输入已变化 / 模板缺少指纹文件）—— 原因会直接打印在菜单运行前的体检里。改了输入就再点一次菜单，指纹自己会对不上。
+4 个文件共 91 KB，算一遍 **1.1 ms**。
 
-## 跨进程构建锁
+`skip_reason(platform)` 返回空串才允许跳过；否则给出具体原因（产物还不存在 / 模板缺少指纹文件 / 模板没有构建指纹(旧模板) / 输入已变化）—— 原因会直接打印在菜单运行前的体检里。
 
-源码树全机只有一份，两个项目同时点构建会互相把对方的加固补丁 `git checkout` 掉。
-
-锁文件在系统临时目录：`<tmp>/devframework_export_template_<源码树路径 sha256 前 16>.lock`，内容第一行是 PID。抢锁时读 PID 并用 `OS.is_process_running` 判活；进程已死或锁龄超过 12 小时就自动回收。释放时只删自己的锁（比对 PID），不会误删别人刚抢到的。
+**指纹存在产物旁边**（`.tplmeta` 的 `build_fingerprint` 键），不放在 `.godot/` 下。因为它描述的就是**这份产物**，而产物是入库、要跨机器交接的（Windows 编 Windows 模板 → 提交 → Mac 编 macOS 模板 → 提交）。放在 `.godot/` 里有两个毛病：换台机器 clone 下来模板在、指纹不在（白编一次）；同一台机器换平台编会互相覆盖（两个产物共用一个指纹文件）。
 
 ## 模板指纹（`.tplmeta`）
 
-每个模板旁边写一个 `<模板名>.tplmeta`（ConfigFile 段 `template`）：`godot`（编辑器版本）、`source_version`（源码树版本）、`full_config`、`platform` / `arch` / `target`、`key_fingerprint`（密钥 SHA-256 前 16 位，不可逆）、`built_at`。`
+每个模板旁边写一个 `<模板名>.tplmeta`（ConfigFile 段 `template`）：`godot`（编辑器版本）、`source_version`（源码树版本）、`full_config`、`platform` / `arch` / `target`、`key_fingerprint`、`build_fingerprint`（构建输入的内容指纹，决定要不要重编）`（密钥 SHA-256 前 16 位，不可逆）、`built_at`。`
 只留有人读的字段：`hardened` 恒为真、`built_by` 没人看过，都已删除 —— sidecar 里每个字段都该是导出前真会被比对的输入。
 
 为什么必须有它：模板嵌的是钥匙 A、导出时引擎用的是钥匙 B 时，导出会**成功**，游戏一启动就报 `The MD5 sum of the decrypted file does not match`（踩过）。有指纹就能在导出前对账，`ExportTemplatePresetFilter._get_export_option_warning` 会直接说「是用另一把密钥编的，请重新编译」。旧模板没有 sidecar 时提示「没有指纹信息，无法确认它用的是不是当前密钥」。
@@ -143,3 +141,11 @@ var bad := ExportTemplatePresetTool.problem()         # "" 表示预设没问题
 22. **macOS 模板是整包 zip**。引擎只认 `macos_template.app/Contents/...` 这种条目前缀（`platform/macos/export/export_plugin.cpp:1890-2050`，先 `file.replace_first("macos_template.app/", "")`），`Contents/Info.plist` 里的 `$binary` / `$bundle_identifier` 等占位符由导出期 `_fix_plist` 替换，而 `Contents/MacOS/godot_macos_release.universal` 这个名字必须和预设 `binary_format/architecture` 拼出来的 `binary_to_use` 一致（`export_plugin.cpp:1673`、`:1924`）。外壳取 `misc/dist/macos_template.app`，用 `ZIPPacker` 逐文件写条目即可（`start_file` 会自动补父目录条目，`zip_packer.cpp:73-75`，导出插件对 0 字节条目 `make_dir_recursive` 后跳过）。导出期其实不看 zip 里的权限位 ——`is_executable` 是按文件内容判 Mach-O / lipo 的（`:1595-1597`、`:2034-2036`），但还是按 `rw-r--r--` / `rwxr-xr-x` 写，手工解压才正常。
 23. **SCons 4.6+ 换了版本横幅格式**。老解析只认 `script: v4.x`，4.6 起输出的是 `SCons: v4.10.1.055b01f429...`（后面还拖一长串 commit hash），于是体检误报「SCons 未安装」、指纹里的 `scons=` 跟着变空（换了 SCons 版本也不会触发重编）。现在两种前缀都认，超过三段的版本号截到 `major.minor.patch`，避免每次构建因为 hash 变化而白白重编。
 24. **`ZIPPacker.start_file` 的 permissions 不是 POSIX 八进制字面量**。GDScript 里 `0644` / `0755` 是**十进制** 644 / 755（GDScript 没有 C 那样的八进制字面量），而参数类型是 `FileAccess.UnixPermissionFlags` 位域（`core/io/file_access.h:65-78`：`READ_OWNER=0x100`、`WRITE_OWNER=0x080`、`EXECUTE_OWNER=0x040`、`READ_GROUP=0x020` …）。直接写 `0755` 会被 `zip_packer.cpp:96-102` 再 `|0100000` 后左移 16 位当 `st_mode`，实测 `zipinfo` 显示成 `--w----r--`，手工解压出来的可执行文件连 `lipo -archs` 都打不开（`Permission denied`）。现在用 `PERM_FILE` / `PERM_EXEC` 两个常量拼枚举值。注意 Godot 导出不受影响，因为它自己 `FileAccess::open(WRITE)` 写文件再按内容 `chmod 0755`。
+
+25. **覆写 `custom_template` 不能只在"本机就是目标平台"时做**。工作流是"Windows 编 Windows 模板 → 提交 → Mac 编 macOS 模板 → 提交 → 回 Windows 一键导出两个平台"，所以 Windows 上必须能导 macOS。早期实现把覆写限制在 `plat == host_platform()`，于是 Windows 端导 macOS 会死在
+    `ERROR: 准备模板: 无法找到导出的模板应用："…/Users/hyher/…/godot.macos.template_release.universal.zip"`
+    —— 预设里存的是**当初出包那台机器**的绝对路径，在本机永远不存在，而那份 zip 就在项目 `export_templates/` 里（已入库）。判据只有一条：**项目目录里有这个平台的模板就指过去**，与当前操作系统无关。文件不存在则不覆写（引擎对 custom 路径不存在是直接判失败：`editor_export_platform_pc.cpp:113-118`、`platform/macos/export/export_plugin.cpp:2476-2481`）。
+26. **不要用 `template_arch()` 去猜"项目里那份模板叫什么名字"**。`template_arch()` 对非 macOS 返回的是**本机**架构，于是 Apple Silicon 上打开 Windows 预设会去找 `windows_release_arm64.exe` —— 而项目里入库的是在 x86 机器上编的 `windows_release_x86_64.exe`，结果"有模板却找不到"，导出静默回落到官方模板（不加密）。统一用 `ExportTemplateDeployTool.existing_template(dir, platform, target)`：按平台前缀找，不猜架构。Linux 模板名没有扩展名，`endswith("")` 恒真，所以要单独挡掉 `.tplmeta` 与 `.console.`。
+27. **SCons 启动器的 site 参数为空时不能传空串**。命令行是拼出来的字符串，`""` 在拼接处变成连续两个空格，被 cmd/sh 折叠成一个分隔符 —— `sys.argv[1]` 就变成了第一个 SCons 参数（`platform=windows`），而它随后被 `sys.argv[2:]` 丢掉，SCons 在"没有 platform 参数"的状态下开编。现在传 `"-"` 占位，启动器里 `if site and site != "-"` 才 append。这个源码本身也进了构建指纹（`launcher=`），改启动器会自动重编。
+28. **macOS 模板是整包 zip，不是单个二进制**。`export_plugin.cpp:1670` 按 `"godot_macos_" + release/debug + "." + architecture` 在 zip 里找可执行文件，所以 entry 名必须是 `Contents/MacOS/godot_macos_release.universal`（连 `.app` 外壳一起打包，外壳取自源码树 `misc/dist/macos_template.app`）。universal 不是合法的 SCons arch（`platform/macos/detect.py:97` 只认 x86_64/arm64），必须按 `MACOS_BUILD_ARCHES` 各编一遍再用 `/usr/bin/lipo` 合并。
+29. **两遍 SCons 构建共用同一个 `bin/obj` 目录**：`SConstruct:1159` 只把 arch 拼进 `OBJSUFFIX`，目标文件本身仍按源文件名共存。本模块的做法是"同一份已打补丁的源码，按 arch 依次编，每遍各自 `assemble_macos` 取产物"，因此不能并发跑两遍。

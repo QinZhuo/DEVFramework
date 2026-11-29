@@ -30,9 +30,6 @@ const LOG_PATH := "res://.godot/export_template/build.log"
 ## FileAccess 会先建 build.log<ticks>.tmp 再 ReplaceFile → 失败 → 每次心跳留一个 .tmp,
 ## 同时弹"无法写入文件…文件正被使用、被锁定或权限不足"。实测一次构建留下 22 个 .tmp。
 const RAW_LOG_PATH := "res://.godot/export_template/raw_scons.log"
-## 构建指纹: 输入没变就不重编(同参数重跑从 7 分钟变 1 秒)
-const FINGERPRINT_PATH := "res://.godot/export_template/fingerprint.txt"
-
 ## 本机可编译的宿主平台映射(跨平台编译需要目标平台工具链, 不在本期范围)
 const HOST_PLATFORM := {"Windows": "windows", "Linux": "linuxbsd", "macOS": "macos"}
 const TARGET_LABEL := "template_release"
@@ -155,10 +152,13 @@ static func fingerprint(platform: String) -> String:
 		"jobs=" + str(ExportTemplateProbeTool.resolve_jobs(0)),
 		# 命令参数表: 改任何一个 scons 参数, 指纹立刻变; 不再靠人同步版本号
 		"args=" + _args_stamp(platform),
-		# 加固补丁动到的引擎源码: 内容或 mtime 变 = 补丁算法/引擎变了, 必须重编
+		# 加固补丁动到的引擎源码: 内容变 = 补丁算法/引擎变了, 必须重编(不看 mtime)
 		"recipe=" + _recipe_stamp(src_dir),
+		# 启动器源码: 它决定 SCons 被怎么启动, 属于构建配方。取常量而非磁盘文件 ——
+		# 文件是派生物, 常量才是真身。改了它就该重编, 不需要手写版本号。
+		"launcher=" + BuildStampTool.text_digest(ExportTemplateProbeTool.SCONS_LAUNCHER),
 	])
-	return "\n".join(parts).sha256_text()
+	return BuildStampTool.parts_digest(parts)
 
 ## 所有 SCons 遍的参数拼成一个字符串。macOS 两遍各有自己的 arch,
 ## 只记 host_arch 会让另一片架构的参数改了检测不到。
@@ -168,36 +168,42 @@ static func _args_stamp(platform: String) -> String:
 		parts.append("[" + a + "] " + _scons_args(platform, a).replace("\n", " "))
 	return " ".join(parts)
 
-## 补丁相关引擎源码的"变更戳": 路径 + 大小 + mtime。不读全文(5.9 GB 源码树里
-## file_access_pack.cpp 有 3 MB, 每次点构建都全读一遍纯属浪费)。
+## 补丁相关引擎源码的**内容**摘要(4 个文件共 91 KB, 实测 1.1 ms)。
+##
+## 为什么不记 mtime: 加固补丁每次构建都要改写这四个文件、编完再 git checkout 还原 ——
+## 每编一次它们的 mtime 就被推到现在。三个项目共用同一份源码树时, 于是谁编谁就把
+## 别人的模板判成"输入已变化", 各白编 4~7 分钟(实测: Showdown 04:25 编完, DEV 00:40
+## 编出来的模板立刻被判过期, 而 git status 是干净的)。
+## 按内容算就完全没有这个问题: 打完补丁再还原, 内容与之前一字不差。
 static func _recipe_stamp(src_dir: String) -> String:
-	var out := PackedStringArray()
+	var paths := PackedStringArray()
 	for rel in RECIPE_FILES:
-		var p := src_dir.path_join(rel)
-		if not FileAccess.file_exists(p):
-			out.append(rel + ":missing")
-			continue
-		var f := FileAccess.open(p, FileAccess.READ)
-		if f == null:
-			out.append(rel + ":unreadable")
-			continue
-		out.append("%s:%d:%d" % [rel, f.get_length(), int(FileAccess.get_modified_time(p))])
-		f.close()
-	return "|".join(out)
+		paths.append(src_dir.path_join(rel))
+	return BuildStampTool.files_digest(paths)
 
-## 指纹命中且产物存在 → 返回空串(可以跳过); 否则返回不能跳过的原因
+## 本次产物路径(模板文件本身的绝对路径)
+static func template_path(platform: String) -> String:
+	var name := ExportTemplateDeployTool.file_name(platform, TARGET_LABEL, template_arch(platform))
+	if name == "":
+		return ""
+	return output_dir().path_join(name)
+
+## 指纹命中且产物存在 → 返回空串(可以跳过); 否则返回不能跳过的原因。
+##
+## 指纹就记在产物旁边的 .tplmeta 里(见 ExportTemplateMetaTool): 它跟产物同生共死,
+## 模板入库就一起入库 —— 换台机器 clone 下来立刻知道"这份模板是不是当前这把钥匙/这份源码编的"。
 static func skip_reason(platform: String) -> String:
 	if not template_ready(platform):
 		return "产物还不存在"
-	var recorded := FileTool.read_text(FINGERPRINT_PATH).strip_edges().split("\n")[0].strip_edges()
+	var tpl := template_path(platform)
+	if not FileAccess.file_exists(tpl + ExportTemplateMetaTool.SUFFIX):
+		return "模板缺少指纹文件"
+	var recorded := ExportTemplateMetaTool.stored_fingerprint(tpl)
 	if recorded == "":
-		return "还没有构建指纹"
+		# 旧工具产的模板没有构建指纹, 不知道它是哪份源码编的
+		return "模板没有构建指纹(旧模板), 无法判断是否需要重编"
 	if recorded != fingerprint(platform):
 		return "输入已变化(源码/密钥/工具链)"
-	# sidecar 也要在, 否则导出时对不了账
-	var name := ExportTemplateDeployTool.file_name(platform, TARGET_LABEL, template_arch(platform))
-	if not FileAccess.file_exists(output_dir().path_join(name + ExportTemplateMetaTool.SUFFIX)):
-		return "模板缺少指纹文件"
 	return ""
 
 # ── 跨进程构建锁 ─────────────────────────────────────────────────────
@@ -362,9 +368,8 @@ func _execute(platform: String) -> Dictionary:
 	# 记下这份模板的身份: 源码树版本 / 密钥指纹 / 是否加固。
 	# 导出时拿它对账, 免得"导出成功、启动崩 MD5"(模板与 .pck 用的不是同一把钥匙)。
 	var tpl_name := String(deployed.get("name", ""))
-	ExportTemplateMetaTool.write(output_dir(), tpl_name, plat, arch, key, src_tag)
-	# 构建指纹: 下次输入不变就直接跳过
-	FileTool.write_text(_abs(FINGERPRINT_PATH), fingerprint(plat) + "\n")
+	# 指纹与模板身份写在同一份 sidecar: 它描述的就是这个文件, 所以必须和它放一起
+	ExportTemplateMetaTool.write(output_dir(), tpl_name, plat, arch, key, src_tag, fingerprint(plat))
 	var names: Array[String] = []
 	for f in deployed.get("files", []):
 		names.append("%s (%.1f MB)" % [String((f as Dictionary)["dst"]).get_file(), float((f as Dictionary)["mbytes"])])
@@ -423,7 +428,9 @@ static func _scons_args(platform: String, arch: String) -> String:
 
 func _scons_command(python: String, platform: String, arch: String) -> String:
 	# 启动器 + site 目录: 用 sys.path.append 而不是 PYTHONPATH, 见 ExportTemplateProbeTool.SCONS_LAUNCHER 的注释
-	var head: Array[String] = [_q(_abs(ExportTemplateProbeTool.LAUNCHER_PATH)), _q(ExportTemplateProbeTool.scons_site(python))]
+	# site 为空时用 "-" 占位: 传空串会在拼接处消失, 让后面的 scons 参数整体错位
+	var site := ExportTemplateProbeTool.scons_site(python)
+	var head: Array[String] = [_q(_abs(ExportTemplateProbeTool.LAUNCHER_PATH)), _q(site if site != "" else "-")]
 	for a in _scons_args(platform, arch).split("\n"):
 		if a != "":
 			head.append(a)

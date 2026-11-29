@@ -48,23 +48,35 @@ func _supports_platform(p_platform):
 		return false
 	return OS_NAME_TO_PLATFORM.has(String(p_platform.get_os_name()).to_lower())
 
+## 该平台在**本项目 export_templates 目录里**的那份模板; 没有返回空串。
+## 注意这里查的是项目自己的目录(已入库), 不是"本机能不能编":
+## macOS 模板在 Mac 上编好后提交, Windows 端拉下来就应该能直接用它导出 macOS 包。
+func _template_for(plat: String) -> String:
+	var dir := _abs_dir()
+	var found := ExportTemplateDeployTool.existing_template(dir, plat, ExportTemplateBuildTool.TARGET_LABEL)
+	if found == "":
+		return ""
+	return dir.path_join(found)
+
 ## 覆写值: { "custom_template/release": <绝对路径>, "custom_template/debug": <同一路径> }
-## 只在"本机就是目标平台"且模板已存在时覆写 —— 跨平台导出(在 Windows 上导 macOS)拿不到
-## 本机编译的模板, 也不该去猜, 交给预设里原有的路径(editor_export_platform_pc.cpp:113-118:
-## custom 路径不存在会直接判失败, 所以不能硬塞)。
+##
+## **跨平台也要覆写**: 预设里存的是"当初出包那台机器"的绝对路径 —— Showdown 的 macOS 预设写的
+## 是 /Users/hyher/Documents/.../export_templates/..., 在 Windows 上永远不存在, 于是
+## "Win 端一键导出 Win + Mac"会直接死在
+##   ERROR: 准备模板: 无法找到导出的模板应用 "…/Users/hyher/…zip"
+## 而那份 zip 就在本项目的 export_templates 里(入库的, 45 MB)。
+## 所以判据只有一条: **本项目目录里有这个平台的模板就指过去**, 与当前操作系统无关。
+## 文件不存在就不覆写 —— 引擎对"custom 路径不存在"是直接判失败
+## (editor_export_platform_pc.cpp:113-118 / platform/macos/export/export_plugin.cpp:2476-2481),
+## 硬塞一个不存在的路径只会让导出莫名其妙地失败。
 func _get_export_options_overrides(p_platform) -> Dictionary:
 	if p_platform == null:
 		return {}
 	var plat := String(OS_NAME_TO_PLATFORM.get(String(p_platform.get_os_name()).to_lower(), ""))
-	if plat == "" or plat != ExportTemplateBuildTool.host_platform():
+	if plat == "":
 		return {}
-	var name := ExportTemplateDeployTool.file_name(plat, ExportTemplateBuildTool.TARGET_LABEL, ExportTemplateBuildTool.template_arch(plat))
-	if name == "":
-		return {}
-	var path := _abs_dir().path_join(name)
-	# 模板还没编出来就不要覆写: 否则导出直接失败
-	# (editor_export_platform_pc.cpp:113-118 "Custom release template not found")
-	if not FileAccess.file_exists(path):
+	var path := _template_for(plat)
+	if path == "":
 		return {}
 	return {OPTION_RELEASE: path, OPTION_DEBUG: path}
 
@@ -78,29 +90,23 @@ func _get_export_option_warning(p_platform, p_option: String) -> String:
 	if plat == "":
 		return ""
 	var msgs: Array[String] = []
-	var overriding := false
-	if plat == ExportTemplateBuildTool.host_platform():
-		var name := ExportTemplateDeployTool.file_name(plat, ExportTemplateBuildTool.TARGET_LABEL, ExportTemplateBuildTool.template_arch(plat))
-		var path := _abs_dir().path_join(name)
-		if not FileAccess.file_exists(path):
+	var path := _template_for(plat)
+	if path == "":
+		if plat == ExportTemplateBuildTool.host_platform():
 			msgs.append("加密导出模板尚未编译: 项目→工具→EditorScript→「编译加密导出模板」点一下, 否则这次导出用的是官方模板(未加密)。")
 		else:
-			overriding = true
-			# 模板与当前密钥/引擎版本对不上: 导出会成功但游戏启动崩 MD5, 必须提前说
-			var why := ExportTemplateMetaTool.mismatch(path)
-			if why != "":
-				msgs.append("加密导出模板 %s , 请重新编译后再导出。" % why)
+			msgs.append("项目里没有 %s 模板(%s), 须先在 %s 上编译并入库, 否则这次导出用的是官方模板(未加密)。" % [
+				plat, ExportTemplateBuildTool.OUTPUT_DIR, plat])
 	else:
-		msgs.append("当前平台(%s)的模板需在 %s 本机用本模块编译; 本机是 %s, 无法代为校验。" % [plat, plat, ExportTemplateBuildTool.host_platform()])
-	# 只在"我们没有接管"时才提预设里的旧路径: 接管之后预设值根本不参与导出,
-	# 再报"旧模板失效"就是误报
-	if not overriding:
-		for p in ExportTemplatePresetTool.template_paths():
-			if not FileAccess.file_exists(p):
-				msgs.append("预设里的 custom_template/release 指向已失效的旧模板: %s" % p)
-	var problem := ExportTemplatePresetTool.problem()
-	if problem != "":
-		msgs.append(problem)
+		# 模板与当前密钥/引擎版本对不上: 导出会成功但游戏启动崩 MD5, 必须提前说
+		var why := ExportTemplateMetaTool.mismatch(path)
+		if why != "":
+			msgs.append("加密导出模板 %s , 请重新编译后再导出。" % why)
+		# 只在"我们没有接管"时才提预设里的旧路径: 接管之后预设值根本不参与导出,
+		# 再报"旧模板失效"就是误报
+		var problem := ExportTemplatePresetTool.problem()
+		if problem != "":
+			msgs.append(problem)
 	return "\n".join(msgs)
 
 ## 导出开始: 注入密钥。此时 preset 已绑定(editor_export_platform.cpp:806-816)

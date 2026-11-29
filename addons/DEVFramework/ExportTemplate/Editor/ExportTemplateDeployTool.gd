@@ -137,6 +137,60 @@ static func deploy(copy_spec: Dictionary, out_dir: String, platform: String, tar
 		}
 	return {"ok": true, "files": files, "name": name}
 
+## 在产物目录里找**该平台已有的模板文件名**; 没有返回空串。
+##
+## 为什么不直接用 file_name(platform, target, template_arch(platform)):
+## template_arch 对非 macOS 返回的是**本机**架构。于是 Apple Silicon 上打开一个 Windows
+## 预设时, 会去找 windows_release_arm64.exe —— 而项目里入库的是 windows_release_x86_64.exe
+## (在 Windows 上编的), 结果"有模板却找不到", 导出回落到官方模板(未加密)。
+## 项目里同一平台通常只有一份模板(架构由编译它的那台机器决定), 所以按平台前缀找即可,
+## 不猜架构。
+static func existing_template(dir_abs: String, platform: String, target: String) -> String:
+	var seg := String(TARGET_SEGMENT.get(target, target))
+	var prefix := ""
+	var suffix := ""
+	var skip := ""
+	match platform:
+		"macos":
+			prefix = "godot.macos.%s." % target
+			suffix = ".zip"
+		"windows":
+			prefix = "windows_%s_" % seg
+			suffix = ".exe"
+			skip = "_console"
+		"linuxbsd":
+			prefix = "linux_%s." % seg
+			suffix = ""
+			skip = "_console"
+		_:
+			return ""
+	var best := ""
+	var best_ms := -1.0
+	var dir := DirAccess.open(dir_abs)
+	if dir == null:
+		return ""
+	dir.list_dir_begin()
+	var entry := dir.get_next()
+	while entry != "":
+		var low := entry.to_lower()
+		var ok := not dir.current_is_dir() and low.begins_with(prefix) and low.ends_with(suffix)
+		if ok and skip != "" and low.contains(skip):
+			ok = false
+		# Linux 模板名没有扩展名, suffix="" 会让 endswith 恒真 —— 必须单独挡住另外两类文件:
+		# .tplmeta 是 sidecar(它不是模板), ".console." 是控制台版本(由 PC 导出的 wrapper 列表决定)
+		if ok and low.ends_with(ExportTemplateMetaTool.SUFFIX):
+			ok = false
+		if ok and suffix == "" and (low.contains(".console.") or low.contains(".llvm") or low.contains(".double")):
+			ok = false
+		if ok:
+			var ms := float(FileAccess.get_modified_time(dir_abs.path_join(entry)))
+			if ms > best_ms:
+				best_ms = ms
+				best = entry
+		entry = dir.get_next()
+	dir.list_dir_end()
+	return best
+
 ## 保证目录里有 .gdignore(内容为空即可)
 static func write_gdignore(dir: String) -> void:
 	var path := dir.path_join(".gdignore")

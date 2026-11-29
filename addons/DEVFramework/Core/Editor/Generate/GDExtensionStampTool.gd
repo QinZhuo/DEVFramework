@@ -166,27 +166,9 @@ static func project_root_of(cmake_abs: String) -> String:
 		dir = up
 	return ""
 
-## 把"与项目位置有关"的部分抹成占位符, 只留下"编译行为"。
-## 用正则而不是"找到项目根再字符串替换": 后者依赖能从路径反推出项目根,
-## 而 user:// 下的构建目录反推不出来 —— 那种情况下会静默不抹平, 同一份代码在不同
-## 项目里算出不同哈希(实测踩过: 单插件项目与多插件项目哈希不一致)。
+## 路径抹平与 hashing 原语都在公共壳里(导出模板那条链也要用同一套)。
 static func normalize_paths(text: String) -> String:
-	var out := text
-	# -ffile-prefix-map=<任意绝对路径>=/build|/godot-cpp
-	for tail in ["/build", "/godot-cpp"]:
-		var re := RegEx.new()
-		re.compile("-ffile-prefix-map=([^\\s\"'\n]+)" + tail.replace("/", "\\/"))
-		out = re.sub(out, "-ffile-prefix-map=<PATH>" + tail, true)
-	return out
+	return BuildStampTool.normalize_project_paths(text)
 
-## HashingContext.update 收到空 buffer 会报 Condition "len == 0"(引擎侧 ERR)
-## 并让整条指纹失败, 故空内容一律跳过 —— 空文件对指纹没有贡献。
 static func _feed(ctx: HashingContext, data) -> void:
-	if data is String:
-		if String(data).is_empty():
-			return
-		ctx.update(String(data).to_utf8_buffer())
-		return
-	var bytes: PackedByteArray = data
-	if not bytes.is_empty():
-		ctx.update(bytes)
+	BuildStampTool.feed(ctx, data)

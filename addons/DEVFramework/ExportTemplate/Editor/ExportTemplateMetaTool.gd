@@ -27,7 +27,11 @@ static func fingerprint(key_hex: String) -> String:
 
 ## 写指纹。返回是否成功。
 ## source_version: 源码树自己的版本(version.py), 与编辑器版本可能不同, 必须分开记
-static func write(out_dir: String, template_name: String, platform: String, arch: String, key_hex: String, source_version := "") -> bool:
+## build_fingerprint: 构建输入的内容指纹(见 ExportTemplateBuildTool.fingerprint)。
+##   记在这里而不是 .godot/ 下, 因为它描述的是**这份产物**, 而产物是入库、要跨机器交接的。
+##   放在 .godot/ 里有两个毛病: 换台机器 clone 下来模板在、指纹不在(白编一次);
+##   同一台机器换平台编会互相覆盖(两个产物共用一个指纹文件)。
+static func write(out_dir: String, template_name: String, platform: String, arch: String, key_hex: String, source_version := "", build_fingerprint := "") -> bool:
 	if template_name == "" or out_dir == "":
 		return false
 	var cfg := ConfigFile.new()
@@ -39,6 +43,7 @@ static func write(out_dir: String, template_name: String, platform: String, arch
 	cfg.set_value("template", "arch", arch)
 	cfg.set_value("template", "target", "template_release")
 	cfg.set_value("template", "key_fingerprint", fingerprint(key_hex))
+	cfg.set_value("template", "build_fingerprint", build_fingerprint)
 	cfg.set_value("template", "built_at", Time.get_datetime_string_from_system())
 	return cfg.save(out_dir.path_join(template_name + SUFFIX)) == OK
 
@@ -54,6 +59,10 @@ static func read(template_path: String) -> Dictionary:
 	for k in cfg.get_section_keys("template"):
 		out[k] = cfg.get_value("template", k)
 	return out
+
+## 该模板记录的构建指纹; 没有(旧模板)返回空串
+static func stored_fingerprint(template_path: String) -> String:
+	return String(read(template_path).get("build_fingerprint", ""))
 
 ## 对账: 这份模板和"现在要用的钥匙/引擎版本"是否匹配。
 ## 返回一句人话(不匹配原因), 匹配或无从判断时返回空串。

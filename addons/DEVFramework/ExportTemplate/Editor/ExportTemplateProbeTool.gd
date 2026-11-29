@@ -19,7 +19,11 @@ const SCONS_MIN := "4.4"
 ## 用 sys.path.append 只做追加则安全。启动器只做这一件事, 不引入任何依赖。
 const SCONS_LAUNCHER := """import sys, runpy
 site = sys.argv[1]
-if site:
+# "-" = 没有额外的 site 目录。必须用占位符而不是空串: 命令行是拼出来的字符串,
+# 空串会在拼接处变成连续两个空格, 被 shell/cmd 折叠成一个分隔符 —— 于是
+# sys.argv[1] 变成第一个 scons 参数(platform=windows), 而它随后被 sys.argv[2:] 丢掉,
+# SCons 就在"没有 platform 参数"的状态下开编。实测会静默编错目标。
+if site and site != "-":
     sys.path.append(site)
 sys.argv = ["scons"] + sys.argv[2:]
 runpy.run_module("SCons", run_name="__main__")

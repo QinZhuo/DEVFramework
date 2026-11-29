@@ -49,39 +49,33 @@ static func problem() -> String:
 		if String(cfg.get_value(sec, "encryption_include_filters", "")).strip_edges() == "":
 			issues.append("%s 的加密过滤器为空(空的等于一个字节都不加密)" % name)
 		var custom := String(cfg.get_value(sec + ".options", "custom_template/release", "")).strip_edges()
-		if custom == "":
-			continue
-		# 预设里存的是**出包那台机器**的路径: Showdown 的 macOS 预设写的是
-		# /Users/hyher/Documents/.../export_templates/godot.macos....zip —— 那是 Mac 上的绝对路径,
-		# 在 Windows 上永远不存在。而工作流本来就是"Win 端一键导出 Win + Mac",
-		# 所以跨平台预设该看的是**本机 export_templates 里那份**能不能用, 而不是预设里那条旧路径。
-		# (导出时 ExportTemplatePresetFilter 会跨平台覆写这两个槽位, 预设值根本不参与导出。)
-		if String(PRESET_PLATFORM_OS[plat]) != ExportTemplateBuildTool.host_platform():
-			var local := local_template(String(PRESET_PLATFORM_OS[plat]))
-			if local == "":
-				issues.append("%s 需要 %s 模板, 本机 %s 里没有(须先在 %s 上编译并入库)" % [
-					name, PRESET_PLATFORM_OS[plat], ExportTemplateBuildTool.OUTPUT_DIR, PRESET_PLATFORM_OS[plat]])
-			else:
-				var why_local := ExportTemplateMetaTool.mismatch(local)
-				if why_local != "":
-					issues.append("%s 的模板 %s" % [name, why_local])
-			continue
-		if not FileAccess.file_exists(custom):
-			issues.append("%s 指向的 custom_template/release 已不存在(%s)" % [name, custom])
+		# 一律看**本项目 export_templates 目录里那份**, 不看预设里那条路径。
+		# 预设里存的是"当初出包那台机器"的绝对路径(Showdown 的 macOS 预设写的是
+		# /Users/hyher/Documents/...), 换台机器就必然不存在; 而导出时
+		# ExportTemplatePresetFilter 会把它覆写成项目目录里那份, 预设值根本不参与导出。
+		# 用预设路径判"模板没了"是纯误报。
+		var local := local_template(String(PRESET_PLATFORM_OS[plat]))
+		if local == "":
+			issues.append("%s 需要 %s 模板, 项目 %s 里没有(须先在 %s 上编译并入库; 否则导出会回落到官方模板, 不加密)" % [
+				name, PRESET_PLATFORM_OS[plat], ExportTemplateBuildTool.OUTPUT_DIR, PRESET_PLATFORM_OS[plat]])
+		elif custom == "":
+			pass   # 预设没填但项目里有 —— 导出插件会接管, 不是问题
 		else:
 			# 模板里嵌的是哪把钥匙, 只能靠 sidecar 对账: 密钥换过之后旧模板必须重编
-			var why := ExportTemplateMetaTool.mismatch(custom)
+			var why := ExportTemplateMetaTool.mismatch(local)
 			if why != "":
 				issues.append("%s 的模板 %s" % [name, why])
 	return "" if issues.is_empty() else "导出预设有问题: " + "; ".join(issues) + "。在 项目→导出 里修正后重新导出。"
 
-## 本机产物目录里该平台的模板绝对路径; 没有返回空串
+## 项目产物目录里该平台已有的模板绝对路径; 没有返回空串。
+## 用 existing_template 按平台前缀找, 不按本机架构拼名字: Apple Silicon 上打开 Windows 预设时,
+## template_arch 会给出 arm64, 而项目里入库的往往是 x86_64(在 Windows/x86 机器上编的)。
 static func local_template(platform: String) -> String:
-	var name := ExportTemplateDeployTool.file_name(platform, ExportTemplateBuildTool.TARGET_LABEL, ExportTemplateBuildTool.template_arch(platform))
-	if name == "":
+	var dir := ProjectSettings.globalize_path("res://" + ExportTemplateBuildTool.OUTPUT_DIR)
+	var found := ExportTemplateDeployTool.existing_template(dir, platform, ExportTemplateBuildTool.TARGET_LABEL)
+	if found == "":
 		return ""
-	var path := ProjectSettings.globalize_path("res://" + ExportTemplateBuildTool.OUTPUT_DIR + "/" + name)
-	return path if FileAccess.file_exists(path) else ""
+	return dir.path_join(found)
 
 ## 预设中登记的 custom_template/release 路径(用于发现旧模板)
 static func template_paths() -> Array[String]:
@@ -97,7 +91,8 @@ static func template_paths() -> Array[String]:
 		i += 1
 	return out
 
-## 每个平台预设各自的模板情况(跨平台体检用): [{platform, name, template, exists, note}]
+## 每个平台预设各自的模板情况(体检用): [{platform, name, template, exists, note}]
+## 与 problem() 同一口径: template 报项目目录里那份, 不报预设里的旧路径。
 static func platforms() -> Array:
 	var cfg := load_config()
 	var out: Array = []
@@ -111,28 +106,19 @@ static func platforms() -> Array:
 		var plat := String(cfg.get_value(sec, "platform", ""))
 		if not PRESET_PLATFORM_OS.has(plat):
 			continue
-		var custom := String(cfg.get_value(opt, "custom_template/release", "")).strip_edges()
 		var os_name := String(PRESET_PLATFORM_OS[plat])
+		var recorded := String(cfg.get_value(opt, "custom_template/release", "")).strip_edges()
+		var local := local_template(os_name)
 		var note := ""
-		var exists := false
-		if os_name != ExportTemplateBuildTool.host_platform():
-			# 跨平台预设看本机 export_templates 里那份(Win 端一键导 Win + Mac 的工作流)
-			var local := local_template(os_name)
-			exists = local != ""
-			note = ExportTemplateMetaTool.mismatch(local) if exists else "本机 %s 里没有 %s 模板, 须先在 %s 上编译并入库" % [
-				ExportTemplateBuildTool.OUTPUT_DIR, os_name, os_name]
-		elif custom == "":
-			note = "未指定 custom_template/release(会回落到官方模板, 不加密)"
-		elif not FileAccess.file_exists(custom):
-			note = "模板文件不存在"
+		if local == "":
+			note = "项目 %s 里没有 %s 模板, 须先在 %s 上编译并入库" % [ExportTemplateBuildTool.OUTPUT_DIR, os_name, os_name]
 		else:
-			exists = true
-			note = ExportTemplateMetaTool.mismatch(custom)
+			note = ExportTemplateMetaTool.mismatch(local)
 		out.append({
 			"platform": plat,
 			"name": String(cfg.get_value(sec, "name", sec)),
-			"template": custom,
-			"exists": exists,
+			"template": local if local != "" else recorded,
+			"exists": local != "",
 			"note": note,
 		})
 	return out
