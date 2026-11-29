@@ -10,7 +10,13 @@ const MCPResult := preload("res://addons/DEVFramework/MCP/MCPResult.gd")
 ## 编辑器侧域只需编辑器分支; 运行期分支是给同一段代码在游戏进程里复用。
 static func edited_root() -> Node:
 	if Engine.is_editor_hint():
-		return EditorInterface.get_edited_scene_root()
+		var root := EditorInterface.get_edited_scene_root()
+		# 懒补场景基线: 编辑器重启后"打开的场景"往往比插件启动更晚恢复(实测 Showdown 项目启动时
+		# get_open_scenes() 为空), 单靠 start_editor 的种子会漏。这里几乎每个场景工具都会经过,
+		# 且已有基线时只是字典查询, 没有额外 I/O。
+		if root != null:
+			ensure_scene_baseline(str(root.scene_file_path))
+		return root
 	var tree := Engine.get_main_loop() as SceneTree
 	return tree.current_scene if tree else null
 
