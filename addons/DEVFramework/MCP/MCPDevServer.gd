@@ -397,6 +397,8 @@ func _seed_scene_baselines() -> void:
 	if not Engine.is_editor_hint():
 		return
 	# 走 _mod 而不是 const preload: MCPEditorEnv 引用 EditorInterface, 不能进导出包解析图。
+	# 注意 _mod 拿到的是"按磁盘重编译的另一个对象", 所以基线本身必须存在 MCPProcessState 里
+	# (进程级共享), 否则这里写进去的基线工具侧永远读不到。
 	var env: Variant = _mod("MCPEditorEnv")
 	if env == null or not (env is GDScript) or not (env as GDScript).has_script_method("remember_scene_baseline"):
 		return

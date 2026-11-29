@@ -5,6 +5,9 @@ extends RefCounted
 ## 场景游标守卫也放这里: 场景域与资源域(save)都要用, 各自拷一份必然漂移。
 
 const MCPResult := preload("res://addons/DEVFramework/MCP/MCPResult.gd")
+## 保存基线必须放在**跨域重编译存活**的进程级模块里: 域脚本的 static var 会在每次 refresh_tools
+## 重建时归零, 而且与 const preload 的那份互不相通(详见 MCPProcessState.gd 的说明)。
+const ProcessState := preload("res://addons/DEVFramework/MCP/MCPProcessState.gd")
 
 ## 当前正在编辑的场景根节点(编辑器模式)或运行中场景(运行时模式)。
 ## 编辑器侧域只需编辑器分支; 运行期分支是给同一段代码在游戏进程里复用。
@@ -81,7 +84,8 @@ static func scene_guard(expect_raw: String) -> Dictionary:
 ## 一个编辑器时唯一能**不报错就丢掉一整场改动**的路径, 而文件域的 if_match 完全看不见它(那只管
 ## 文件域自己的读-写)。做法: 打开/保存/写盘时记下当时的磁盘 hash, 保存前再算一次, 不等就拒绝。
 ## 没有基线时不拦(证明不了冲突): 编辑器刚重启、还没经过本工具打开过的场景就是这种情况, 只能是尽力而为。
-static var _scene_baselines := {}   # res://xxx.tscn -> "sha256:..."
+## 实际存放在 MCPProcessState.scene_baselines: 域脚本的 static var 会在每次重建时归零,
+## 而基线必须跨 refresh_tools 存活, 否则"刷新一下工具表, 保存守卫就悄悄失效了"。
 
 
 ## 记下某个场景文件的磁盘内容 hash(打开/保存/外部写盘后调)。
@@ -101,28 +105,28 @@ static func ensure_scene_baseline(path: String) -> void:
 	var raw := FileAccess.get_sha256(key)
 	if raw.is_empty():
 		return
-	_scene_baselines[key] = "sha256:" + raw.to_lower()
+	ProcessState.scene_baselines[key] = "sha256:" + raw.to_lower()
 
 
 static func remember_scene_baseline(path: String, hash: String) -> void:
 	var key := path.strip_edges()
 	if key.is_empty():
 		return
-	_scene_baselines[key] = hash
+	ProcessState.scene_baselines[key] = hash
 
 
 ## 已知基线; 没有则空串。
 static func scene_baseline(path: String) -> String:
-	return str(_scene_baselines.get(path.strip_edges(), ""))
+	return str(ProcessState.scene_baselines.get(path.strip_edges(), ""))
 
 
 static func forget_scene_baseline(path: String) -> void:
-	_scene_baselines.erase(path.strip_edges())
+	ProcessState.scene_baselines.erase(path.strip_edges())
 
 
 ## 测试/复位用: 丢掉全部基线。
 static func clear_scene_baselines() -> void:
-	_scene_baselines.clear()
+	ProcessState.scene_baselines.clear()
 
 
 ## 保存前校验: 磁盘当前 hash 与基线不一致 ⇒ 别人改过这个文件, 此时保存等于把他那份整份覆盖。

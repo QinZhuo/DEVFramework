@@ -46,6 +46,9 @@ const BUILTIN_REFRESH := """# refresh_tools 的适用范围
 - 换表过程中某域中途不可用(例如编译通过但 register 内部提前 return) → **整体回滚**到上一代。
 - `generation`/`disk_generation` 是**可热换脚本**集合的内容摘要(名字+字节数+源码 sha256 前 8 位): 两者相同 =
   注册表与磁盘同一代; 不同 = 磁盘改了但还没成功换表。精确认代仍看 `schema_fingerprint` 与 `stale_leaves`。
+  **写域脚本时注意**: refresh_tools 会清 _mod_cache 并按磁盘重编译域脚本, 每次都是全新的 GDScript 对象,
+  域里自己的 `static var` 会随之归零, 而且与各域 `const preload` 的那一份互不相通。必须跨重建存活的
+  状态(保存基线、游戏启动凭据)统一放 `MCPProcessState.gd`(只经 preload 加载, 全进程单一对象)。
   为什么不是"字节数+修改秒": 同一秒内做等长替换(agent 最常见的改法)两者都不变, 于是世代戳也不变 ——
   快路径会判定"磁盘没变"、静默跳过重建, 而响应仍是成功。读一遍源码(全部域脚本约 1~3ms)换掉这个假绿。声明 `class_name` 的基建脚本**不进世代戳**(它们永远换不掉,
   算进去只会制造"世代一致 = 已生效"的假信号), 单独由 `requires_restart` 报。

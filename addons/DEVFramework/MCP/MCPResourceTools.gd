@@ -9,11 +9,13 @@ const MCPToolContract := preload("res://addons/DEVFramework/MCP/MCPToolContract.
 const MCPEditorEnv := preload("res://addons/DEVFramework/MCP/MCPEditorEnv.gd")
 const MCPFileTools := preload("res://addons/DEVFramework/MCP/MCPFileTools.gd")
 const MCPScreenshotTools := preload("res://addons/DEVFramework/MCP/MCPScreenshotTools.gd")
+const ProcessState := preload("res://addons/DEVFramework/MCP/MCPProcessState.gd")
 
 ## project.godot 是"整份写"的共享文件: 见 _project_write_guard 的说明。
 const PROJECT_FILE := "res://project.godot"
 ## 上一次由本进程写 project.godot 之后的磁盘 hash(基线)。空 = 还没写过, 证明不了冲突。
-static var _project_baseline := ""
+## 实际存放在 MCPProcessState.project_baseline: 每次 refresh_tools 重建域脚本都会重置域自己的 static,
+## 而"project.godot 在我读之后被改过"必须跨重建记住, 否则刷新一次守卫就失效。
 
 ## 预览/渲染图每调用一次新增一个文件, 不设上限会堆出几百个没人看的中间产物。
 ## 落盘产物属"可重建", 保留最近 N 个足够回看; 要长期留存请自己挪出这个目录。
@@ -116,7 +118,7 @@ static func _handle_open_scene(args: Dictionary) -> Dictionary:
 static func seed_project_baseline() -> void:
 	var hash := MCPFileTools.content_hash(PROJECT_FILE)
 	if not hash.is_empty():
-		_project_baseline = hash
+		ProcessState.project_baseline = hash
 
 
 static func _project_write_guard(args: Dictionary) -> Dictionary:
@@ -130,7 +132,7 @@ static func _project_write_guard(args: Dictionary) -> Dictionary:
 			{"path": PROJECT_FILE, "if_match": if_match, "current_hash": current, "wrote_bytes": 0})
 	if VariantTool.get_bool(args, "force"):
 		return {}
-	var base := _project_baseline
+	var base := ProcessState.project_baseline
 	if base.is_empty() or current.is_empty() or base == current:
 		return {}
 	return MCPResult.err_conflict(
@@ -156,11 +158,11 @@ static func _handle_set_main_scene(args: Dictionary) -> Dictionary:
 	var before := MCPFileTools.content_hash(PROJECT_FILE)
 	ProjectSettings.set_setting("application/run/main_scene", path)
 	var err := ProjectSettings.save()
-	_project_baseline = MCPFileTools.content_hash(PROJECT_FILE)
+	ProcessState.project_baseline = MCPFileTools.content_hash(PROJECT_FILE)
 	return MCPResult.ok_json({
 		"path": path,
 		"previous_hash": before,
-		"content_hash": _project_baseline,
+		"content_hash": ProcessState.project_baseline,
 		"error_code": err,
 		"message": "已设置主场景: %s" % path,
 	})
@@ -211,12 +213,12 @@ static func _handle_set_project_setting(args: Dictionary) -> Dictionary:
 	var before := MCPFileTools.content_hash(PROJECT_FILE)
 	ProjectSettings.set_setting(name, value)
 	var err := ProjectSettings.save()
-	_project_baseline = MCPFileTools.content_hash(PROJECT_FILE)
+	ProcessState.project_baseline = MCPFileTools.content_hash(PROJECT_FILE)
 	return MCPResult.ok_json({
 		"name": name,
 		"value": str(value),
 		"previous_hash": before,
-		"content_hash": _project_baseline,
+		"content_hash": ProcessState.project_baseline,
 		"error_code": err,
 		"message": "已设置 %s = %s 并保存" % [name, str(value)],
 	})
@@ -288,11 +290,11 @@ static func _handle_save(args: Dictionary) -> Dictionary:
 		var sp := str(p).strip_edges()
 		if not sp.is_empty():
 			MCPEditorEnv.remember_scene_baseline(sp, MCPFileTools.content_hash(sp))
-	_project_baseline = MCPFileTools.content_hash(PROJECT_FILE)
+	ProcessState.project_baseline = MCPFileTools.content_hash(PROJECT_FILE)
 	return MCPResult.ok_json({
 		"scope": "all",
 		"project_settings_error_code": ps,
-		"project_file_hash": _project_baseline,
+		"project_file_hash": ProcessState.project_baseline,
 		"message": "已保存全部打开的场景, 项目设置(err=%d)" % ps,
 	})
 

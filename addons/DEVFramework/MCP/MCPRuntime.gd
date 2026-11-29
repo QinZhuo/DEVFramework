@@ -6,15 +6,16 @@ extends RefCounted
 ## 集中在一处的原因: 这些实现全都围绕同一条判断 —— 这条请求该在编辑器进程还是游戏进程执行。
 
 const MCPLogTools := preload("res://addons/DEVFramework/MCP/MCPLogTools.gd")
+## 游戏启动凭据存在进程级模块里: 域脚本的 static 会在每次 refresh_tools 重建时归零, 那会让
+## "我刚起了游戏"在刷新后变成"启动者不可验证"(stop 被拒, 只能 force)。
+const ProcessState := preload("res://addons/DEVFramework/MCP/MCPProcessState.gd")
 
 ## MCPDevServer（Variant：跨编译代次不信任类型标注）
 var server = null
 
 ## 当前运行中的游戏是谁启动的(空=未知)。start 写入, stop 校验并清空。
 ## 没有它时, 第二个调用方的 game_control(action=stop) 会安静地掐掉别人的调试会话。
-static var _game_owner := ""
-## 启动游戏时发的一次性凭据(与 job_token 同思路): 身份不可验证时, 它是"我能停这个游戏"的唯一证明。
-static var _game_token := ""
+## 实际存放在 MCPProcessState.game_owner / game_token(必须跨域重建存活, 见该文件说明)。
 
 
 func _init(owner) -> void:
@@ -392,8 +393,8 @@ func call_game_control(args: Dictionary) -> Dictionary:
 					return server._fail("旧游戏实例 5 秒内未停止, 无法重启。请用 game_control(action=stop) 确认状态后重试。")
 			var started: Dictionary = await _call_run_game(args)
 			if not bool(started.get("is_error", false)):
-				_game_owner = server.actor(args)
-				_game_token = JobTool.new_token()
+				ProcessState.game_owner = server.actor(args)
+				ProcessState.game_token = JobTool.new_token()
 				started = _attach_game_token(started)
 			return started
 		"stop":
@@ -464,16 +465,16 @@ func _attach_game_token(result: Dictionary) -> Dictionary:
 	var out := result.duplicate(true)
 	var sc: Variant = out.get("structuredContent", null)
 	var scd: Dictionary = (sc as Dictionary).duplicate(true) if sc is Dictionary else {}
-	scd["game_owner"] = _game_owner
-	scd["game_token"] = _game_token
-	scd["owner_verified"] = not (_game_owner.is_empty() or _game_owner == "shared")
+	scd["game_owner"] = ProcessState.game_owner
+	scd["game_token"] = ProcessState.game_token
+	scd["owner_verified"] = not (ProcessState.game_owner.is_empty() or ProcessState.game_owner == "shared")
 	out["structuredContent"] = scd
 	var content: Variant = out.get("content", null)
 	if content is Array and not (content as Array).is_empty():
 		var first: Variant = (content as Array)[0]
 		if first is Dictionary:
 			var c: Dictionary = first
-			c["text"] = str(c.get("text", "")) + "\n（game_token=%s —— 停止这个游戏时带上它; 不带 token 且身份不可验证时, stop 会被拒绝要求 force=true。）" % _game_token
+			c["text"] = str(c.get("text", "")) + "\n（game_token=%s —— 停止这个游戏时带上它; 不带 token 且身份不可验证时, stop 会被拒绝要求 force=true。）" % ProcessState.game_token
 	return out
 
 
@@ -484,19 +485,19 @@ func _call_stop_game(args: Dictionary) -> Dictionary:
 		return server._fail("当前没有运行中的游戏")
 	var me: String = str(server.actor(args))
 	var token := VariantTool.get_string(args, "game_token").strip_edges()
-	var token_ok := not token.is_empty() and token == _game_token
-	var owner_known := not (_game_owner.is_empty() or _game_owner == "shared")
+	var token_ok := not token.is_empty() and token == ProcessState.game_token
+	var owner_known := not (ProcessState.game_owner.is_empty() or ProcessState.game_owner == "shared")
 	# 停别人的游戏是破坏性的: 他可能正在断点里看状态、正在跑截图/输入模拟。
 	# 归属不可证明(共享身份/没带 token)时**不静默放行**, 而是要求明示: 带 token 或 force。
-	if not VariantTool.get_bool(args, "force") and not token_ok and not (owner_known and not JobTool.owners_differ(_game_owner, me)):
+	if not VariantTool.get_bool(args, "force") and not token_ok and not (owner_known and not JobTool.owners_differ(ProcessState.game_owner, me)):
 		return server._err_conflict(
-			"拒绝停止游戏: 启动者不可验证(game_owner=%s, 你是 %s, game_token 未命中)。" % [_game_owner if not _game_owner.is_empty() else "(未知)", me],
+			"拒绝停止游戏: 启动者不可验证(game_owner=%s, 你是 %s, game_token 未命中)。" % [ProcessState.game_owner if not ProcessState.game_owner.is_empty() else "(未知)", me],
 			"按顺序试: ① 带上启动时返回的 game_token; ② 用 whoami 确认自己的 actor(多代理时应显式传 actor); ③ 确认要停别人的游戏才带 force=true。",
-			{"game_owner": _game_owner, "actor": me, "stopped": false, "token_matched": token_ok})
+			{"game_owner": ProcessState.game_owner, "actor": me, "stopped": false, "token_matched": token_ok})
 	server._mod("MCPEditorEnv").stop_playing_scene()
-	var prior_owner := _game_owner
-	_game_owner = ""
-	_game_token = ""
+	var prior_owner := ProcessState.game_owner
+	ProcessState.game_owner = ""
+	ProcessState.game_token = ""
 	server._game_ready = false
 	# 主动停止: 上一轮的错误副本不再代表当前状态, 别让下一次调用背上旧的"崩溃"提示
 	server._game_error_digest.clear()
