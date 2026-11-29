@@ -39,6 +39,11 @@ const MODE_RESTORE := 1.0
 		outline_alpha = v
 		_pc_dirty = true
 
+## 没有标记网格时也照样跑后处理：项目侧自己往 alpha 里写标记（例如透视外壳的标记材质）时用。
+## 默认 false（没有标记网格就早退，零开销）。
+@export var always_run := false
+
+
 ## 标记槽位（0~2）：多个描边实例必须使用不同槽位，避免标记 alpha 冲突。
 @export_range(0, 2, 1) var marker_slot: int = 0:
 	set(v):
@@ -256,7 +261,7 @@ func _gap_reach() -> int:
 	return int(outline_width) + 2
 
 func _render_callback(p_type: EffectCallbackType, p_data: RenderData) -> void:
-	if _marked_count <= 0 or outline_width <= 0.0:
+	if (_marked_count <= 0 and not always_run) or outline_width <= 0.0 or outline_alpha <= 0.0:
 		return
 	# 补上"标记时还没进树"的网格（见 _viewport_runs_here）
 	_refresh_marks()
