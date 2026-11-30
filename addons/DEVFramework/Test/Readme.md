@@ -49,4 +49,4 @@ godot --headless --path . -s res://addons/DEVFramework/Test/run_headless.gd -- -
 5. 判定从严：0 个可执行用例、用例脚本解析失败都算失败；文件名/类名错了会直接红。
 6. **慢用例要用选择器点出来**：用例覆写 `is_slow() -> true`（分钟级：整场回放/实战对拍）。选择器 `"fast"`（默认，等同不传）只跑快用例，`"slow"` 只跑慢用例，`"all"` 快+慢全跑；显式点名某个脚本时一律照跑。理由：慢用例能占掉一次全量八成时间，而日常回归不需要每次回放六分钟。注意 `all` 是字面意义的全部 —— 只要快用例请用默认/`fast`。
 7. **报告一律落盘**：子进程由 `run_headless` 用 `--report` 写；游戏进程 / `in_process` 由运行器自己写 —— `user://mcp_test_runs/<pid>_<mode>/report_<时间戳>.json`（每类保留 12 份）。job 超时/断线时这是唯一能取回明细的地方。
-8. 编辑器进程默认开新鲜度闸门（`dev_framework/test/freshness`，默认 `strict`）：磁盘脚本比编辑器缓存新时拒绝跑，`warn` 只警告，`off` 不检查；游戏进程与 headless 没有这层。用例目录写死 `res://Scripts/Test/`（递归扫 `test_*.gd`，跳过 `.` 开头目录）。
+8. **编辑器与游戏进程都开新鲜度闸门**（`dev_framework/test/freshness`，默认 `strict`）：磁盘脚本比进程里已加载的版本新时拒绝跑，`warn` 只警告，`off` 不检查；headless 子进程每次重新加载，不需要这层。游戏进程尤其要注意——`GDScript.reload()` 对**已实例化**的脚本返回 OK 却不换源码（实测 `source_code` 仍是旧的），以前会静默跑旧代码，表现成「改了没用」「探针没有输出」；现在直接拒绝并提示 `game_control stop/start`。用例目录写死 `res://Scripts/Test/`（递归扫 `test_*.gd`，跳过 `.` 开头目录）。
