@@ -76,15 +76,20 @@ static func _run_all(script: String, mode: String, logger: Object) -> Dictionary
 	var deadline := started_at + limit_ms
 	_runs_this_process += 1
 	var acc := _new_acc()
-	# 编辑器进程不会自动换掉已加载脚本：先确认"磁盘 == 已加载"，否则本轮结果不可信。
-	if mode == MODE_EDITOR:
+	# 编辑器与游戏进程都不会自动换掉已加载脚本：先确认"磁盘 == 已加载"，否则本轮结果不可信。
+	# 游戏进程那侧尤其隐蔽：`GDScript.reload()` 对**已实例化**的脚本返回 OK 却不换源码（实测
+	# source_code 长度仍是旧值），于是改了测试脚本再重跑，跑的其实是旧代码 —— 表现成"改了没用"
+	# "探针没有输出"，比直接报错难查得多。
+	if mode == MODE_EDITOR or mode == MODE_GAME:
 		var stale: Array = FreshnessTool.stale_cached_scripts()
 		var policy := freshness_mode()
+		var recovery := "请重启编辑器后重跑" if mode == MODE_EDITOR else "请重启游戏进程后重跑（game_control stop/start）"
 		if not stale.is_empty() and policy == "strict":
-			return _error_result("检测到 %d 个脚本的磁盘内容与已加载版本不一致，本轮拒绝执行（避免测旧代码）。\n%s\n请重启编辑器后重跑，或改用 headless：\n  godot --headless --path . -s res://addons/DEVFramework/Test/run_headless.gd -- --script %s" % [
-				stale.size(), FreshnessTool.describe(stale), script if not script.is_empty() else "all"], script, mode)
+			return _error_result("检测到 %d 个脚本的磁盘内容与已加载版本不一致，本轮拒绝执行（避免测旧代码）。\n%s\n%s，或改用 headless：\n  godot --headless --path . -s res://addons/DEVFramework/Test/run_headless.gd -- --script %s" % [
+				stale.size(), FreshnessTool.describe(stale), recovery, script if not script.is_empty() else "all"], script, mode)
 		if not stale.is_empty() and policy == "warn":
 			acc["freshness_warnings"] = stale.duplicate()
+	if mode == MODE_EDITOR:
 		# 只在代次变化时清项目静态缓存；项目通过 ScriptEpochTool.register_cache 注册。
 		EpochTool.begin_run("test_run")
 	if is_inline_source(script):
