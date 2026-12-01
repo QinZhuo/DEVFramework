@@ -192,7 +192,7 @@ static func _write_launcher(dir: String, stamp: String, engine_args: PackedStrin
 		f.store_line("@echo off")
 		f.store_line("chcp 65001 >nul 2>&1")
 		f.store_line("%s > %s 2>&1" % [run_line, _q(log_path)])
-		f.store_line("echo %ERRORLEVEL%> %s" % _q(code_path))
+		f.store_line("echo %%ERRORLEVEL%%> %s" % _q(code_path))
 		f.close()
 		return path
 	var sh := dir.path_join("run_%s.sh" % stamp)
