@@ -2,10 +2,11 @@
 class_name ExportTemplatePresetFilter
 extends EditorExportPlugin
 
-## 导出时做三件事, 目标都是"用户不用去导出面板手填模板路径或密钥":
+## 导出时做四件事, 目标都是"用户不用去导出面板手填模板路径或密钥、也不会把源码漏出去":
 ## 1. 把 custom_template/release 与 /debug 指向本模块编好的模板;
 ## 2. 把密钥临时注入进程环境变量 GODOT_SCRIPT_ENCRYPTION_KEY, 导出后撤回;
-## 3. 模板缺失 / 预设不对 / 模板与密钥不一致时给出可读警告, 而不是让导出甩一句引擎原始错误。
+## 3. 模板缺失 / 预设不对 / 模板与密钥不一致时给出可读警告, 而不是让导出甩一句引擎原始错误;
+## 4. 脚本导出模式被改成 Text 时报错(那等于把明文源码与注释打进包, 见 `_warn_plain_text_scripts`)。
 ##
 ## **本插件不改项目文件**: export_presets.cfg 只读, 发现 encrypt_pck 没开或过滤器为空
 ## 只报警告, 由人去 项目→导出 勾(引擎没给脚本打开它的接口, 见 Readme 坑 #9)。
@@ -111,7 +112,31 @@ func _get_export_option_warning(p_platform, p_option: String) -> String:
 
 ## 导出开始: 注入密钥。此时 preset 已绑定(editor_export_platform.cpp:806-816)
 func _export_begin(p_features, p_is_debug: bool, p_path: String, p_flags: int) -> void:
+	_warn_plain_text_scripts(p_is_debug)
 	ExportTemplateKeyTool.push_to_env()
+
+## 防呆: 脚本导出模式选了 Text 就等于把完整源码与注释打进包。
+##
+## 引擎在导出对话框里把这一项做成了普通下拉框(editor/export/project_export.cpp:454-455 读取、
+## :719-727 写回), 它**不在预设的 properties 里** ⇒ `_get_export_option_warning` 根本不会被问到
+## (那条路只服务属性面板, 见 editor/export/editor_export_preset.cpp:139-166),
+## 所以只能在 `_export_begin` 里喊一嗓子。
+##
+## 不替用户改预设: 改预设等于趁人之危动项目文件(和 `_PackMcpFilter` 改 ProjectSettings 不是一回事,
+## 那个改的是内存里的导出期取值)。这里只报, 不修。
+func _warn_plain_text_scripts(p_is_debug: bool) -> void:
+	var preset := get_export_preset()
+	if preset == null:
+		return
+	if preset.get_script_export_mode() != EditorExportPreset.MODE_SCRIPT_TEXT:
+		return
+	var msg := "脚本导出模式是 Text: 本次包里的 .gd 会以明文源码 + 全部注释的形式随包分发（含设计说明与注释里的数值线索）。" \
+			+ "改回「Binary tokens (faster loading)」或「Compressed binary tokens (smaller files)」后重新导出。"
+	if p_is_debug:
+		push_warning("导出防呆 — " + msg)
+	else:
+		push_error("导出防呆 — " + msg)
+
 
 ## 导出结束(含失败路径): 撤回注入, 把环境还原成用户原来的样子
 func _export_end() -> void:
