@@ -16,6 +16,22 @@ class_name DragView3D extends ButtonView3D
 ## 拖拽排序吸附阈值比例（与相邻项间距的比例，超过此比例才触发换位）
 @export var drag_snap_threshold_ratio: float = 0.1
 
+## 拖拽时物品被"拿到"相机前的固定距离（世界单位）。0 = 关闭。
+## 展示架上的物品离相机很远，只沿视线微移 0.04 时会被台面上更近的物件（挡板、卡座、返回键面板）
+## 直接盖住，看上去就是嵌进了模型里（穿模）。这里把物品沿视线拉到相机前这么近，
+## 便一定渲染在所有场景物件之前。
+@export var drag_hold_distance: float = 1.5
+
+## 拖拽时物品在屏幕上的放大倍数（相对它原位时的大小，1 = 保持原样）。
+## 拉近本身不改变屏幕大小（会按距离同比缩小以补偿），想让远处的小物件（展示架上的装备）
+## 拖起来也看得清，就把它调大 —— 沿带的售价显示是它的子节点，会一起变大。
+@export var drag_hold_enlarge: float = 1.0
+
+## 拖拽时物品在屏幕上至少占视口高度的多少（0 = 关闭）。只放大不缩小：
+## 各项模型/槽位大小不一，按"目标屏幕高度"兜底，小东西拖起来才不会看不清。
+## 与 `drag_hold_enlarge` 取较大者，带的售价显示同样跟着变大。
+@export var drag_hold_screen_height: float = 0.0
+
 ## ---------------------------------------------------- 信号
 signal drag_started()
 signal drag_ended()
@@ -27,6 +43,14 @@ var is_dragging: bool:
 var drag_offset: Vector3 = Vector3.ZERO
 var drag_start_global_pos: Vector3 = Vector3.ZERO
 var drag_plane: Plane
+## 拖拽的"逻辑位置"：始终在拾起深度的拖拽平面上（出售区判定、排序判定都用它）。
+## 实际渲染位置由 `_apply_drag_hold()` 沿视线拉到相机前，两者分离 ⇒ 拖拽手感/判定完全不变。
+var drag_world_position: Vector3 = Vector3.ZERO
+## 相机距离补偿：拉近多少倍就把自身缩小多少倍，屏幕上的大小因此不变
+var _drag_hold_scale: float = 1.0
+var _drag_hold_length: float = 0.0
+## 拖拽前的根节点缩放（补偿以它为基准，归位时恢复成它，而不是写死 1）
+var _drag_base_scale: Vector3 = Vector3.ONE
 ## 拖拽容器（SlotArrayView3D 及其子类）用于排序时重新排列数据
 var drag_container: SlotArrayView3D = null
 ## 起手/归位动画: 连点或快速连拖时不杀旧 tween, 两个动画会互相拉扯到各自终点
@@ -65,22 +89,26 @@ func _start_drag():
 		return   # 没有相机就投影不出拖拽平面; 提前返回, 不要留下"已登记 dragging"的半状态
 	PointerTool.begin_drag(self)
 	drag_start_global_pos = global_position
+	_drag_base_scale = scale
 
 	var camera: Camera3D = get_viewport().get_camera_3d()
 	var camera_forward: Vector3 = -camera.global_basis.z.normalized()
 
 	# 沿相机前方微移，避免与其它物品重叠
-	global_position = drag_start_global_pos + camera_forward * drag_z_offset
+	drag_world_position = drag_start_global_pos + camera_forward * drag_z_offset
 
-	# 创建与相机前方垂直的拖拽平面
-	drag_plane = Plane(camera_forward, global_position)
+	# 创建与相机前方垂直的拖拽平面（逻辑平面，深度停在拾起处，判定手感不变）
+	drag_plane = Plane(camera_forward, drag_world_position)
+	_prepare_drag_hold(camera, camera_forward)
 
 	# 计算鼠标位置与物体位置的初始偏移
 	var mouse_pos: Vector2 = get_viewport().get_mouse_position()
 	var ray_origin: Vector3 = camera.project_ray_origin(mouse_pos)
 	var ray_dir: Vector3 = camera.project_ray_normal(mouse_pos)
 	var intersection: Variant = drag_plane.intersects_ray(ray_origin, ray_dir)
-	drag_offset = global_position - intersection if intersection else Vector3.ZERO
+	drag_offset = drag_world_position - intersection if intersection else Vector3.ZERO
+
+	_apply_drag_hold()
 
 	# 拾起动画
 	_play_pickup_animation()
@@ -114,7 +142,8 @@ func _drag(_event: InputEventMouseMotion):
 		var horizontal_projection: Vector3 = horizontal_offset - horizontal_offset.dot(up_dir) * up_dir
 		new_position = drag_start_global_pos + horizontal_projection
 
-	global_position = new_position
+	drag_world_position = new_position
+	_apply_drag_hold()
 	_on_drag_move()
 
 ## 结束拖拽：通知子类处理下落逻辑，然后归位
@@ -160,7 +189,9 @@ func _play_pickup_animation():
 		_scale_tween.kill()
 	_scale_tween = create_tween()
 	_scale_tween.set_ease(Tween.EASE_OUT).set_trans(Tween.TRANS_BACK)
-	_scale_tween.tween_property(target, "scale", Vector3.ONE * drag_pickup_scale, drag_return_duration * 0.75)
+	## 视觉节点就是自己时，缩放上已经挂了相机距离补偿，拾起倍率要乘在它上面
+	var base: Vector3 = _drag_base_scale * _drag_hold_scale if target == self else Vector3.ONE
+	_scale_tween.tween_property(target, "scale", base * drag_pickup_scale, drag_return_duration * 0.75)
 
 ## 播放归位位置动画（回到插槽本地原点）
 func _restore_position():
@@ -170,16 +201,77 @@ func _restore_position():
 	_pos_tween.set_ease(Tween.EASE_OUT).set_trans(Tween.TRANS_BACK)
 	_pos_tween.tween_property(self, "position", _get_rest_position(), drag_return_duration)
 
-## 播放恢复缩放动画
+## 播放恢复缩放动画（视觉节点与相机距离补偿一起收回）
 func _restore_scale():
-	var target: Node3D = _get_drag_visual_node()
-	if not target:
-		return
 	if _scale_tween != null and _scale_tween.is_valid():
 		_scale_tween.kill()
 	_scale_tween = create_tween()
 	_scale_tween.set_ease(Tween.EASE_OUT).set_trans(Tween.TRANS_BACK)
-	_scale_tween.tween_property(target, "scale", Vector3.ONE, drag_return_duration * 0.75)
+	var duration: float = drag_return_duration * 0.75
+	var target: Node3D = _get_drag_visual_node()
+	if target and target != self:
+		_scale_tween.tween_property(target, "scale", Vector3.ONE, duration)
+		_scale_tween.parallel().tween_property(self, "scale", _drag_base_scale, duration)
+	else:
+		_scale_tween.tween_property(self, "scale", _drag_base_scale, duration)
+
+## 预计算拖拽的渲染距离与缩放补偿：物品离相机太远时会被台面上更近的物件盖住（穿模），
+## 这里记下「拉多近（_drag_hold_length）」与「缩放多少（_drag_hold_scale）」。
+## 距离补偿默认把屏幕大小还原成原位大小，`drag_hold_enlarge` 再在这个基础上放大。
+func _prepare_drag_hold(camera: Camera3D, camera_forward: Vector3) -> void:
+	_drag_hold_scale = 1.0
+	_drag_hold_length = 0.0
+	if drag_hold_distance <= 0.0:
+		return
+	var depth: float = (drag_world_position - camera.global_position).dot(camera_forward)
+	if depth <= 0.01:
+		return   # 物品在相机后方，无从谈起"拉近"，保持原样
+	_drag_hold_length = minf(depth, drag_hold_distance)
+	var enlarge: float = drag_hold_enlarge
+	if drag_hold_screen_height > 0.0:
+		var now_px: float = _drag_visual_px_height(camera)
+		var target_px: float = drag_hold_screen_height * camera.get_viewport().get_visible_rect().size.y
+		if now_px > 1.0:
+			enlarge = maxf(enlarge, target_px / now_px)
+	_drag_hold_scale = _drag_hold_length / depth * enlarge
+
+## 视觉节点当前在屏幕上的高度（像素）：把各网格 AABB 的角点投到相机平面上量。
+## 拍照式地量"现在多大"，才能反算"要放大几倍才够目标高度"。
+func _drag_visual_px_height(camera: Camera3D) -> float:
+	var node: Node3D = _get_drag_visual_node()
+	if node == null:
+		node = self
+	var top: float = -1e20
+	var bottom: float = 1e20
+	var any := false
+	for child in node.find_children("*", "MeshInstance3D", true, false):
+		var mesh_inst := child as MeshInstance3D
+		if mesh_inst == null or mesh_inst.mesh == null:
+			continue
+		var aabb: AABB = mesh_inst.mesh.get_aabb()
+		for i in 8:
+			var screen: Vector2 = camera.unproject_position(mesh_inst.global_transform * aabb.get_endpoint(i))
+			top = maxf(top, screen.y)
+			bottom = minf(bottom, screen.y)
+			any = true
+	return (top - bottom) if any else 0.0
+
+## 把物品沿视线拉到相机前固定距离渲染（逻辑位置 drag_world_position 不变）：
+## 投影射线不变 ⇒ 屏幕位置不变；缩放同比补偿 ⇒ 视觉大小不变。
+func _apply_drag_hold() -> void:
+	if _drag_hold_length <= 0.0 or is_equal_approx(_drag_hold_scale, 1.0):
+		global_position = drag_world_position
+		return
+	var camera: Camera3D = get_viewport().get_camera_3d()
+	if camera == null:
+		global_position = drag_world_position
+		return
+	var eye: Vector3 = camera.global_position
+	var to_item: Vector3 = drag_world_position - eye
+	if to_item.length_squared() < 0.000001:
+		return
+	global_position = eye + to_item.normalized() * _drag_hold_length
+	scale = _drag_base_scale * _drag_hold_scale
 
 ## 统一重置拖拽状态（子类处理完自身逻辑后可主动调用以跳过基类清理）
 func _cleanup_drag_state():
@@ -231,7 +323,7 @@ func _on_drag_cancelled():
 
 ## 计算拖拽后的排序索引，返回 -1 表示位置未变化
 func _calculate_sort_index() -> int:
-	var local_pos: Vector3 = drag_container.to_local(global_position)
+	var local_pos: Vector3 = drag_container.to_local(drag_world_position)
 	var views: Array = drag_container.views
 	var current_index: int = views.find(self)
 	if current_index < 0:
