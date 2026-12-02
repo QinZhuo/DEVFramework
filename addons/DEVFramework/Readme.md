@@ -74,10 +74,26 @@ C++ 原生能力（ECS）需编译，见 [Native/Readme.md](Native/Readme.md)。
 
 其余场景见 [Scenes/README.md](../../Scenes/README.md)。
 
-## 六、改完必跑
+## 六、按需测试
+
+**不要每次改完都跑全量。** 全量一次要 10~30 秒（并行后），改动越碎越亏时间 ——
+真实做法是按改动范围挑最窄的选择器：
 
 ```
-run_tests process=editor script=test_framework_compile   # 全量编译 + 路径存在性
+run_tests process=editor script=<改动相关的脚本名>   # 例如 test_voxel_view_layer
+run_tests process=editor script=test_framework_compile  # 只改了框架核心时
+```
+
+只在下面这些时机跑全量（`--script all`）：
+
+- 一次改动的收尾（准备提交时），跑一次确认没有连带影响
+- 改到了被大量用例依赖的公共层（`TestCase` / `TestRunner` / 工具类）
+- 怀疑某处改动影响到别处，需要确认范围时
+
+其余情况**跑最窄的那个选择器就够了**。选择器支持逗号分隔多个脚本名，
+也可以只点名一个用例所在的文件。
+
+```
 godot --headless --path . -s res://addons/DEVFramework/Test/run_headless.gd -- --script all
 ```
 

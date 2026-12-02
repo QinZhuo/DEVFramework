@@ -3,11 +3,25 @@
 框架只提供断言基建与运行器，用例写在项目 `Scripts/Test/` 下（`test_*.gd`，`extends TestCase`，`test_` 开头的方法自动发现）。
 三种入口：编辑器进程、游戏进程、`run_headless.gd` 命令行（走退出码，可进 CI）。
 
+## 跑哪些：按需，不是每次全量
+
+**改完不需要立刻跑全量。** 全量一次 10~30 秒，改动越碎越亏时间，
+而它要回答的只是"这次改动有没有搞坏别处"——点相关的脚本就够了：
+
+```
+-- --script test_vox_write            # 改哪点哪
+-- --script test_a,test_b             # 逗号分隔多个
+-- --script all                       # 只在收尾/提交前，或改到公共层时
+```
+
+默认自动并行（`auto_parallelism()`：逻辑核数/2，封顶 8）。
+需要逐用例实时输出时用 `--parallel=1`。
+
 | 类 | 职责 |
 |---|---|
 | `TestCase` | 断言 + 钩子：`needs_game_process` / `cleanup` / `max_duration_ms` |
 | `TestRunner` | `run_all(script, mode, logger)`、`set_freshness_mode`、`merge_summaries`、`render_text` |
-| `run_headless.gd` | `extends SceneTree` 的命令行入口，解析 `--script` / `--game` / `--freshness=` / `--allow-errors` |
+| `run_headless.gd` | `extends SceneTree` 的命令行入口，解析 `--script` / `--game` / `--freshness=` / `--allow-errors` / `--parallel=` |
 
 | 断言 | 说明 |
 |---|---|
