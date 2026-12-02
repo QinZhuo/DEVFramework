@@ -124,6 +124,10 @@ godot --headless --path . -s res://addons/DEVFramework/Test/run_headless.gd -- -
 
 - 多项目并存：`list_instances` → `use_instance` 选默认，或单次调用带 `instance`。
 - 各实例若配了 `dev_framework/mcp/token`，必须是同一个值。
+- **报错里的实例列表可能是过期快照**：某个工具报"默认目标离线"时，附带的实例清单
+  是进入该分支前拿到的，未必是当前状态。实测见过报出 6 个实例、而
+  `list_instances` 当场只返回 1 个（进程也确实只有 1 个）。
+  **要判断真实状态，一律现查 `list_instances`，别信错误消息里的列表。**
 
 ## 八、引擎陷阱
 

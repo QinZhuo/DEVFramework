@@ -17,6 +17,45 @@
 默认自动并行（`auto_parallelism()`：逻辑核数/2，封顶 8）。
 需要逐用例实时输出时用 `--parallel=1`。
 
+## 用例之间共享重型夹具
+
+**造一遍要几秒的东西，别每个用例重造一次。** 实测 `test_road` 16 个用例自报合计
+9.6 秒，墙钟却有 38.6 秒 —— 其中 4 个用例各自 `RoadWorldView.new()` + 建 chunk，
+每次几秒。同样的东西造了四遍。
+
+```gdscript
+# 惰性单例 + cleanup 清空。TestCase 不需要 before_each 钩子，
+# ResetTool.all() 每例复位静态态，已经保证了夹具间的隔离。
+var _world = null
+
+func _world() -> RoadWorldView:
+	if _world != null and is_instance_valid(_world):
+		return _world
+	_world = RoadWorldViewScript.new()
+	_world.build()
+	return _world
+
+func cleanup() -> void:
+	if _world != null and is_instance_valid(_world):
+		_world.queue_free()
+		_world = null
+```
+
+判据：**如果某个用例里的初始化超过 100ms，且不止一个用例这么做，就该抽夹具。**
+纯函数式的小夹具不在此列，造一次只要微秒，抽出来反而绕。
+
+## 关于 `elapsed` 的口径
+
+`_run_one_case` 记的 `elapsed` 只算"方法执行期间不挂起的时间"，
+有 `await` 的用例会严重低估（自报 2.9s 的用例实际可能跑 5s+）。
+它被三处消费：`max_duration_ms` 超时判定、`overruns` 报告、`PerfTool` 基线 ——
+口径失真会让慢用例漏报。
+
+如果以后要修：`_run_one` 已经拿到协程句柄，在 `await` 前后各记一次墙钟、取差值即可。
+这是纯统计修正，不改行为。**但在修之前，别只信 `elapsed` 这一列判断"哪个用例慢"，
+墙钟才是真的。**
+
+
 | 类 | 职责 |
 |---|---|
 | `TestCase` | 断言 + 钩子：`needs_game_process` / `cleanup` / `max_duration_ms` |
