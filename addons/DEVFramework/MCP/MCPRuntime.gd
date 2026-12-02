@@ -443,8 +443,9 @@ func _spawn_game_process(scene: String, extra_args: String) -> Dictionary:
 	# 子进程连续探测失败后自行退出。不传的话, spawned_game_pids 会随编辑器重启丢失,
 	# 而那些进程仍然活着 —— 攒出孤儿。用端口而不是 pid: Windows 上 OS.is_process_running()
 	# 对父进程恒返回 false(只认本进程树), 拿它当判据会把刚起来的进程全杀掉。
-	var argv: PackedStringArray = ["--path", TestProcess_project_dir(), scene, "--"]
-	argv.append("--mcp-parent-port=%d" % listening_port_of_self())
+	var argv: PackedStringArray = ["--path", _project_dir(), scene, "--"]
+	# 只传端口不传 pid: 看门狗靠 TCP 握手探活(见 MCPDevServer._watchdog_tick)。
+	argv.append("--mcp-parent-port=%d" % server.listening_port())
 	argv.append_array(_split_args(extra_args))
 	var pid := OS.create_process(exe, argv, false)
 	if pid <= 0:
@@ -453,21 +454,16 @@ func _spawn_game_process(scene: String, extra_args: String) -> Dictionary:
 	return server._ok("已启动独立游戏进程(pid=%d, 无调试线)。用 list_instances 找到它的 MCP 端口, 之后用 instance 参数寻址。" % pid)
 
 
-## 本实例的 MCP 端口(供子进程做看门狗探活)。编辑器侧可能是中枢也可能是成员,
-## 两者都能应答 TCP 握手, 而看门狗只认握手成功。
-func listening_port_of_self() -> int:
-	return server.listening_port()
-
-
-## 项目根目录绝对路径(--path 必需)。
-func TestProcess_project_dir() -> String:
+## 项目根目录绝对路径(--path 必需)。globalize_path 带尾斜杠, 原样传给 --path 会解析失败。
+func _project_dir() -> String:
 	var dir := ProjectSettings.globalize_path("res://")
 	while dir.ends_with("/") or dir.ends_with("\\"):
 		dir = dir.substr(0, dir.length() - 1)
 	return dir.replace("\\", "/")
 
 
-## 空白分隔 + 双引号包裹, 够命令行场景用; 不解释 shell 元字符(我们不经过 shell)。
+## 按空白切命令行参数, 双引号内的空白不切(引号本身丢弃)。
+## 只做这一件事: 不解释转义/shell 元字符 —— 我们直接调 create_process, 不经过 shell。
 func _split_args(s: String) -> PackedStringArray:
 	var out := PackedStringArray()
 	var cur := ""
