@@ -114,8 +114,10 @@ func _parse_args() -> void:
 func _setup_schema() -> void:
 	_schema = NetSchema.new()
 	_schema.register(MoveComp, {
-		&"pos": NetSchema.T_VECTOR2,
-		&"vel": NetSchema.T_VECTOR2,
+		# 量化: Vector2 从 8 字节压到 4 字节, 带宽直接减半。
+		# 竞技场 1280×720, 量程 ±4096 下分辨率约 0.125 单位 —— 远细于一个像素。
+		&"pos": NetSchema.T_VECTOR2Q,
+		&"vel": NetSchema.T_VECTOR2Q,
 	})
 	_schema.register(CombatComp, {
 		&"kind": NetSchema.T_INT,
@@ -191,18 +193,18 @@ func _on_apply_snapshot(snapshot: Dictionary, _tick: int) -> void:
 	for nid in snapshot:
 		var n := int(nid)
 		var comps: Dictionary = snapshot[nid]
-		var mv: Dictionary = comps.get(&"ECSDemoMoveComponent", {})
-		var cb: Dictionary = comps.get(&"CombatState", {})
-		if mv.is_empty():
+		if not comps.has(&"ECSDemoMoveComponent"):
 			continue
 		var e: Dictionary = _state.entities.get(n, {})
-		e["pos"] = mv.get(&"pos", e.get("pos", Vector2.ZERO))
-		e["vel"] = mv.get(&"vel", e.get("vel", Vector2.ZERO))
-		e["kind"] = int(cb.get(&"kind", e.get("kind", 0)))
-		e["hp"] = int(cb.get(&"hp", e.get("hp", 0)))
-		e["owner"] = int(cb.get(&"owner", e.get("owner", 0)))
-		e["ttl"] = float(cb.get(&"ttl", e.get("ttl", -1.0)))
-		e["aim"] = float(cb.get(&"aim", e.get("aim", 0.0)))
+		e["pos"] = NetComponentReader.as_vec2(comps, &"ECSDemoMoveComponent", &"pos",
+			e.get("pos", Vector2.ZERO))
+		e["vel"] = NetComponentReader.as_vec2(comps, &"ECSDemoMoveComponent", &"vel",
+			e.get("vel", Vector2.ZERO))
+		e["kind"] = NetComponentReader.as_int(comps, &"CombatState", &"kind", e.get("kind", 0))
+		e["hp"] = NetComponentReader.as_int(comps, &"CombatState", &"hp", e.get("hp", 0))
+		e["owner"] = NetComponentReader.as_int(comps, &"CombatState", &"owner", e.get("owner", 0))
+		e["ttl"] = NetComponentReader.as_float(comps, &"CombatState", &"ttl", e.get("ttl", -1.0))
+		e["aim"] = NetComponentReader.as_float(comps, &"CombatState", &"aim", e.get("aim", 0.0))
 		_state.entities[n] = e
 
 	# 自己: 接受服务器的权威值, 之后由 on_replay 把未确认输入重放回"现在"。
@@ -227,16 +229,14 @@ func _on_replay(input: int, _tick: int) -> void:
 
 
 func _on_entity_spawned(net_id: int, comps: Dictionary) -> void:
-	var mv: Dictionary = comps.get(&"ECSDemoMoveComponent", {})
-	var cb: Dictionary = comps.get(&"CombatState", {})
 	_state.entities[net_id] = {
-		kind = int(cb.get(&"kind", 0)),
-		pos = mv.get(&"pos", Vector2.ZERO),
-		vel = mv.get(&"vel", Vector2.ZERO),
-		hp = int(cb.get(&"hp", 0)),
-		owner = int(cb.get(&"owner", 0)),
-		ttl = float(cb.get(&"ttl", -1.0)),
-		aim = float(cb.get(&"aim", 0.0)),
+		kind = NetComponentReader.as_int(comps, &"CombatState", &"kind"),
+		pos = NetComponentReader.as_vec2(comps, &"ECSDemoMoveComponent", &"pos"),
+		vel = NetComponentReader.as_vec2(comps, &"ECSDemoMoveComponent", &"vel"),
+		hp = NetComponentReader.as_int(comps, &"CombatState", &"hp"),
+		owner = NetComponentReader.as_int(comps, &"CombatState", &"owner"),
+		ttl = NetComponentReader.as_float(comps, &"CombatState", &"ttl", -1.0),
+		aim = NetComponentReader.as_float(comps, &"CombatState", &"aim", 0.0),
 	}
 
 

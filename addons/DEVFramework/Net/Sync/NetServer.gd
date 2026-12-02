@@ -501,19 +501,31 @@ func get_snapshot_at(tick: int) -> Dictionary:
 	return _snapshot_history.get(tick, {})
 
 
+## 客户端渲染"别人"时落后的 tick 数。
+##
+## 必须与 NetClient.interp_delay_ticks 保持一致 —— 这是回溯判定正确的前提:
+## 服务器要还原"射手开火那一刻屏幕上看到的位置", 而那个位置既有网络往返的延迟,
+## 也有客户端自己的插值缓冲。少算这一段, 命中点就会落在玩家准星前方。
+##
+## 为什么由服务端配置而不是从协议里读: 它是**部署参数**(两端版本一致),
+## 每帧传输没有意义; 而写死成魔数又会让改动两端不同步。集中在这里, 由 NetTool 统一注入。
+var client_interp_delay_ticks := 6
+
+
 ## 处理一次射击: 按射手的延迟回溯目标位置再判定。
 ## 返回命中的 netId 列表; 延迟过高时自动退回"按当前位置判定"。
 func resolve_shot(peer_id: int, origin: Vector2, dir: Vector2, targets: Array,
-		radius: float = 8.0) -> Array:
+		radius: float = 8.0, target_radii := {}) -> Array:
 	if lag_compensation == null:
 		return []
 	var rtt := transport.get_rtt_ms(peer_id)
-	var at_tick := lag_compensation.rewind_tick_for(rtt, clock.current_tick)
+	var at_tick := lag_compensation.rewind_tick_for(rtt, clock.current_tick,
+		client_interp_delay_ticks)
 	if at_tick < 0:
 		# 高延迟: 不回溯, 用当前状态判定 —— 让高延迟玩家自己承担延迟
 		at_tick = clock.current_tick
 	var shots := [{origin = origin, dir = dir, radius = radius}]
-	return lag_compensation.resolve_hits(targets, shots, at_tick)
+	return lag_compensation.resolve_hits(targets, shots, at_tick, target_radii)
 
 
 func get_stats() -> Dictionary:

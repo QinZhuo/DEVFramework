@@ -239,6 +239,63 @@ run_tests process=editor script=test_net_     # 49 项联机用例
 **这两个值必须同步**: 改客户端的 `interp_delay_ticks` 时, 服务器侧传给 `rewind_tick_for` 的
 值也要一起改。不同步就会出现难以定位的命中偏差。
 
+现在统一由 `NetTool.interp_delay_ticks` 一个地方控制 —— host() 注入给服务端,
+join() 注入给客户端, 两端读同一个值, 不会各自改一半。
+
+## 位置量化: 带宽再砍一半
+
+`Vector2` 原样传是 2 × float32 = **8 字节**/实体/帧。换成 `NetSchema.T_VECTOR2Q`
+(2 × uint16)后是 **4 字节**, 直接减半。
+
+```gdscript
+_schema.register(MoveComp, {
+    &"pos": NetSchema.T_VECTOR2Q,   # 量化
+    &"vel": NetSchema.T_VECTOR2Q,
+})
+```
+
+量程由 `NetProtocol.WORLD_QUANT_RANGE` 控制(默认 ±4096)。1280×720 的竞技场下
+分辨率约 0.125 单位, 远细于一个像素。
+
+**超出量程会被钳到边界, 不会溢出** —— 溢出会让实体"跑到地图另一端", 钳制只是贴边,
+后者的错误可控得多。世界更大的话调大这个常量。
+
+哪些字段适合量化: 坐标、速度、角度这类连续量。**不适合**: 实体 id、血量这类离散量
+(已经是 varint, 再量化反而变大), 以及需要精确比较的字段。
+
+## 组件取值助手
+
+快照是 `{netId: {组件名: {字段名: 值}}}` 的嵌套字典。逐层 `get()` 很啰嗦, 而且字段名
+拼错时只会静默拿到默认值。用 `NetComponentReader`:
+
+```gdscript
+# 之前
+var mv: Dictionary = comps.get(&"MoveComp", {})
+e["pos"] = mv.get(&"pos", e.get("pos", Vector2.ZERO))
+
+# 之后
+e["pos"] = NetComponentReader.as_vec2(comps, &"MoveComp", &"pos", e.get("pos", Vector2.ZERO))
+```
+
+它**只是取值语法糖**, 不引入任何 ECS 概念 —— 入参就是普通 Dictionary。
+网络层依然不知道 ECS 的存在(见下节)。
+
+## 为什么不把网络同步绑死在 ECS 上
+
+`NetSchema.register(script, fields)` 的签名是 `Script` + 字段字典, 它不知道 ECS。
+`NetEntityRegistry` 只在 netId 与本地实体 id 之间做 int 映射。这两层是刻意保持解耦的。
+
+理由:
+
+- **ECS 实体 id 是本地分配顺序决定的**, 两端各不相同。绑上去等于把本地分配顺序泄漏进协议。
+- **不是所有要同步的东西都是 ECS 组件** —— 玩家名、房间状态、计分板没理由塞进 ECS。
+- **ECS 内部存储布局会变**(本项目有 `test_ecs_aligned`、`test_ecs_rowmap` 这类布局优化测试)。
+  网络层跟着变就是灾难。
+
+所以: 保持"组件名 + 字段名"这个抽象, 需要便利封装就加 `NetComponentReader` 这样的薄糖,
+**不要**让 `NetSchema.register()` 直接接受 ECS 组件类型去自动反射 —— 那样 ECS 一改布局
+就会破坏协议兼容性。
+
 ## 接 Steam 的现状
 
 `SteamNetTransport` 已实现, 走 GodotSteam 的 `NetworkingSockets`(自带 NAT 穿透、加密、SDR 中继),

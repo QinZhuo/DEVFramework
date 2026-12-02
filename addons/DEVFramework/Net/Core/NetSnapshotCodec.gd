@@ -204,6 +204,8 @@ static func _default_for(type: int):
 			return false
 		NetSchema.T_VECTOR2:
 			return Vector2.ZERO
+		NetSchema.T_VECTOR2Q:
+			return Vector2.ZERO
 		NetSchema.T_VECTOR3:
 			return Vector3.ZERO
 	return null
@@ -257,11 +259,30 @@ static func _put_field(buf: StreamPeerBuffer, type: int, value) -> void:
 			var v := value as Vector2
 			buf.put_float(v.x)
 			buf.put_float(v.y)
+		NetSchema.T_VECTOR2Q:
+			var vq := value as Vector2
+			buf.put_u16(_quant(vq.x))
+			buf.put_u16(_quant(vq.y))
 		NetSchema.T_VECTOR3:
 			var v3 := value as Vector3
 			buf.put_float(v3.x)
 			buf.put_float(v3.y)
 			buf.put_float(v3.z)
+
+
+## 世界坐标 -> uint16。钳到 [0, 65535] 而不是溢出: 溢出会变成"跑到地图另一端",
+## 钳制只是贴在边缘, 后者的错误可控得多。
+static func _quant(v: float) -> int:
+	var lo := -NetProtocol.WORLD_QUANT_RANGE
+	var hi := NetProtocol.WORLD_QUANT_RANGE
+	var t := clampf((v - lo) / (hi - lo), 0.0, 1.0)
+	return int(round(t * 65535.0))
+
+
+static func _dequant(q: int) -> float:
+	var lo := -NetProtocol.WORLD_QUANT_RANGE
+	var hi := NetProtocol.WORLD_QUANT_RANGE
+	return lo + (float(q) / 65535.0) * (hi - lo)
 
 
 static func _get_field(buf: StreamPeerBuffer, type: int):
@@ -275,6 +296,9 @@ static func _get_field(buf: StreamPeerBuffer, type: int):
 		NetSchema.T_VECTOR2:
 			var x := buf.get_float()
 			return Vector2(x, buf.get_float())
+		NetSchema.T_VECTOR2Q:
+			var qx := buf.get_u16()
+			return Vector2(_dequant(qx), _dequant(buf.get_u16()))
 		NetSchema.T_VECTOR3:
 			var x3 := buf.get_float()
 			var y3 := buf.get_float()

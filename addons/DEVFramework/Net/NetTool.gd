@@ -35,6 +35,9 @@ static var on_apply_snapshot: Callable = Callable()
 ## 和解重放: 接收服务器快照后, 把未确认的输入依次重放, 让状态回到"现在"。
 ## 不提供则退化为"只接受权威值"(每收一次快照跳一下), 所以强烈建议实现。
 static var on_replay: Callable = Callable()
+## 远端插值时落后多少 tick。**客户端插值与服务端回溯必须用同一个值**,
+## 否则命中判定会偏(见 NetLagCompensation.rewind_tick_for)。改这里两端一起变。
+static var interp_delay_ticks := 6
 static var on_interpolate: Callable = Callable()
 ## 每 tick 需要记录哪些实体的位置(供命中判定回溯): func() -> {net_id: Vector2}
 static var on_collect_positions: Callable = Callable()
@@ -74,6 +77,10 @@ static func host(port: int = 47777, max_players: int = 10,
 			_server.lag_compensation = NetLagCompensation.new()
 		_server.on_collect_positions = func() -> Dictionary:
 			return on_collect_positions.call()
+		# 把客户端的插值延迟同步给服务端 —— 回溯要还原"射手开屏时看到的位置",
+		# 那既有网络往返延迟, 也有客户端插值缓冲。漏掉后者, 命中点会偏。
+		# 由这里统一注入的好处: 两端读同一个常量, 不会各自改一半。
+		_server.client_interp_delay_ticks = interp_delay_ticks
 
 	var err := _server.start(port, max_players)
 	if err != OK:
@@ -104,6 +111,8 @@ static func join(address: String, port: int = 47777, player_name: String = "",
 	_client.on_replay = func(bits: int, tick: int) -> void:
 		if on_replay.is_valid():
 			on_replay.call(bits, tick)
+	# 插值延迟由门面统一控制, 保证与 host 侧的回溯距离是同一个数
+	_client.interp_delay_ticks = interp_delay_ticks
 	_client.on_interpolate = func(a: Dictionary, ta: int, b: Dictionary, tb: int, alpha: float) -> void:
 		if on_interpolate.is_valid():
 			on_interpolate.call(a, ta, b, tb, alpha)
@@ -248,6 +257,7 @@ static func reset() -> void:
 	on_predict = Callable()
 	on_apply_snapshot = Callable()
 	on_replay = Callable()
+	interp_delay_ticks = 6
 	on_interpolate = Callable()
 	on_collect_positions = Callable()
 	sample_input = Callable()

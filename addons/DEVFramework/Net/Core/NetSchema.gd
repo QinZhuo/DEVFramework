@@ -11,8 +11,11 @@ class_name NetSchema extends RefCounted
 const T_INT := 0        ## 变长有符号整数
 const T_FLOAT := 1      ## 32 位浮点(够用; 位置精度由量化层控制)
 const T_BOOL := 2       ## 1 bit
-const T_VECTOR2 := 3    ## 2 × float32
+const T_VECTOR2 := 3    ## 2 × float32(精确但占 8 字节)
 const T_VECTOR3 := 4    ## 3 × float32
+## 量化的 Vector2: 2 × uint16, 只占 4 字节 —— 带宽直接减半。
+## 适用于坐标类字段(位置/速度)。超出量程会被钳到边界。
+const T_VECTOR2Q := 5
 
 ## [{name: StringName, script: Script, fields: [{name, type}], comp_name: StringName}]
 var _components: Array = []

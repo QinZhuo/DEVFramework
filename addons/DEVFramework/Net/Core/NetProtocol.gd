@@ -73,6 +73,16 @@ const CLIENT_SNAPSHOT_BUFFER := 64
 ## 代价只是每包多约 9 字节。
 const INPUT_REDUNDANCY := 3
 
+## 位置量化: 世界坐标在 [0, WORLD_QUANT_RANGE] 内映射到 16 bit。
+##
+## 为什么值得: Vector2 原样传是 2×float32 = 8 字节/实体/帧, 量化后 2×uint16 = 4 字节,
+## 直接砍一半。1 米 = 100 单位时, 65535 / 1280 像素 ≈ 51 单位/格 —— 对 1280×720 的
+## 竞技场来说分辨率是 1280/65535 ≈ 0.02 像素, 远超人眼需要。
+##
+## 超出范围的值会被钳到边界(而不是溢出成噪音)。若你的世界大于这个范围,
+## 调大 WORLD_QUANT_RANGE, 或用 NetSchema.register_ex() 给字段单独指定量程。
+const WORLD_QUANT_RANGE := 4096.0
+
 ## acked 基线最多容忍"落后多少 tick 就放弃差分改发关键帧"。
 ## 太小会频繁发关键帧浪费带宽, 太大会让差分行号错位。
 const MAX_DIFF_AGE_TICKS := 30

@@ -336,3 +336,122 @@ func test_input_redundancy_survives_loss() -> void:
 	# 有冗余时客户端不应积压过多未确认输入
 	assert_true(cli.get_pending_input_count() <= 40,
 		"30%% 丢包下待确认输入积压 %d 个, 冗余没起作用" % cli.get_pending_input_count())
+
+
+func test_interp_delay_pairs_with_rewind() -> void:
+	# 这是整套回溯判定的正确性前提, 也是最容易悄悄错的地方:
+	# 服务器要还原"射手开火那一刻屏幕上看到的位置"。
+	# 那个时刻 = 现在 - RTT/2 - 客户端插值缓冲。
+	# 少算插值缓冲, 回溯就不够远, 命中点会落在玩家准星前方 —— "明明打中了却没伤害"。
+	var lc := NetLagCompensation.new()
+	lc.max_rewind_ticks = 30
+	var tick := 1000
+	var interp := 6   # 与 NetClient.interp_delay_ticks 默认值一致
+
+	# 120ms RTT: 单程 60ms = 3.6 tick → 4; 加插值 6 → 应回溯 10 tick
+	var with_interp := lc.rewind_tick_for(120, tick, interp)
+	var without := lc.rewind_tick_for(120, tick, 0)
+	assert_eq(with_interp, tick - 10, "120ms RTT + 6 tick 插值应回溯 10 tick, 实际回溯 %d" % (tick - with_interp))
+	assert_eq(without, tick - 4, "不传插值延迟时只回溯 rtt/2 对应的 4 tick")
+	# 关键: 两者必须不同, 否则说明插值延迟被忽略了
+	assert_true(with_interp < without,
+		"传入插值延迟后回溯距离没有变远 —— 参数被忽略, 命中会偏前 %d tick" % (without - with_interp))
+
+	# 回溯距离必须被 max_rewind_ticks 钳住(防作弊 + 防高延迟体验崩坏)
+	var huge := lc.rewind_tick_for(120, tick, 500)
+	assert_eq(huge, tick - 30, "超长插值延迟应被 max_rewind_ticks 钳制")
+
+	# 端到端: 目标匀速移动, 用配对后的时刻回溯, 命中判定应落在射手看到的位置
+	var target := 7
+	for i in 60:
+		lc.record(1000 + i, {target: Vector2(float(i) * 10.0, 0.0)})
+	# 射手在 tick 1030 开火, RTT 120ms, 插值 6 tick → 回溯到 tick 1020
+	var at := lc.rewind_tick_for(120, 1030, interp)
+	assert_eq(at, 1020, "回溯目标 tick 不对")
+	# tick 1020 时目标在 x = 20*10 = 200
+	var seen: Variant = lc.get_position_at(target, at)
+	assert_approx(seen, Vector2(200, 0), "回溯位置不对")
+	# 在射手看到的位置(200)开火应命中
+	var hit_at_seen := lc.resolve_hits([target],
+		[{origin = Vector2(200, 0), dir = Vector2.RIGHT, radius = 10.0}], at)
+	assert_eq(hit_at_seen.size(), 1, "在射手看到的位置开火应命中")
+	# 反证: 用**最新的**位置(tick 1059, x=590)判定, 同一个射击起点就打不到了 ——
+	# 因为射线只从 x=200 往右延伸 10 的判定半径, 目标已在 590 之外? 不对, 仍在正右方。
+	# 所以换个真正能区分的方向: 朝左打。
+	var left_shot := [{origin = Vector2(200, 0), dir = Vector2.LEFT, radius = 10.0}]
+	# 射手看到的时刻(1020, 目标在 x=200 正好在起点) -> 命中
+	assert_eq(lc.resolve_hits([target], left_shot, at).size(), 1,
+		"目标在起点位置时朝左打应命中")
+	# 最新时刻(1059, 目标在 x=590, 在起点右侧) -> 朝左打空
+	assert_eq(lc.resolve_hits([target], left_shot, 1059).size(), 0,
+		"目标已移到右侧, 朝左打应打空 —— 这正是回溯要纠正的偏差")
+
+
+func test_resolve_hits_respects_target_radius() -> void:
+	# 不同体积的目标不能共用一个判定半径, 否则大目标漏判、小目标误判。
+	var lc := NetLagCompensation.new()
+	var big := 1
+	var small := 2
+	for i in 10:
+		lc.record(100 + i, {
+			big: Vector2(100.0, 14.0),     # 偏轴 14 像素
+			small: Vector2(100.0, 14.0),
+		})
+	var shots := [{origin = Vector2.ZERO, dir = Vector2.RIGHT, radius = 4.0}]
+	# 只有子弹半径: 14 > 4, 两个都打不中
+	assert_eq(lc.resolve_hits([big, small], shots, 105).size(), 0,
+		"没有目标半径时偏轴 14 不该命中")
+	# 给大目标 12 的半径: 4 + 12 = 16 >= 14, 应命中; 小目标仍是 4, 打不中
+	var radii := {big: 12.0, small: 2.0}
+	var hits := lc.resolve_hits([big, small], shots, 105, radii)
+	assert_eq(hits.size(), 1, "只有大目标该被命中, 实际命中 %d 个" % hits.size())
+	assert_eq(int(hits[0]["net_id"]), big, "命中的应该是大目标")
+
+
+func test_vector2_quantization_halves_bytes() -> void:
+	# 位置是每实体每帧都要传的, 占带宽大头。Vector2 原样传 8 字节, 量化后 4 字节。
+	var schema := NetSchema.new()
+	schema.register(MoveComp, {
+		&"posq": NetSchema.T_VECTOR2Q,
+		&"posf": NetSchema.T_VECTOR2,
+	})
+	var snap := {1: {&"ECSDemoMoveComponent": {&"posq": Vector2(100, 200), &"posf": Vector2(100, 200)}}}
+	var bytes := NetSnapshotCodec.encode_snapshot(schema, snap, 1, 0)
+	var dec := NetSnapshotCodec.decode_snapshot(schema, bytes, 1)
+	assert_false(dec.is_empty(), "解码失败")
+	var got: Dictionary = (dec["entities"][1] as Dictionary)[&"ECSDemoMoveComponent"]
+	var vq: Vector2 = got[&"posq"]
+	var vf: Vector2 = got[&"posf"]
+	assert_approx(vf.x, 100.0, "未量化的值应精确")
+	# 量化有误差, 但必须远小于一个像素(量程 ±4096 / 65535 ≈ 0.125)
+	assert_true(absf(vq.x - 100.0) < 0.2, "量化误差过大: x=%f" % vq.x)
+	assert_true(absf(vq.y - 200.0) < 0.2, "量化误差过大: y=%f" % vq.y)
+
+
+func test_vector2_quantization_saves_bytes() -> void:
+	# 同一份数据, 只改字段类型, 直接比较编码后体积。
+	var schema_f := NetSchema.new()
+	schema_f.register(MoveComp, {&"p": NetSchema.T_VECTOR2})
+	var schema_q := NetSchema.new()
+	schema_q.register(MoveComp, {&"p": NetSchema.T_VECTOR2Q})
+	var snap := {1: {&"ECSDemoMoveComponent": {&"p": Vector2(640, 360)}}}
+	var full := NetSnapshotCodec.encode_snapshot(schema_f, snap, 1, 0)
+	var quant := NetSnapshotCodec.encode_snapshot(schema_q, snap, 1, 0)
+	assert_eq(quant.size(), full.size() - 4,
+		"量化应正好省 4 字节(2 个 float32 -> 2 个 uint16), 实际 %d vs %d" % [quant.size(), full.size()])
+
+
+func test_vector2_quantization_clamps_out_of_range() -> void:
+	# 超量程必须钳制而不是溢出 —— 溢出会让实体"跑到地图另一端", 钳制只是贴边。
+	var schema := NetSchema.new()
+	schema.register(MoveComp, {&"p": NetSchema.T_VECTOR2Q})
+	var huge := NetProtocol.WORLD_QUANT_RANGE * 10.0
+	var snap := {1: {&"ECSDemoMoveComponent": {&"p": Vector2(huge, -huge)}}}
+	var bytes := NetSnapshotCodec.encode_snapshot(schema, snap, 1, 0)
+	var dec := NetSnapshotCodec.decode_snapshot(schema, bytes, 1)
+	var v: Vector2 = ((dec["entities"][1] as Dictionary)[&"ECSDemoMoveComponent"] as Dictionary)[&"p"]
+	# 钳到边界, 误差不超过一个量化格
+	assert_true(v.x <= NetProtocol.WORLD_QUANT_RANGE + 0.2,
+		"超量程应钳到上界, 实际 %f" % v.x)
+	assert_true(v.y >= -NetProtocol.WORLD_QUANT_RANGE - 0.2,
+		"超量程应钳到下界, 实际 %f" % v.y)
