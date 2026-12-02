@@ -313,13 +313,20 @@ static func _run_one_case(item: Dictionary, acc: Dictionary, deadline: int, plan
 		var started_us := PerfTool.now_us()
 		var err_cursor: int = logger.get_error_cursor() if logger != null and logger.has_method("get_error_cursor") else -1
 		var err: String = await _run_one(inst, mname, remaining, _make_heartbeat("%s › %s" % [label, mname], started_at))
-		var elapsed := Time.get_ticks_msec() - started_at
+		# 用例体耗时。单独留着给 PerfTool 基线用：基线要的是"这个方法有多重"，
+		# 混进收尾开销会让基线随"上一次积了多少垃圾"漂移。
+		var body_ms := Time.get_ticks_msec() - started_at
 		var perf_key := _perf_key(label, mname)
 		# 基线用微秒: 大量用例是亚毫秒的, 取整到毫秒会全变成 0, 基线永远建不起来。
 		if _runs_this_process > 1:
 			PerfTool.record(perf_key, PerfTool.to_ms(PerfTool.now_us() - started_us))
 		## 兜底收尾：不论成败都跑。
-		await _run_cleanup(inst, maxi(1000, remaining - elapsed))
+		await _run_cleanup(inst, maxi(1000, remaining - body_ms))
+		# **elapsed 用墙钟，且包含收尾。**
+		# 早先它在 _run_cleanup 之前就定格，而 cleanup 里常干重活（释放场景、
+		# 断线程、等资源）。结果 max_duration_ms 与 overruns 都看不到收尾成本，
+		# 慢用例漏报，而用户看到的墙钟远大于报出来的数。
+		var elapsed := Time.get_ticks_msec() - started_at
 		## 用例体内的引擎报错(调错方法/空引用)只打一行日志、不进 _failures ⇒ 测试会"假通过"。
 		var runtime_errors := _runtime_errors_since(logger, err_cursor)
 		## 用例间复位会话级静态状态：漏清会让下一个用例读到上一个的残留

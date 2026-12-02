@@ -11,7 +11,13 @@ const TestParallel = preload("res://addons/DEVFramework/Test/ParallelPlan.gd")
 
 var _logger = null
 
+## 本入口开始跑的时刻。用来把"引擎启动 + autoload + 首次资源加载"这段固定开销
+## 单独量出来 —— 它是墙钟的大头（Northbound 空启动就有 15s），
+## 混在用例时间里会让人误判"用例慢"。
+var _process_started_at := 0
+
 func _initialize() -> void:
+	_process_started_at = Time.get_ticks_msec()
 	for a in OS.get_cmdline_user_args():
 		var arg := str(a)
 		if arg.begins_with("--freshness="):
@@ -76,8 +82,13 @@ func _run() -> void:
 	# 未入树的节点，读到的永远是原点（node_3d.cpp:649 会刷 !is_inside_tree()），断言就莫名其妙地失败。
 	# 统一在这里等一帧，让 root 入树，用例不再依赖执行顺序。
 	await process_frame
+	# 到这一行为止都是"跑用例之前的固定开销"：引擎启动 + autoload + 资源导入缓存。
+	# 把它单独报出来，否则单文件跑的墙钟会被误读成"用例慢" ——
+	# 实测 Northbound 空启动就要 15s，而 13 个 road 用例合计才 9.9s。
+	var startup_ms := Time.get_ticks_msec() - _process_started_at
 	var summary: Dictionary = await TestRunner.run_all(_script_arg(), TestRunner.MODE_EDITOR, _logger)
 	_detach_logger()
+	summary["startup_ms"] = startup_ms
 	# 早退（选择器无匹配/解析失败）是同步返回的：若在 _initialize 阶段直接 quit()，
 	await process_frame
 	_finish(summary)
@@ -154,18 +165,39 @@ func _run_parallel(n: int) -> void:
 	# 文件太少就别开进程了：每个子进程光启动就要约 3s。
 	if files.size() < 3:
 		print("[测试] 只有 %d 个文件，并行无收益，改走串行" % files.size())
+		# 启动耗时在开跑前定格，否则会把用例时间算进"启动"
+		var startup_before := Time.get_ticks_msec() - _process_started_at
 		var s: Dictionary = await TestRunner.run_all(_script_arg(), TestRunner.MODE_EDITOR, _logger)
 		_detach_logger()
 		await process_frame
+		s["startup_ms"] = startup_before
 		_finish(s)
 		return
 
 	var bins: Array = TestParallel.build_bins(files, n)
 	print("[测试] 并行执行：%d 个文件分 %d 批" % [files.size(), bins.size()])
+	# 启动耗时必须在开跑之前定格，否则会把用例时间也算进去
+	var startup_before := Time.get_ticks_msec() - _process_started_at
 	var summaries: Array = await _run_bins(bins)
 	_detach_logger()
 	await process_frame
-	_finish(_merge_many(summaries))
+	var merged := _merge_many(summaries)
+	# 并行口径：本进程启动 + **子进程耗时之和**（各批是独立进程，串行地各付一次）。
+	# 不要把这理解成"启动开销" —— 子进程内部既启动了也跑了用例。
+	# 真正该看的是"并行总墙钟"，它由 _finish 自己算。
+	merged["startup_ms"] = startup_before
+	merged["batch_ms"] = _sum_batch_ms(summaries)
+	merged["batch_count"] = bins.size()
+	_finish(merged)
+
+
+## 各批子进程的自报总耗时之和。并行时墙钟远小于它，差额就是并行赚到的。
+static func _sum_batch_ms(summaries: Array) -> int:
+	var total := 0
+	for s in summaries:
+		if s is Dictionary:
+			total += int(s.get("elapsed_ms", 0))
+	return total
 
 
 ## 这个脚本在本模式下有没有能跑的用例。
@@ -389,6 +421,7 @@ static func _as_int(v: Variant) -> int:
 ## 打印结果并退出: 码 0=全通过 / 1=有失败 / 2=一个用例都没跑, 供 CI 与父进程判定。
 func _finish(summary: Dictionary) -> void:
 	print(str(summary.get("text", "")))
+	_report_timing(summary)
 	# 0 个用例绝不能算成功：CI 里"没跑"和"跑了全过"必须是两种结局。
 	var total := _as_int(summary.get("total"))
 	var code := 1
@@ -399,6 +432,32 @@ func _finish(summary: Dictionary) -> void:
 		code = 0 if _as_int(summary.get("failed")) == 0 else 1
 	_write_report(summary, code)
 	quit(code)
+
+
+## 把墙钟拆开报出来，否则单文件跑的几十秒会被当成"用例慢"。
+##
+## 两个口径不能混：
+##   · 串行：启动 + 用例 = 总
+##   · 并行：本进程启动 + **并行墙钟**。子进程各自也在启动+跑用例，
+##     把它们相加得到的是"串行等价耗时"，拿来跟墙钟对比才能看出并行赚了多少。
+func _report_timing(summary: Dictionary) -> void:
+	if _process_started_at <= 0:
+		return
+	var wall := Time.get_ticks_msec() - _process_started_at
+	var startup := int(summary.get("startup_ms", 0))
+	var batches := int(summary.get("batch_count", 0))
+	if batches > 0:
+		var serial_equiv := int(summary.get("batch_ms", 0)) + startup
+		print("[测试] 耗时：启动 %s + 并行墙钟 %s = %s（%d 批若串行约 %s，并行省 %s）" % [
+			_fmt_sec(startup), _fmt_sec(maxi(wall - startup, 0)), _fmt_sec(wall),
+			batches, _fmt_sec(serial_equiv),
+			_fmt_sec(maxi(serial_equiv - wall, 0))])
+	else:
+		print("[测试] 耗时：启动 %s + 用例 %s = %s（退出清理另算，quit 之后测不到）" % [
+			_fmt_sec(startup), _fmt_sec(maxi(wall - startup, 0)), _fmt_sec(wall)])
+
+static func _fmt_sec(ms: int) -> String:
+	return "%.1fs" % (float(ms) / 1000.0)
 
 ## `--report=<绝对路径>`: 把结构化结果落成 JSON。
 ## 父进程(编辑器的 run_tests)据此直接拿数字, 不必解析 stdout(还要对付引擎杂讯和本地化文案)。
