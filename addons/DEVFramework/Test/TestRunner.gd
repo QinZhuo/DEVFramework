@@ -318,7 +318,17 @@ static func _run_one_case(item: Dictionary, acc: Dictionary, deadline: int, plan
 		var body_ms := Time.get_ticks_msec() - started_at
 		var perf_key := _perf_key(label, mname)
 		# 基线用微秒: 大量用例是亚毫秒的, 取整到毫秒会全变成 0, 基线永远建不起来。
-		if _runs_this_process > 1:
+		#
+		# `_runs_this_process > 1` 的本意是"跳过本进程的第一轮，那一轮吃冷缓存"。
+		# 但并行模式下每个子进程**永远只跑一轮**，于是这个条件恒假 ——
+		# 历史一条都记不下来。实测 Northbound 的 perf_history 里 22 条全是业务记录
+		# （audio.*），test 条目 0 条，分箱只能拿文件字节数猜权重，8 批耗
+		# 从 1.5s 到 7.3s，并行墙钟被最慢那批拖住。
+		#
+		# 跑批子进程（带 --report=）本来就没有"第二轮"可言，它的第一轮就是唯一一轮，
+		# 必须记。冷缓存的影响由 EMA（alpha 0.3）在多轮里自然衰减。
+		var is_batch_child := not _external_report_path.is_empty()
+		if _runs_this_process > 1 or is_batch_child:
 			PerfTool.record(perf_key, PerfTool.to_ms(PerfTool.now_us() - started_us))
 		## 兜底收尾：不论成败都跑。
 		await _run_cleanup(inst, maxi(1000, remaining - body_ms))

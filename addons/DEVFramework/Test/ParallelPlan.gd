@@ -74,13 +74,23 @@ static func _file_weight(selector: String) -> float:
 			any = true
 	if any and total > 0.0:
 		return total
-	# 没历史：用字节数当权重（1KB ≈ 1，跟毫秒同量级，混用时不会被压成 0）
+	# 没历史：按脚本字节数估一个**毫秒量级**的权重。
+	#
+	# 早先这里返回 "字节数 / 1024"，注释说"跟毫秒同量级" —— 那是错的：
+	# 20KB 的文件给 20，而有历史的文件给 4430，差 200 倍。
+	# LPT 按权重降序装箱，于是所有无历史文件都被当成"最轻"，
+	# 集中塞进同一批，那批就成了最慢的（实测 8 批 1.5s~7.6s，极差 6s，
+	# 正好把并行赚到的抵消掉）。
+	#
+	# 系数取 4ms/KB：实测常规测试文件"加载+执行"大致在这个量级
+	# （59KB 的中位文件约 200~300ms）。估不准没关系，**量级对**就行，
+	# 关键是让它和有历史的文件在同一条尺度上比较。
 	var f := FileAccess.open(selector, FileAccess.READ)
 	if f == null:
 		return 1.0
 	var n := f.get_length()
 	f.close()
-	return maxf(1.0, float(n) / 1024.0)
+	return maxf(1.0, float(n) / 1024.0 * 4.0)
 
 ## 把一批文件的名字拼成 `--script` 能吃的逗号选择器。
 static func join_selector(names: Array) -> String:
