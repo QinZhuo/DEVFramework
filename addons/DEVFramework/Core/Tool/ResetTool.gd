@@ -25,3 +25,4 @@ static func all() -> void:
 	CameraTool.reset()
 	TaskTool.reset()
 	DialogueTool.reset()
+	NetTool.reset()

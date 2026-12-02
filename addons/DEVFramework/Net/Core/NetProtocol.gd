@@ -1,0 +1,126 @@
+class_name NetProtocol extends RefCounted
+
+## 线格式与常量(服务端/客户端/测试共用一份, 改这里就是改协议)。
+##
+## 包结构: [u8 msg][u16 seq 或 payload] ...  统一用小端。
+## 所有 tick 都是 s64(用 VarInt 压缩), 所有 id 都是 u16 —— 4~10 人场景下够用。
+
+## 协议版本: 两端不一致直接拒绝握手(避免"能连上但字段错位"的诡异 bug)
+const VERSION := 1
+
+## 逻辑 tick 频率。60 是动作类的手感下限, 也是带宽上限的合理点。
+const TICK_RATE := 60
+const TICK_DELTA := 1.0 / 60.0
+## 单个 tick 允许的最大补步数(卡顿后不要一次性追几百帧, 那会雪崩)
+const MAX_CATCHUP_TICKS := 8
+
+## 消息类型(客户端 -> 服务端)
+const MSG_HELLO := 1            ## 握手: 协议版本 + 玩家名
+const MSG_WELCOME := 2          ## 握手应答: 分配的 player_id + 初始 tick
+const MSG_REJECT := 3           ## 握手拒绝: 原因码
+const MSG_INPUT := 4            ## 输入帧: tick + 位压缩输入
+
+## 消息类型(服务端 -> 客户端)
+const MSG_SNAPSHOT := 10        ## 快照: 基于 acked 帧的差分(或关键帧全量)
+const MSG_EVENT := 11           ## 可靠事件(生成/销毁/击杀播报这类必须到达的)
+const MSG_PING := 12            ## 心跳/延迟探测
+const MSG_PONG := 13
+
+## 事件子类型(装在 MSG_EVENT 里, 走可靠通道)
+## 为什么生命周期必须可靠: 差分包丢了下一帧会补上, 但"某个实体没了"丢一次,
+## 客户端就会永远留一个幽灵实体 —— 子弹打出去不消失就是这么来的。
+const EVT_SPAWN := 1            ## 实体生成: net_id + 完整初始字段
+const EVT_DESPAWN := 2          ## 实体销毁: net_id
+const EVT_CUSTOM := 3           ## 业务事件(击杀/得分/拾取), 载荷由上层定义
+
+## 拒绝原因
+const REJECT_VERSION := 1
+const REJECT_FULL := 2
+const REJECT_REFUSED := 3
+
+## 通道划分(ENet 多通道: 不同通道的可靠性和队头阻塞互不影响)
+const CHANNEL_CONTROL := 0      ## 握手/心跳: 可靠有序
+const CHANNEL_STATE := 1        ## 快照: 不可靠无序(旧帧没到就丢掉, 别等)
+const CHANNEL_EVENT := 2        ## 事件: 可靠有序
+const CHANNEL_COUNT := 3
+
+## 输入位布局(32 bit 全用满, 一帧一个 u32)
+const INPUT_FORWARD := 1 << 0
+const INPUT_BACK := 1 << 1
+const INPUT_LEFT := 1 << 2
+const INPUT_RIGHT := 1 << 3
+const INPUT_JUMP := 1 << 4
+const INPUT_SPRINT := 1 << 5
+const INPUT_ACTION := 1 << 6     ## 主操作(射击/交互)
+const INPUT_ALT := 1 << 7        ## 次操作
+## 8..15: 视角/朝向, 用量化值(0..255 映射到 0..2π)
+const INPUT_AIM_SHIFT := 8
+const INPUT_AIM_MASK := 0xFF
+
+## 快照标志
+const SNAP_KEYFRAME := 1 << 0    ## 全量关键帧(新客户端加入、或 acked 基线丢失)
+const SNAP_HAS_EVENTS := 1 << 1
+
+## 服务端保留的历史 tick 数(用于回溯命中判定与丢包重传补偿)
+const HISTORY_TICKS := 120
+
+## 客户端缓存的快照数(插值缓冲 + 和解基线)
+const CLIENT_SNAPSHOT_BUFFER := 64
+
+## acked 基线最多容忍"落后多少 tick 就放弃差分改发关键帧"。
+## 太小会频繁发关键帧浪费带宽, 太大会让差分行号错位。
+const MAX_DIFF_AGE_TICKS := 30
+
+## 单包字节上限(超过要分片; 目前直接截断并告警, 由 NetConfig 调)
+const MAX_PACKET_BYTES := 1200
+
+
+## 量化角度 -> 字节
+static func encode_angle(radians: float) -> int:
+	var turns := fposmod(radians, TAU) / TAU
+	return int(round(turns * 255.0)) & 0xFF
+
+
+## 字节 -> 量化角度
+static func decode_angle(byte: int) -> float:
+	return (float(byte & 0xFF) / 255.0) * TAU
+
+
+## 把输入字典压成 u32 位图
+static func pack_input(inp: Dictionary) -> int:
+	var bits := 0
+	if bool(inp.get("forward", false)): bits |= INPUT_FORWARD
+	if bool(inp.get("back", false)): bits |= INPUT_BACK
+	if bool(inp.get("left", false)): bits |= INPUT_LEFT
+	if bool(inp.get("right", false)): bits |= INPUT_RIGHT
+	if bool(inp.get("jump", false)): bits |= INPUT_JUMP
+	if bool(inp.get("sprint", false)): bits |= INPUT_SPRINT
+	if bool(inp.get("action", false)): bits |= INPUT_ACTION
+	if bool(inp.get("alt", false)): bits |= INPUT_ALT
+	bits |= (encode_angle(float(inp.get("aim", 0.0))) << INPUT_AIM_SHIFT)
+	return bits
+
+
+## u32 位图 -> 输入字典(与服务端回放用的格式一致)
+static func unpack_input(bits: int) -> Dictionary:
+	return {
+		forward = (bits & INPUT_FORWARD) != 0,
+		back = (bits & INPUT_BACK) != 0,
+		left = (bits & INPUT_LEFT) != 0,
+		right = (bits & INPUT_RIGHT) != 0,
+		jump = (bits & INPUT_JUMP) != 0,
+		sprint = (bits & INPUT_SPRINT) != 0,
+		action = (bits & INPUT_ACTION) != 0,
+		alt = (bits & INPUT_ALT) != 0,
+		aim = decode_angle((bits >> INPUT_AIM_SHIFT) & INPUT_AIM_MASK),
+	}
+
+
+## 输入位图 -> 2D 移动向量(归一化, 保证对角不比直线快)
+static func input_to_axis(bits: int) -> Vector2:
+	var v := Vector2.ZERO
+	if (bits & INPUT_FORWARD) != 0: v.y -= 1.0
+	if (bits & INPUT_BACK) != 0: v.y += 1.0
+	if (bits & INPUT_LEFT) != 0: v.x -= 1.0
+	if (bits & INPUT_RIGHT) != 0: v.x += 1.0
+	return v.normalized() if v.length_squared() > 0.0 else Vector2.ZERO

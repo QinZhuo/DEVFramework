@@ -1,0 +1,397 @@
+class_name NetServer extends RefCounted
+
+## 权威服务端: 拥有唯一可信的世界状态, 收输入、跑 tick、发快照。
+##
+## 关键设计(每条都是为了让 4~10 人局域网既低延迟又简单):
+##   · **服务器权威**: 玩家输入只是"意图", 位置/血量由服务端算。客户端改不了游戏。
+##   · **按客户端差分**: 每个客户端各自 ack 了不同帧, 所以必须给每个人算不同的增量,
+##     不能一份广播包糊弄所有人(那要么带宽爆炸, 要么有人收到错误的基线)。
+##   · **关键帧兜底**: ack 基线太旧/新客户端加入 -> 直接发全量, 避免差分行号错位。
+##   · **输入缓冲**: 每 tick 只消费对应 tick 的输入, 没到的用"上次输入"顶替(不卡全场)。
+
+signal client_joined(peer_id: int)
+signal client_left(peer_id: int)
+## 服务端本地玩家也会产生输入, 这里回调让上层去驱动世界
+signal input_applied(peer_id: int, tick: int, input: int)
+
+
+## 每个客户端的状态
+class ClientState:
+	var peer_id := 0
+	var player_id := 0        ## 游戏层玩家编号(1..N)
+	var net_entity := 0       ## 该玩家的角色 netId
+	var name := ""
+	## tick -> 输入位图
+	var inputs := {}
+	## 已应用到的 tick(服务端推进到哪)
+	var ack_tick := 0
+	## 最近确认收到的快照 tick(客户端回传)
+	var snapshot_ack := 0
+	## 最近一次的有效输入(丢包时顶替用)
+	var last_input := 0
+	var rtt_ms := 0
+	var joined_ms := 0
+
+
+var transport: NetTransport
+var schema: NetSchema
+var registry: NetEntityRegistry
+var clock: NetClock
+
+## 游戏层钩子: func(world_state, tick) -> void  每个 tick 调用一次跑权威模拟
+var on_tick: Callable = Callable()
+## 游戏层钩子: func() -> Dictionary  收集当前世界快照 {netId: {comp: {field: value}}}
+var on_collect_snapshot: Callable = Callable()
+## 游戏层钩子: func(net_entity: int, player_id: int) -> int  为新玩家创建角色, 返回该角色的 netId
+var on_spawn_player: Callable = Callable()
+
+var max_players := 10
+var running := false
+
+## 可选: 命中判定回溯。赋值后服务端每 tick 自动记录位置历史。
+var lag_compensation: NetLagCompensation = null
+## 每 tick 需要记录哪些实体的位置: func() -> Dictionary {net_id: Vector2}
+var on_collect_positions: Callable = Callable()
+
+## peer_id -> ClientState
+var _clients := {}
+var _next_player_id := 1
+## tick -> 该 tick 的快照(用于回溯与差分的基线查找)
+var _snapshot_history := {}
+## 服务端本地玩家的输入(host-as-server 时)
+var _local_input := 0
+var _local_player_id := 0
+var _local_net_entity := 0
+var _elapsed_ms := 0.0
+
+
+func _init(p_transport: NetTransport, p_schema: NetSchema,
+		p_registry: NetEntityRegistry, p_clock: NetClock = null) -> void:
+	transport = p_transport
+	schema = p_schema
+	registry = p_registry
+	clock = p_clock if p_clock != null else NetClock.new()
+	if transport != null:
+		transport.packet_received.connect(_on_packet)
+		transport.peer_disconnected.connect(_on_peer_disconnected)
+
+
+## 开始监听并接受玩家
+func start(port: int, p_max_players: int = 10) -> int:
+	max_players = p_max_players
+	var err := transport.listen(port, max_players)
+	if err != OK:
+		return err
+	# 服务端自己也是一个玩家(host-as-server, 局域网合作/对战都常见)
+	_local_player_id = _alloc_player_id()
+	running = true
+	if on_spawn_player.is_valid():
+		on_spawn_player.call(_local_net_entity, _local_player_id)
+	return OK
+
+
+func stop() -> void:
+	running = false
+	for pid in _clients.keys():
+		transport.disconnect_peer(int(pid))
+	_clients.clear()
+	_snapshot_history.clear()
+	transport.close()
+
+
+## 服务端本地玩家的输入(由上层每 tick 采集后写入)
+func set_local_input(bits: int) -> void:
+	_local_input = bits
+
+
+func get_local_player_id() -> int:
+	return _local_player_id
+
+
+func set_local_entity(net_entity: int) -> void:
+	_local_net_entity = net_entity
+
+
+func get_player_count() -> int:
+	return 1 + _clients.size()
+
+
+func get_client(peer_id: int) -> ClientState:
+	return _clients.get(peer_id, null)
+
+
+## 每帧驱动: 收包 -> 按固定步长推进 -> 广播
+func update(delta: float) -> void:
+	if not running:
+		return
+	_elapsed_ms += delta * 1000.0
+	transport.poll()
+	var steps := clock.advance(delta)
+	for _i in steps:
+		_step()
+
+	# 广播频率与 tick 一致; 这里每帧发一次(60fps 下就是 60Hz)
+	_broadcast_snapshots()
+
+
+func _step() -> void:
+	var tick := clock.fixed_step()
+
+	# 1) 应用本地玩家输入
+	if _local_player_id != 0:
+		if on_tick.is_valid():
+			on_tick.call(_local_input, _local_player_id, tick)
+
+	# 2) 应用各客户端输入(缺包的用上次输入顶替, 保证不阻塞)
+	for pid in _clients.keys():
+		var c: ClientState = _clients[pid]
+		var bits: int = int(c.inputs.get(tick, c.last_input))
+		c.inputs.erase(tick)
+		# 只保留最近的输入, 防止内存随对局时长增长
+		if c.inputs.size() > NetProtocol.HISTORY_TICKS:
+			_prune_inputs(c, tick - NetProtocol.HISTORY_TICKS)
+		c.last_input = bits
+		if on_tick.is_valid():
+			on_tick.call(bits, c.player_id, tick)
+
+	# 3) 记录快照用于回溯/差分基线
+	_record_snapshot(tick)
+
+	# 4) 记录位置历史, 供命中判定的回溯使用
+	if lag_compensation != null and on_collect_positions.is_valid():
+		lag_compensation.record(tick, on_collect_positions.call())
+
+
+func _record_snapshot(tick: int) -> void:
+	if not on_collect_snapshot.is_valid():
+		return
+	_snapshot_history[tick] = on_collect_snapshot.call()
+	# 只保留最近 HISTORY_TICKS 帧
+	var cutoff := tick - NetProtocol.HISTORY_TICKS
+	if _snapshot_history.size() > NetProtocol.HISTORY_TICKS + 8:
+		for t in _snapshot_history.keys():
+			if int(t) < cutoff:
+				_snapshot_history.erase(t)
+
+
+func _broadcast_snapshots() -> void:
+	var tick := clock.current_tick
+	var full: Dictionary = _snapshot_history.get(tick, {})
+	if full.is_empty():
+		return
+
+	# host 自己不需要收包: 它就是这个世界的作者
+	for pid in _clients.keys():
+		var c: ClientState = _clients[pid]
+		var bytes := _encode_for(c, tick, full)
+		if bytes.is_empty():
+			continue
+		transport.send(pid, bytes, NetProtocol.CHANNEL_STATE, false)
+
+
+## 为单个客户端生成"基于它 ack 帧的差分"
+func _encode_for(c: ClientState, tick: int, full: Dictionary) -> PackedByteArray:
+	var age := tick - c.snapshot_ack
+	var need_keyframe := c.snapshot_ack == 0 \
+		or age > NetProtocol.MAX_DIFF_AGE_TICKS \
+		or not _snapshot_history.has(c.snapshot_ack)
+
+	if need_keyframe:
+		return NetSnapshotCodec.encode_snapshot(
+			schema, full, tick, 0, NetProtocol.SNAP_KEYFRAME)
+
+	var base: Dictionary = _snapshot_history[c.snapshot_ack]
+	var changed := NetSnapshotCodec.diff_fields(base, full)
+	if changed.is_empty():
+		# 没有任何变化: 不发包(静止玩家零带宽), 但要定期发心跳维持 ack
+		if age < 10:
+			return PackedByteArray()
+		return NetSnapshotCodec.encode_snapshot(schema, {}, tick, c.snapshot_ack)
+
+	# 只保留变了的字段
+	var slim := {}
+	for key in changed:
+		var parts := String(key).split("|")
+		if parts.size() != 3:
+			continue
+		var nid := int(parts[0])
+		var comp := StringName(parts[1])
+		var fname := StringName(parts[2])
+		var vals: Dictionary = full[nid][comp]
+		if not slim.has(nid):
+			slim[nid] = {}
+		if not slim[nid].has(comp):
+			slim[nid][comp] = {}
+		slim[nid][comp][fname] = vals[fname]
+
+	return NetSnapshotCodec.encode_snapshot(schema, slim, tick, c.snapshot_ack)
+
+
+func _on_packet(peer_id: int, data: PackedByteArray) -> void:
+	if data.is_empty():
+		return
+	var msg := int(data[0])
+	match msg:
+		NetProtocol.MSG_HELLO:
+			_handle_hello(peer_id, data)
+		NetProtocol.MSG_INPUT:
+			_handle_input(peer_id, data)
+		NetProtocol.MSG_PING:
+			_handle_ping(peer_id, data)
+
+
+func _handle_hello(peer_id: int, data: PackedByteArray) -> void:
+	var buf := StreamPeerBuffer.new()
+	buf.big_endian = false
+	buf.data_array = data
+	buf.seek(1)
+	var version := int(NetSnapshotCodec.get_uvarint(buf))
+	var name_len := int(NetSnapshotCodec.get_uvarint(buf))
+	var pname := "Player%d" % peer_id
+	if name_len > 0 and buf.get_size() >= buf.get_position() + name_len:
+		pname = buf.get_string(name_len)
+
+	# 幂等: 客户端在握手期会重发 HELLO(抗丢包), 同一个 peer 只处理第一次。
+	# 否则每重发一次就多建一个角色, 玩家数会莫名其妙翻倍。
+	if _clients.has(peer_id):
+		var existing: ClientState = _clients[peer_id]
+		_resend_welcome(peer_id, existing)
+		return
+
+	# 版本不一致: 直接拒绝, 别让它连上后出现"字段错位"的诡异 bug
+	if version != NetProtocol.VERSION:
+		var rej := StreamPeerBuffer.new()
+		rej.put_u8(NetProtocol.MSG_REJECT)
+		rej.put_u8(NetProtocol.REJECT_VERSION)
+		transport.send(peer_id, rej.data_array, NetProtocol.CHANNEL_CONTROL, true)
+		transport.disconnect_peer(peer_id)
+		return
+
+	if _clients.size() >= max_players:
+		var rej2 := StreamPeerBuffer.new()
+		rej2.put_u8(NetProtocol.MSG_REJECT)
+		rej2.put_u8(NetProtocol.REJECT_FULL)
+		transport.send(peer_id, rej2.data_array, NetProtocol.CHANNEL_CONTROL, true)
+		transport.disconnect_peer(peer_id)
+		return
+
+	var c := ClientState.new()
+	c.peer_id = peer_id
+	c.player_id = _alloc_player_id()
+	c.name = pname
+	c.joined_ms = _elapsed_ms
+
+	# 新玩家加入前必须先建好角色 —— 否则他会以"没有实体"的状态收到第一帧快照,
+	# 客户端也不知道该预测哪个 netId。
+	if on_spawn_player.is_valid():
+		var spawned = on_spawn_player.call(0, c.player_id)
+		if spawned is int:
+			c.net_entity = int(spawned)
+	_clients[peer_id] = c
+
+	_resend_welcome(peer_id, c)
+	client_joined.emit(peer_id)
+
+
+## 发 WELCOME(首次握手与重复 HELLO 都走这里, 保证内容一致)
+func _resend_welcome(peer_id: int, c: ClientState) -> void:
+	var out := StreamPeerBuffer.new()
+	out.big_endian = false
+	out.put_u8(NetProtocol.MSG_WELCOME)
+	NetSnapshotCodec.put_uvarint(out, c.player_id)
+	NetSnapshotCodec.put_uvarint(out, clock.current_tick)
+	out.put_u32(int(NetProtocol.TICK_RATE))
+	NetSnapshotCodec.put_uvarint(out, maxi(0, c.net_entity))
+	transport.send(peer_id, out.data_array, NetProtocol.CHANNEL_CONTROL, true)
+
+
+func _handle_input(peer_id: int, data: PackedByteArray) -> void:
+	var c: ClientState = _clients.get(peer_id, null)
+	if c == null:
+		return
+	var buf := StreamPeerBuffer.new()
+	buf.big_endian = false
+	buf.data_array = data
+	buf.seek(1)
+	var tick := int(NetSnapshotCodec.get_uvarint(buf))
+	var bits := int(buf.get_u32())
+	var ack := int(NetSnapshotCodec.get_uvarint(buf))
+
+	c.inputs[tick] = bits
+	c.ack_tick = maxi(c.ack_tick, tick)
+	# 客户端告诉我们"它已经收到第几帧快照" —— 这就是差分基线
+	if ack > c.snapshot_ack and _snapshot_history.has(ack):
+		c.snapshot_ack = ack
+
+
+func _handle_ping(peer_id: int, data: PackedByteArray) -> void:
+	var buf := StreamPeerBuffer.new()
+	buf.big_endian = false
+	buf.data_array = data
+	buf.seek(1)
+	var stamp := int(NetSnapshotCodec.get_uvarint(buf))
+	var out := StreamPeerBuffer.new()
+	out.big_endian = false
+	out.put_u8(NetProtocol.MSG_PONG)
+	NetSnapshotCodec.put_uvarint(out, stamp)
+	transport.send(peer_id, out.data_array, NetProtocol.CHANNEL_CONTROL, false)
+
+
+func _on_peer_disconnected(peer_id: int) -> void:
+	var c: ClientState = _clients.get(peer_id, null)
+	if c == null:
+		return
+	_clients.erase(peer_id)
+	client_left.emit(peer_id)
+
+
+func _alloc_player_id() -> int:
+	var id := _next_player_id
+	_next_player_id += 1
+	return id
+
+
+func _prune_inputs(c: ClientState, before_tick: int) -> void:
+	for t in c.inputs.keys():
+		if int(t) < before_tick:
+			c.inputs.erase(t)
+
+
+## 取历史快照(供命中判定的回溯使用)
+func get_snapshot_at(tick: int) -> Dictionary:
+	return _snapshot_history.get(tick, {})
+
+
+## 处理一次射击: 按射手的延迟回溯目标位置再判定。
+## 返回命中的 netId 列表; 延迟过高时自动退回"按当前位置判定"。
+func resolve_shot(peer_id: int, origin: Vector2, dir: Vector2, targets: Array,
+		radius: float = 8.0) -> Array:
+	if lag_compensation == null:
+		return []
+	var rtt := transport.get_rtt_ms(peer_id)
+	var at_tick := lag_compensation.rewind_tick_for(rtt, clock.current_tick)
+	if at_tick < 0:
+		# 高延迟: 不回溯, 用当前状态判定 —— 让高延迟玩家自己承担延迟
+		at_tick = clock.current_tick
+	var shots := [{origin = origin, dir = dir, radius = radius}]
+	return lag_compensation.resolve_hits(targets, shots, at_tick)
+
+
+func get_stats() -> Dictionary:
+	var out := {
+		tick = clock.current_tick,
+		players = get_player_count(),
+		history_ticks = _snapshot_history.size(),
+	}
+	var per := {}
+	for pid in _clients.keys():
+		var c: ClientState = _clients[pid]
+		per[int(pid)] = {
+			player_id = c.player_id,
+			rtt_ms = transport.get_rtt_ms(int(pid)),
+			snapshot_ack = c.snapshot_ack,
+			pending_inputs = c.inputs.size(),
+			lag_ticks = clock.current_tick - c.snapshot_ack,
+		}
+	out["clients"] = per
+	return out
