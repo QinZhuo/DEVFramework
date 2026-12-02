@@ -52,6 +52,12 @@ var running := false
 var lag_compensation: NetLagCompensation = null
 ## 每 tick 需要记录哪些实体的位置: func() -> Dictionary {net_id: Vector2}
 var on_collect_positions: Callable = Callable()
+## 业务事件(击杀/得分/拾取): 上层 push_custom_event 后在此 tick 广播
+var _pending_custom_events: Array = []
+## 上一个 tick 的实体集合, 用于自动检测生成/销毁
+var _prev_entities := {}
+## 可靠事件通道上待发的事件队列(按 peer 分别维护)
+var _pending_events := {}   ## peer_id -> Array[event]
 
 ## peer_id -> ClientState
 var _clients := {}
@@ -165,13 +171,66 @@ func _step() -> void:
 func _record_snapshot(tick: int) -> void:
 	if not on_collect_snapshot.is_valid():
 		return
-	_snapshot_history[tick] = on_collect_snapshot.call()
+	var snap: Dictionary = on_collect_snapshot.call()
+	_snapshot_history[tick] = snap
+	_detect_lifecycle(snap)
 	# 只保留最近 HISTORY_TICKS 帧
 	var cutoff := tick - NetProtocol.HISTORY_TICKS
 	if _snapshot_history.size() > NetProtocol.HISTORY_TICKS + 8:
 		for t in _snapshot_history.keys():
 			if int(t) < cutoff:
 				_snapshot_history.erase(t)
+
+
+## 比对前后两帧, 检测实体增删并排入可靠事件队列。
+## 差分只覆盖"已有实体的字段变化", 所以增删必须单独发 —— 否则
+## 客户端会留着永远不消失的幽灵实体(子弹、特效、拾取物都是这样)。
+func _detect_lifecycle(snap: Dictionary) -> void:
+	var cur := {}
+	for nid in snap.keys():
+		cur[int(nid)] = true
+
+	# 新增: 带完整初始字段(差分里新实体是没有值的)
+	for nid in cur:
+		if not _prev_entities.has(nid):
+			_push_event_to_all({
+				type = NetProtocol.EVT_SPAWN,
+				net_id = int(nid),
+				comps = snap[nid],
+			})
+	# 销毁
+	for nid in _prev_entities:
+		if not cur.has(nid):
+			_push_event_to_all({type = NetProtocol.EVT_DESPAWN, net_id = int(nid)})
+
+	_prev_entities = cur
+
+
+func _push_event_to_all(ev: Dictionary) -> void:
+	for pid in _clients.keys():
+		_push_event(int(pid), ev)
+
+
+func _push_event(peer_id: int, ev: Dictionary) -> void:
+	if not _pending_events.has(peer_id):
+		_pending_events[peer_id] = []
+	_pending_events[peer_id].append(ev)
+
+
+## 上层推入业务事件(击杀/得分/拾取语音等), 下一个广播周期发出
+func push_custom_event(payload: String, net_id: int = 0) -> void:
+	_push_event_to_all({
+		type = NetProtocol.EVT_CUSTOM,
+		net_id = net_id,
+		payload = payload,
+	})
+
+
+## 给单个客户端推业务事件
+func push_custom_event_to(peer_id: int, payload: String, net_id: int = 0) -> void:
+	if not _clients.has(peer_id):
+		return
+	_push_event(peer_id, {type = NetProtocol.EVT_CUSTOM, net_id = net_id, payload = payload})
 
 
 func _broadcast_snapshots() -> void:
