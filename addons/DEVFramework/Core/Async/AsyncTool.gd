@@ -20,6 +20,19 @@ static func load_resource_async(path: String, timeout_ms: int = 30000) -> Resour
 	return result
 
 ## 在后台线程执行 work，通过 Dictionary 容器返回结果（is_task_completed 保证同步，无需 Mutex）
+## 【坑】交给 WorkerThreadPool 的任务必须等到结束，否则退出时崩 0xC0000005。
+##
+## 任务结束时若 `call_deferred` 回主线程，而进程先开始退出，
+## 引擎会**先卸载 GDScript、再终止线程池** —— 仍在跑的任务访问脚本数据
+## 就是访问已销毁内存（测试全过、report 也写出，只崩退出那一下）。
+##
+## 所以本函数内部 `await` 到任务完成才返回；调用方**必须**
+## `var x = await AsyncTool.thread_call(...)`，不能 fire-and-forget。
+## 反例（会崩）：`AsyncTool.thread_call(...)` 不接返回值，然后 quit。
+##
+## 另一半是"任务 id 会丢"：容器若在中途被清空/换掉，那些 id 就再没人等。
+## 需要长期跟踪时，把 id 记进一个只增不减的总账，退出前统一 wait。
+
 static func thread_call(work: Callable) -> Variant:
 	var data := {}
 	var task_id := WorkerThreadPool.add_task(func():
