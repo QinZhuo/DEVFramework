@@ -64,6 +64,33 @@ func get_alpha() -> float:
 	return clampf(_accum * tick_rate, 0.0, 1.0)
 
 
+## 把逻辑时钟**平滑地**收敛到目标 tick, 靠调 time_scale 而不是直接 set_tick。
+##
+## 为什么需要它: 客户端只在 WELCOME 时对齐一次, 之后两个进程各按自己的帧率推进。
+## 60Hz 与实际帧率之间那点差异会持续累积 —— 实测跑几分钟后客户端就超前服务端 348 tick,
+## 待确认输入堆到 121 个, HUD 显示"预测滞后 120 tick"。这不是网络问题, 是时钟漂移。
+##
+## 策略(两条路径, 都必须有界):
+##   · 小偏差: 调 time_scale 让它慢慢追上(玩家察觉不到);
+##   · 大偏差: 直接跳。已经差出几秒了, 再慢慢追等于一直玩"几秒前"的世界。
+## 绝不倒退 current_tick —— 那会让已预测的状态凭空回退, 表现为角色瞬移。
+func steer_to(target_tick: int, max_scale_delta := 0.05) -> void:
+	var diff := target_tick - current_tick
+	var abs_diff := absi(diff)
+	if abs_diff > 30:
+		# 差太远了: 直接对齐。此时"平滑"已经没有意义, 追上去才是对的。
+		set_tick(target_tick)
+		time_scale = 1.0
+		return
+	if abs_diff <= 1:
+		# 已经在容差内: 恢复正常速度, 避免长期偏离 1.0 导致节奏异常。
+		time_scale = 1.0
+		return
+	# 落后(diff>0)要加速, 超前(diff<0)要减速; 幅度与偏差成正比, 但有上限。
+	var want := 1.0 + clampf(float(diff) * 0.02, -max_scale_delta, max_scale_delta)
+	time_scale = want
+
+
 ## tick 差换算成秒
 func ticks_to_seconds(ticks: int) -> float:
 	return float(ticks) / tick_rate

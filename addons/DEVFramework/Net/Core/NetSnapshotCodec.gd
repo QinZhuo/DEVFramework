@@ -54,7 +54,8 @@ static func encode_snapshot(schema: NetSchema, snapshot: Dictionary,
 	return buf.data_array
 
 
-## 解码一个快照。返回 {tick, base_tick, flags, entities: {net_id: {comp: {field: value}}}}static func decode_snapshot(schema: NetSchema, data: PackedByteArray, offset: int = 1) -> Dictionary:
+## 解码一个快照。返回 {tick, base_tick, flags, entities: {net_id: {comp: {field: value}}}}
+static func decode_snapshot(schema: NetSchema, data: PackedByteArray, offset: int = 1) -> Dictionary:
 	var buf := StreamPeerBuffer.new()
 	buf.big_endian = false
 	buf.data_array = data

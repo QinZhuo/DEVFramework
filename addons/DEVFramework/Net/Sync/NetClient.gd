@@ -20,6 +20,12 @@ signal disconnected()
 signal rejected(reason: int)
 ## 服务器纠正了预测(差值超过阈值), 上层可据此做特效/音效提示
 signal corrected(tick: int, error: float)
+## 实体生成(可靠事件)
+signal entity_spawned(net_id: int, comps: Dictionary)
+## 实体销毁(可靠事件)
+signal entity_despawned(net_id: int)
+## 业务事件(击杀/得分等)
+signal custom_event(net_id: int, payload: String)
 
 const STATE_DISCONNECTED := 0
 const STATE_CONNECTING := 1
@@ -194,6 +200,8 @@ func _on_packet(_peer_id: int, data: PackedByteArray) -> void:
 			_handle_reject(data)
 		NetProtocol.MSG_SNAPSHOT:
 			_handle_snapshot(data)
+		NetProtocol.MSG_EVENT:
+			_handle_events(data)
 		NetProtocol.MSG_PONG:
 			_handle_pong(data)
 
@@ -227,8 +235,44 @@ func _handle_reject(data: PackedByteArray) -> void:
 	rejected.emit(reason)
 
 
+## 处理可靠事件: 生成/销毁/业务。
+## 这些必须到达, 所以走可靠通道; 幂等处理(重复生成/重复销毁不报错)。
+func _handle_events(data: PackedByteArray) -> void:
+	var events: Array = NetSnapshotCodec.decode_events(schema, data, 1)
+	for ev in events:
+		var t := int(ev.get("type", 0))
+		var nid := int(ev.get("net_id", 0))
+		match t:
+			NetProtocol.EVT_SPAWN:
+				var comps: Dictionary = ev.get("comps", {})
+				_spawned[nid] = true
+				entity_spawned.emit(nid, comps)
+			NetProtocol.EVT_DESPAWN:
+				_spawned.erase(nid)
+				# 从本地快照里也清掉, 否则下一帧插值还会渲染它
+				for tick in _snapshots:
+					(_snapshots[tick] as Dictionary).erase(nid)
+				entity_despawned.emit(nid)
+			NetProtocol.EVT_CUSTOM:
+				custom_event.emit(nid, str(ev.get("payload", "")))
+
+
+## 已确认存在的 netId(可靠生成事件建立, 销毁事件移除)
+var _spawned := {}
+
+
+func has_entity(net_id: int) -> bool:
+	return _spawned.has(net_id)
+
+
+func get_spawned_ids() -> Array:
+	var out: Array = _spawned.keys()
+	out.sort()
+	return out
+
+
 func _handle_snapshot(data: PackedByteArray) -> void:
-	var dec := NetSnapshotCodec.decode_snapshot(schema, data, 1)
+	var dec: Dictionary = NetSnapshotCodec.decode_snapshot(schema, data, 1)
 	if dec.is_empty():
 		return
 	var tick := int(dec["tick"])
@@ -255,6 +299,12 @@ func _handle_snapshot(data: PackedByteArray) -> void:
 	last_received_tick = maxi(last_received_tick, tick)
 	_prune_snapshots(tick)
 
+	# 时钟纠偏: 本地应稳定领先服务端 input_lead_ticks 个 tick。
+	# 不这么做的话, 两个进程各自的帧率差异会一直累积 —— 实测几分钟后超前 348 tick,
+	# 待确认输入堆到 121 个, 表现为"预测滞后"越来越大、输入延迟越来越高。
+	# 只拿**领先目标**去比, 所以网络抖动造成的单帧落后不会被误判成漂移。
+	clock.steer_to(last_received_tick + input_lead_ticks)
+
 	if on_apply_snapshot.is_valid():
 		on_apply_snapshot.call(_snapshots[tick], tick)
 		_has_on_snapshot = true
@@ -270,6 +320,15 @@ func _reconcile(server_tick: int) -> void:
 	for t in _pending_inputs.keys():
 		if int(t) <= confirmed_tick:
 			_pending_inputs.erase(t)
+	# 兜底: 正常情况下时钟纠偏已经让积压稳定在 input_lead_ticks 附近。
+	# 但若服务端长时间不回(卡顿/丢包), 输入会无限堆下去并让预测越来越慢。
+	# 超过窗口的直接丢弃 —— 那些 tick 服务端早已走过, 保留它们只是内存与重放负担。
+	if _pending_inputs.size() > NetProtocol.HISTORY_TICKS:
+		var keys: Array = _pending_inputs.keys()
+		keys.sort()
+		var drop := keys.size() - NetProtocol.HISTORY_TICKS
+		for i in drop:
+			_pending_inputs.erase(keys[i])
 
 
 ## 取当前应渲染的远端状态(在快照之间插值)

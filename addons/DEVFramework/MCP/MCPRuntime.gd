@@ -427,6 +427,62 @@ func call_take_screenshot(args: Dictionary) -> Dictionary:
 	return await server._mod("MCPScreenshotEditor").capture_editor_side(capture_type, args)
 
 
+## 起一个**独立**游戏进程(带命令行参数), 供多客户端联机调试。
+##
+## 为什么不用编辑器的 F5: EditorInterface.play_custom_scene() 不接受任何参数, 而联机
+## 必须让每个进程拿到不同的 --role/--port。编辑器自身也只能跑一个游戏实例。
+##
+## 这个进程**没有** EngineDebugger 调试线, 所以 eval_code(process=game) 走不到它 ——
+## 要用 instance 参数打到它自己的 MCP 端点(见 MCPDevServer._start_game_endpoint)。
+func _spawn_game_process(scene: String, extra_args: String) -> Dictionary:
+	var exe := OS.get_executable_path()
+	if exe.is_empty():
+		return server._fail("拿不到 Godot 可执行文件路径, 无法起独立进程")
+	# 参数逐个切分(支持引号), 直接交给 create_process 而不经过 shell —— 避免注入。
+	# --mcp-parent-port 让子进程盯着本编辑器的 MCP 端点: 编辑器一退出(含崩溃/被强杀),
+	# 子进程连续探测失败后自行退出。不传的话, spawned_game_pids 会随编辑器重启丢失,
+	# 而那些进程仍然活着 —— 攒出孤儿。用端口而不是 pid: Windows 上 OS.is_process_running()
+	# 对父进程恒返回 false(只认本进程树), 拿它当判据会把刚起来的进程全杀掉。
+	var argv: PackedStringArray = ["--path", _project_dir(), scene, "--"]
+	# 只传端口不传 pid: 看门狗靠 TCP 握手探活(见 MCPDevServer._watchdog_tick)。
+	argv.append("--mcp-parent-port=%d" % server.listening_port())
+	argv.append_array(_split_args(extra_args))
+	var pid := OS.create_process(exe, argv, false)
+	if pid <= 0:
+		return server._fail("OS.create_process 未能启动独立游戏进程(可执行文件: %s)" % exe)
+	ProcessState.spawned_game_pids.append(pid)
+	return server._ok("已启动独立游戏进程(pid=%d, 无调试线)。用 list_instances 找到它的 MCP 端口, 之后用 instance 参数寻址。" % pid)
+
+
+## 项目根目录绝对路径(--path 必需)。globalize_path 带尾斜杠, 原样传给 --path 会解析失败。
+func _project_dir() -> String:
+	var dir := ProjectSettings.globalize_path("res://")
+	while dir.ends_with("/") or dir.ends_with("\\"):
+		dir = dir.substr(0, dir.length() - 1)
+	return dir.replace("\\", "/")
+
+
+## 按空白切命令行参数, 双引号内的空白不切(引号本身丢弃)。
+## 只做这一件事: 不解释转义/shell 元字符 —— 我们直接调 create_process, 不经过 shell。
+func _split_args(s: String) -> PackedStringArray:
+	var out := PackedStringArray()
+	var cur := ""
+	var in_q := false
+	for i in s.length():
+		var ch := s[i]
+		if ch == "\"":
+			in_q = not in_q
+		elif ch == " " and not in_q:
+			if not cur.is_empty():
+				out.append(cur)
+				cur = ""
+		else:
+			cur += ch
+	if not cur.is_empty():
+		out.append(cur)
+	return out
+
+
 func _call_run_game(args: Dictionary) -> Dictionary:
 	if not Engine.is_editor_hint():
 		return server._fail("仅在编辑器模式可运行游戏")
@@ -452,6 +508,12 @@ func _call_run_game(args: Dictionary) -> Dictionary:
 	var scene_res: Resource = ResourceLoader.load(scene)
 	if not scene_res is PackedScene:
 		return server._fail("不是有效场景文件: %s(类型: %s)" % [scene, scene_res.get_class() if scene_res else "null"])
+	# 独立进程模式: 编辑器 F5 不能传命令行参数(EditorInterface.play_custom_scene 无此入口),
+	# 而联机调试恰恰要给每个客户端不同的 --role/--port。此时自己 spawn 进程。
+	# 该进程没有 EngineDebugger 调试线, 只能靠它自己开的 MCP 端点寻址。
+	var extra: String = VariantTool.get_string(args, "extra_args").strip_edges()
+	if not extra.is_empty():
+		return _spawn_game_process(scene, extra)
 	# 以调试模式启动(等效编辑器 F5): 编辑器自动建立 EngineDebugger 调试线。
 	server._mod("MCPEditorEnv").play_custom_scene(scene)
 	var ok_ready := await _wait_game_ready(15.0)
@@ -495,6 +557,9 @@ func _call_stop_game(args: Dictionary) -> Dictionary:
 			"按顺序试: ① 带上启动时返回的 game_token; ② 用 whoami 确认自己的 actor(多代理时应显式传 actor); ③ 确认要停别人的游戏才带 force=true。",
 			{"game_owner": ProcessState.game_owner, "actor": me, "stopped": false, "token_matched": token_ok})
 	server._mod("MCPEditorEnv").stop_playing_scene()
+	# 联机多开时 spawn 出来的独立进程没有调试线, stop_playing_scene 停不到它们 ——
+	# 不在这里收尾就会留下孤儿进程(占着端口, 下次再起会撞上)。
+	var killed := _kill_spawned_games()
 	var prior_owner := ProcessState.game_owner
 	ProcessState.game_owner = ""
 	ProcessState.game_token = ""
@@ -504,7 +569,21 @@ func _call_stop_game(args: Dictionary) -> Dictionary:
 	var warn := ""
 	if not token_ok and not owner_known:
 		warn = "\n注意: 这次停止的凭据不可验证(启动者未知且未带 game_token) —— 多次出现说明各方都没传 actor, 归属校验等于没开。"
-	return server._ok("已停止游戏(启动者: %s)%s" % [prior_owner if not prior_owner.is_empty() else "unknown", warn])
+	var extra := ""
+	if killed > 0:
+		extra = "\n另终止了 %d 个联机 spawned 独立进程。" % killed
+	return server._ok("已停止游戏(启动者: %s)%s%s" % [prior_owner if not prior_owner.is_empty() else "unknown", warn, extra])
+
+
+## 杀掉本会话 spawn 的独立游戏进程, 返回终止个数。
+func _kill_spawned_games() -> int:
+	var n := 0
+	for pid in ProcessState.spawned_game_pids:
+		if int(pid) > 0 and OS.is_process_running(int(pid)):
+			OS.kill(int(pid))
+			n += 1
+	ProcessState.spawned_game_pids.clear()
+	return n
 
 
 ## 等待游戏调试会话结束(供 start 前自动停止旧实例用)，超时返回 false
