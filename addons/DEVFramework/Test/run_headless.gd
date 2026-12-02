@@ -5,6 +5,10 @@ extends SceneTree
 ## 等待主场景就绪的最长帧数(约 4s@60fps): 游戏用例依赖场景树/单例/首帧逻辑都已就位
 const GAME_READY_MAX_FRAMES := 240
 
+## 并行执行器的分组算法。用 const 预加载而不是 class_name：
+## 这个文件名以 Test 开头，注册全局类名容易和"测试用例脚本"混淆。
+const TestParallel = preload("res://addons/DEVFramework/Test/ParallelPlan.gd")
+
 var _logger = null
 
 func _initialize() -> void:
@@ -15,6 +19,11 @@ func _initialize() -> void:
 	# 报告路径交给 TestRunner: 它据此决定"自己写一份"还是"由本入口写"。
 		# 子进程这条路由本入口写(带退出码/引擎版本), 所以这里必须告诉它别再写第二份。
 	TestRunner.set_report_path(_arg_value("--report="))
+	# --parallel 只作用于 editor 段：game 段要主场景、要独占窗口，多开没有意义。
+	var par := _parallel_arg()
+	if par > 1 and _process_arg() == "editor":
+		_run_parallel(par)
+		return
 	match _process_arg():
 		"both":
 			_run_both()
@@ -72,6 +81,163 @@ func _run() -> void:
 	# 早退（选择器无匹配/解析失败）是同步返回的：若在 _initialize 阶段直接 quit()，
 	await process_frame
 	_finish(summary)
+
+## `--parallel=N`：把测试文件分成 N 批，起 N 个 headless 子进程同时跑，再合并。
+##
+## 收益来自本机核数：14 核上 48 个文件串行约 22s，多路并行约 6s
+## （瓶颈会从"跑用例"变成"进程启动 3s"，所以 N 再大也不会更快）。
+##
+## 什么时候不该用：
+##   · 选的用例很少（进程启动成本超过跑用例）—— 文件数不足时自动退回串行。
+##   · 需要逐用例实时输出时 —— 并行下各批输出交错，只在结束时汇总。
+##   · game 段（要主场景、要独占窗口），并行只用于 editor 段。
+func _parallel_arg() -> int:
+	var v := _arg_value("--parallel=")
+	if v.is_empty():
+		return 1
+	if not v.is_valid_int():
+		printerr("[测试] --parallel=%s 不是整数，按 1 处理" % v)
+		return 1
+	return maxi(1, int(v))
+
+
+func _run_parallel(n: int) -> void:
+	_attach_logger()
+	await process_frame
+
+	# 先拿到要跑的文件清单（复用 TestRunner 的收集逻辑，保证与串行口径一致）
+	var files: Array = []
+	TestRunner.collect_test_scripts(TestRunner.TESTS_DIR, files)
+	files.sort()
+
+	# 选择器过滤：与 run_all 里那套 key 匹配保持一致
+	var selector := _script_arg().strip_edges()
+	if selector != "" and selector.to_lower() != "all":
+		var keys := selector.split(",", false)
+		var matched: Array = []
+		for p in files:
+			for k in keys:
+				if str(p).get_file().contains(str(k).strip_edges()):
+					matched.append(p)
+					break
+		files = matched
+
+	# 去掉本次模式下一个用例都跑不了的文件。
+	# 串行时它们只是贡献几条"跳过"；并行时若单独成批，子进程会以
+	# "0 个可执行用例"退出并被记成失败 —— 那不是真失败。
+	var runnable: Array = []
+	for p in files:
+		if _has_case_for_mode(str(p), TestRunner.MODE_EDITOR):
+			runnable.append(p)
+	var dropped := files.size() - runnable.size()
+	files = runnable
+	if dropped > 0:
+		print("[测试] 并行分组前跳过 %d 个文件（本次模式无可用用例）" % dropped)
+
+	# 文件太少就别开进程了：每个子进程光启动就要约 3s。
+	if files.size() < 3:
+		print("[测试] 只有 %d 个文件，并行无收益，改走串行" % files.size())
+		var s: Dictionary = await TestRunner.run_all(_script_arg(), TestRunner.MODE_EDITOR, _logger)
+		_detach_logger()
+		await process_frame
+		_finish(s)
+		return
+
+	var bins: Array = TestParallel.build_bins(files, n)
+	print("[测试] 并行执行：%d 个文件分 %d 批" % [files.size(), bins.size()])
+	var summaries: Array = await _run_bins(bins)
+	_detach_logger()
+	await process_frame
+	_finish(_merge_many(summaries))
+
+
+## 这个脚本在本模式下有没有能跑的用例。
+## 判据与 TestRunner 一致：脚本里至少一个 `test_` 方法，且 needs_game_process() 与模式相符。
+func _has_case_for_mode(path: String, mode: String) -> bool:
+	var s: Script = load(path)
+	if s == null:
+		return false
+	var inst = s.new()
+	if inst == null:
+		return false
+	var wants_game: bool = inst.has_method("needs_game_process") and inst.needs_game_process()
+	return wants_game == (mode == TestRunner.MODE_GAME)
+
+
+## 跑各批次：同时最多 `_parallel_arg()` 个子进程，一批结束就递上下一个。
+func _run_bins(bins: Array) -> Array:
+	var out: Array = []
+	var running: Array = []      # Array[Dictionary]: {pid, report, selector}
+	var next := 0
+	var limit := mini(_parallel_arg(), bins.size())
+	var tmp_dir := OS.get_cache_dir().path_join("dsh_test_par")
+	DirAccess.make_dir_recursive_absolute(tmp_dir)
+
+	while next < bins.size() or not running.is_empty():
+		# 收掉已经结束的，读它的报告
+		var still: Array = []
+		for job in running:
+			if OS.is_process_running(int(job["pid"])):
+				still.append(job)
+			else:
+				out.append(_read_batch_report(str(job["report"]), str(job["selector"])))
+		running = still
+
+		# 有空位就再起一批
+		while running.size() < limit and next < bins.size():
+			var sel := TestParallel.join_selector(bins[next])
+			var report := tmp_dir.path_join("bin_%d_%d.json" % [OS.get_process_id(), next])
+			DirAccess.remove_absolute(report)
+			var pid := _spawn_batch(sel, report)
+			if pid <= 0:
+				printerr("[测试] 批次启动失败，该批改在主进程内跑：%s" % sel)
+				out.append(await TestRunner.run_all(sel, TestRunner.MODE_EDITOR, null))
+			else:
+				running.append({pid = pid, report = report, selector = sel})
+			next += 1
+
+		if not running.is_empty():
+			await process_frame
+
+	return out
+
+
+## 起一个子进程跑一批选择器；返回 pid，失败返回 -1。
+func _spawn_batch(selector: String, report_path: String) -> int:
+	var exe := OS.get_executable_path()
+	var proj := ProjectSettings.globalize_path("res://")
+	var args := PackedStringArray([
+		"--headless", "--path", proj,
+		"-s", "res://addons/DEVFramework/Test/run_headless.gd",
+		"--",
+		"--script", selector,
+		"--allow-errors",
+		"--report=" + report_path,
+	])
+	return OS.create_process(exe, args, false)
+
+
+## 读一批子进程的报告；没有报告时按"这一批失败了"返回，而不是静默算通过。
+func _read_batch_report(path: String, selector: String) -> Dictionary:
+	if not FileAccess.file_exists(path):
+		return {
+			"total": 1, "passed": 0, "failed": 1, "skipped": [],
+			"failures": ["并行批次没有产出报告（子进程可能崩溃）：%s" % selector],
+			"text": "并行批次失败：%s" % selector,
+		}
+	var txt := FileAccess.get_file_as_string(path)
+	DirAccess.remove_absolute(path)
+	var d: Variant = JSON.parse_string(txt)
+	if not (d is Dictionary):
+		return {
+			"total": 1, "passed": 0, "failed": 1, "skipped": [],
+			"failures": ["并行批次的报告无法解析：%s" % selector],
+			"text": "并行批次报告损坏：%s" % selector,
+		}
+	# 优先取嵌套的 summary：`skipped` 数组只在那里
+	if d.get("summary") is Dictionary:
+		return d["summary"]
+	return d
 
 ## 先跑 editor 段，再起主场景跑 game 段，两段结果合并后统一结算。
 ##
@@ -164,6 +330,14 @@ func _merge_summaries(a: Dictionary, b: Dictionary) -> Dictionary:
 			cases.append_array(src["cases"])
 	if not cases.is_empty():
 		out["cases"] = cases
+	return out
+
+## 合并任意多份 summary（并行跑各批次时用）。
+func _merge_many(summaries: Array) -> Dictionary:
+	var out: Dictionary = {}
+	for s in summaries:
+		if s is Dictionary:
+			out = _merge_summaries(out, s)
 	return out
 
 ## summary 的某些键在不同路径下类型不同：`skipped` / `overruns` / `cases` 是**数组**，

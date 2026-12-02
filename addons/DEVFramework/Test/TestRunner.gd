@@ -585,6 +585,10 @@ static func _collect_cases(base: String, out: Array) -> void:
 		name = dir.get_next()
 	dir.list_dir_end()
 
+## 供并行执行器收集测试脚本清单（避免它自己再写一份目录遍历，两处口径必须一致）。
+static func collect_test_scripts(base: String, out: Array) -> void:
+	_collect_cases(base, out)
+
 ## 逐条进度输出: 全量动辄几分钟, 没有进度就分不清"还在跑"还是"卡死"。
 static func _progress(msg: String) -> void:
 	print("[测试] %s" % msg)
