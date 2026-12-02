@@ -130,8 +130,14 @@ take_screenshot(instance="clientY")
 - 这类进程**没有 EngineDebugger 调试线**, 只能用 `instance` 参数寻址;
   `process=game` 的隐式转发只对 F5 起的那个进程有效。
 - 它们**只做成员不抢中枢** —— 否则关掉游戏会让编辑器等心跳超时才拿回中枢。
-- `game_control(action="stop")` 会回收所有 spawn 出来的进程, 不会留下孤儿端口。
+- `game_control(action="stop")` 会回收所有 spawn 出来的进程。
 - 同一项目多开时 `instance_id` 会重复, **必须用 label 或 uid(带 `#pid`)** 选中目标。
+- spawn 出的进程带**看门狗**: 编辑器一退出(含崩溃/被强杀), 它们会在约 12 秒内自行结束,
+  不会留成孤儿占端口。实现见 `MCPDevServer._watchdog_tick`。
+
+> 为什么看门狗探的是「父进程的 MCP 端口」而不是 pid: Windows 上 `OS.is_process_running()`
+> 只认**本进程树内**的进程, 对父进程恒返回 false(实测同一时刻查自己 true、查父进程 false)。
+> 拿它当判据会把每个刚起来的游戏进程立刻杀掉。改成 TCP 握手探活, 顺带支持跨机。
 
 ## 测试
 

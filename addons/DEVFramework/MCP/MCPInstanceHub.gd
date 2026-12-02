@@ -170,6 +170,9 @@ func _make_entry(uid: String, instance_id: String, project_name: String, project
 		# label 是用户可读且可为空的别名, 由调用方经 instance 参数直接指定。
 		"label": own_label,
 		"role": own_role,
+		# pid 也进条目: uid 尾巴上虽然有一个, 但那是字符串, 要手动清理时得自己切出来。
+		# 有了这个字段, list_instances 直接给出可用的 pid。
+		"pid": OS.get_process_id(),
 		"last_seen": Time.get_ticks_msec(),
 		# 首次登记时间: 崩溃时用它算 uptime —— "启动 3 秒就崩"和"跑了 9 小时才崩"是两类问题
 		"first_seen": Time.get_ticks_msec(),
@@ -197,6 +200,7 @@ func upsert(data: Dictionary) -> void:
 		e["first_seen"] = int(prev.get("first_seen", e["first_seen"]))   # 保留首次登记时间
 	e["label"] = str(data.get("label", "")).strip_edges()
 	e["role"] = str(data.get("role", "")).strip_edges()
+	e["pid"] = int(data.get("pid", 0))
 	members[uid] = e
 
 
