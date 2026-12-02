@@ -444,6 +444,20 @@ func _handle_input(peer_id: int, data: PackedByteArray) -> void:
 
 	c.inputs[tick] = bits
 	c.ack_tick = maxi(c.ack_tick, tick)
+	# 冗余历史输入: 补齐此前丢包丢掉的 tick。只补"还没被服务端走过"的那些 ——
+	# 已经执行过的 tick 再改也没用了, 改了反而和已发出的快照对不上。
+	var hist_count := 0
+	if buf.get_available_bytes() > 0:
+		hist_count = int(NetSnapshotCodec.get_uvarint(buf))
+	for _i in hist_count:
+		if buf.get_available_bytes() < 5:
+			break
+		var ht := int(NetSnapshotCodec.get_uvarint(buf))
+		var hb := int(buf.get_u32())
+		# 只收比当前 tick 晚的(还没执行的), 且不要覆盖已有的更新值
+		if ht > clock.current_tick and not c.inputs.has(ht):
+			c.inputs[ht] = hb
+
 	# 客户端告诉我们"它已经收到第几帧快照" —— 这就是差分基线
 	if ack > c.snapshot_ack and _snapshot_history.has(ack):
 		c.snapshot_ack = ack

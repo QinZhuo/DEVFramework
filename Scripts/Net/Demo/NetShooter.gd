@@ -61,6 +61,7 @@ func _ready() -> void:
 	NetTool.on_world_tick = _on_world_tick
 	NetTool.on_predict = _on_predict
 	NetTool.on_apply_snapshot = _on_apply_snapshot
+	NetTool.on_replay = _on_replay
 	NetTool.sample_input = _sample_input
 
 	if _role == "host":
@@ -204,18 +205,25 @@ func _on_apply_snapshot(snapshot: Dictionary, _tick: int) -> void:
 		e["aim"] = float(cb.get(&"aim", e.get("aim", 0.0)))
 		_state.entities[n] = e
 
-	# 自己: 用服务器位置校正预测(软纠正, 不做硬回滚 —— demo 简化的合理取舍)
-	if _my_net != 0 and _pred != null and _state.entities.has(_my_net):
-		var authoritative: Dictionary = _state.entities[_my_net]
+	# 自己: 接受服务器的权威值, 之后由 on_replay 把未确认输入重放回"现在"。
+	# 这里不做 lerp 平滑 —— 平滑会掩盖真正的同步误差, 让问题一直藏着。
+	if _my_net != 0 and _pred != null:
+		var authoritative: Dictionary = _state.entities.get(_my_net, {})
 		var pe: Dictionary = _pred.entities.get(_my_net, {})
-		if not pe.is_empty():
-			var err := (pe["pos"] as Vector2).distance_to(authoritative["pos"])
-			# 偏差在 40 像素内就信预测(平滑), 超过就拉回(避免越飘越远)
-			if err > 40.0:
-				pe["pos"] = authoritative["pos"]
-			else:
-				pe["pos"] = (pe["pos"] as Vector2).lerp(authoritative["pos"], 0.25)
+		if not pe.is_empty() and not authoritative.is_empty():
+			pe["pos"] = authoritative["pos"]
+			pe["vel"] = authoritative.get("vel", Vector2.ZERO)
 			pe["hp"] = int(authoritative.get("hp", 100))
+
+
+## 和解重放: 把服务器还没确认的输入依次再走一遍, 把状态从"服务器那一刻"推回"现在"。
+## 只动自己, 不产生事件 —— 它一帧内可能被连着调用好几次。
+func _on_replay(input: int, _tick: int) -> void:
+	if _pred == null or _my_net == 0:
+		return
+	if not _pred.entities.has(_my_net):
+		return
+	Logic.step_player(_pred, _my_net, input, Logic.TICK)
 
 
 func _on_entity_spawned(net_id: int, comps: Dictionary) -> void:

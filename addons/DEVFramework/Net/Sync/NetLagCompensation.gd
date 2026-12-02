@@ -60,21 +60,31 @@ func get_position_at(net_id: int, tick: int) -> Variant:
 
 ## 计算某客户端"应该回溯到哪个 tick"。
 ## 返回 -1 表示不该回溯(延迟过高)。
-func rewind_tick_for(client_rtt_ms: int, server_tick: int) -> int:
+##
+## ⚠ 必须把**客户端自己的插值延迟**算进去, 否则会少回溯。
+## 客户端看到的目标位置 = rtt/2 之前 + 插值缓冲(interp_delay_ticks) 之前,
+## 两者相加才是"玩家开火时屏幕上真实呈现的时刻"。
+## 只按 rtt/2 回溯, 命中点会落在玩家准星前方 —— 表现为"明明打中了却没伤害"。
+##
+## [param interp_delay_ticks] 客户端渲染别人时落后的 tick 数, 应与 NetClient.interp_delay_ticks 一致。
+func rewind_tick_for(client_rtt_ms: int, server_tick: int, interp_delay_ticks := 0) -> int:
 	if client_rtt_ms < 0:
 		return server_tick
 	if client_rtt_ms > max_rewind_rtt_ms:
 		return -1
-	# 单程延迟对应的 tick 数; 再加一点缓冲(客户端的插值延迟)
+	# 单程延迟对应的 tick 数 + 客户端插值缓冲
 	var half := float(client_rtt_ms) * 0.5 / 1000.0
-	var ticks := int(round(half * float(NetProtocol.TICK_RATE)))
-	return maxi(server_tick - mini(ticks, max_rewind_ticks), server_tick - max_rewind_ticks)
+	var rtt_ticks := int(round(half * float(NetProtocol.TICK_RATE)))
+	var total := rtt_ticks + maxi(0, interp_delay_ticks)
+	return maxi(server_tick - mini(total, max_rewind_ticks), server_tick - max_rewind_ticks)
 
 
 ## 在回溯后的世界状态上做命中判定。
 ## [param shots] 形如 [{origin: Vector2, dir: Vector2, radius: float}]
+## [param target_radii] 可选: {netId: 半径}。不同体积的目标(玩家/小怪/拾取物)必须分别给,
+##   否则用一个统一半径判定, 大目标会漏判、小目标会误判。
 ## 返回命中的 netId 列表(按距离排序)
-func resolve_hits(targets: Array, shots: Array, at_tick: int) -> Array:
+func resolve_hits(targets: Array, shots: Array, at_tick: int, target_radii := {}) -> Array:
 	var hits: Array = []
 	for shot in shots:
 		var origin: Vector2 = shot.get("origin", Vector2.ZERO)
@@ -86,12 +96,14 @@ func resolve_hits(targets: Array, shots: Array, at_tick: int) -> Array:
 			var pos = get_position_at(int(nid), at_tick)
 			if pos == null:
 				continue
+			# 命中条件是"最近距离 <= 子弹半径 + 目标半径"
+			var reach := radius + float(target_radii.get(int(nid), 0.0))
 			var rel: Vector2 = (pos as Vector2) - origin
 			var along: float = rel.dot(dir)
 			if along < 0.0:
 				continue
 			var perp: float = absf(rel.cross(dir))
-			if perp <= radius and along < best_dist:
+			if perp <= reach and along < best_dist:
 				best_dist = along
 				best_id = int(nid)
 		if best_id != 0:

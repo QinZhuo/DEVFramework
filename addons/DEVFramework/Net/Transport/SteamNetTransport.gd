@@ -1,5 +1,18 @@
 class_name SteamNetTransport extends NetTransport
 
+## ⚠⚠ 实验性实现 —— 从未在真实 Steam 环境中运行过。
+##
+## 本机没有 GodotSteam 插件与 Steam 客户端, 因此以下都只是"按文档写出来"的:
+##   · API 名称与参数顺序(取自 GodotSteam 文档 + GameNetworkingSockets 惯例);
+##   · `connectP2P` 的 identity/virtual_port 语义;
+##   · `sendMessageToConnection` 的 send_flags 与 lane 参数。
+## 首次接入真机时请优先核对 `_do_connect` / `_do_send` 这两处, 它们最可能错。
+##
+## 已验证的只有**降级路径**: 没有 Steam 环境时 listen/connect 返回错误,
+## NetTool 自动回落到 ENet —— 所以就算这段代码全是错的, 也不会让联机不可用。
+##
+## 也就是说: **不要因为项目里存在这个文件就认为 Steam 联机已经可用。**
+
 ## 基于 GodotSteam `NetworkingSockets` 的传输实现。
 ##
 ## 为什么不复用 GodotSteam 的 SteamMultiplayerPeer:
@@ -11,10 +24,6 @@ class_name SteamNetTransport extends NetTransport
 ##    · 全部 Steam 调用走 `_call`, 缺方法/未初始化时优雅降级而不是崩;
 ##    · 没有 Steam 环境时 listen/connect 直接返回错误, 调用方回落到 ENet;
 ##    · 对上层而言它和 ENetTransport 完全等价 —— 同步层零改动。
-##
-## ⚠ 未在真实 Steam 环境验证: 本机没有 GodotSteam 插件与 Steam 客户端。
-##    API 名取自 GodotSteam 文档, 参数顺序按 GameNetworkingSockets 惯例。
-##    首次接入真实环境时请重点核对 `_do_connect` / `_do_send` 两处。
 
 ## GameNetworkingSockets 的发送标志(与 SDK 数值一致)
 const SEND_UNRELIABLE := 0

@@ -32,6 +32,9 @@ static var on_collect_snapshot: Callable = Callable()
 static var on_spawn_player: Callable = Callable()
 static var on_predict: Callable = Callable()
 static var on_apply_snapshot: Callable = Callable()
+## 和解重放: 接收服务器快照后, 把未确认的输入依次重放, 让状态回到"现在"。
+## 不提供则退化为"只接受权威值"(每收一次快照跳一下), 所以强烈建议实现。
+static var on_replay: Callable = Callable()
 static var on_interpolate: Callable = Callable()
 ## 每 tick 需要记录哪些实体的位置(供命中判定回溯): func() -> {net_id: Vector2}
 static var on_collect_positions: Callable = Callable()
@@ -98,6 +101,9 @@ static func join(address: String, port: int = 47777, player_name: String = "",
 	_client.on_apply_snapshot = func(snapshot: Dictionary, tick: int) -> void:
 		if on_apply_snapshot.is_valid():
 			on_apply_snapshot.call(snapshot, tick)
+	_client.on_replay = func(bits: int, tick: int) -> void:
+		if on_replay.is_valid():
+			on_replay.call(bits, tick)
 	_client.on_interpolate = func(a: Dictionary, ta: int, b: Dictionary, tb: int, alpha: float) -> void:
 		if on_interpolate.is_valid():
 			on_interpolate.call(a, ta, b, tb, alpha)
@@ -241,6 +247,7 @@ static func reset() -> void:
 	on_spawn_player = Callable()
 	on_predict = Callable()
 	on_apply_snapshot = Callable()
+	on_replay = Callable()
 	on_interpolate = Callable()
 	on_collect_positions = Callable()
 	sample_input = Callable()

@@ -67,6 +67,12 @@ const HISTORY_TICKS := 120
 ## 客户端缓存的快照数(插值缓冲 + 和解基线)
 const CLIENT_SNAPSHOT_BUFFER := 64
 
+## 输入冗余: 每个输入包额外携带多少个历史 tick 的输入。
+## 为什么不靠"丢了就丢了": 服务端对缺失 tick 只能用 last_input 顶替, 玩家会感到卡顿。
+## 冗余 3 个意味着连续丢 3 个包才真正丢一次操作(20% 丢包下约 0.8%),
+## 代价只是每包多约 9 字节。
+const INPUT_REDUNDANCY := 3
+
 ## acked 基线最多容忍"落后多少 tick 就放弃差分改发关键帧"。
 ## 太小会频繁发关键帧浪费带宽, 太大会让差分行号错位。
 const MAX_DIFF_AGE_TICKS := 30
