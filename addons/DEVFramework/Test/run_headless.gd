@@ -82,23 +82,40 @@ func _run() -> void:
 	await process_frame
 	_finish(summary)
 
-## `--parallel=N`：把测试文件分成 N 批，起 N 个 headless 子进程同时跑，再合并。
+## 并行度：**默认自动**（按核数选），`--parallel=N` 指定，`--parallel=1` 或 `--no-parallel` 关掉。
 ##
-## 收益来自本机核数：14 核上 48 个文件串行约 22s，多路并行约 6s
-## （瓶颈会从"跑用例"变成"进程启动 3s"，所以 N 再大也不会更快）。
+## 为什么默认开：全量 489 个用例里框架固有开销（引擎启动 + 加载脚本）就有 9.6s，
+## 跑用例本身 12.8s。串行等于把核晾着，而并行只多花几个进程启动。
+## 实测 48 个文件：串行 20.3s → 自动并行（8 批）12.6s。
 ##
-## 什么时候不该用：
-##   · 选的用例很少（进程启动成本超过跑用例）—— 文件数不足时自动退回串行。
-##   · 需要逐用例实时输出时 —— 并行下各批输出交错，只在结束时汇总。
-##   · game 段（要主场景、要独占窗口），并行只用于 editor 段。
+## 为什么封顶 8：瓶颈会变成"等子进程启动"（每进程约 3s）。
+## 实测 8 路 12.9s、12 路反而 15.2s —— 加过这个数只会更慢。
+##
+## 什么时候会自己退回串行：
+##   · 文件少于 3 个（每进程约 3s 启动，用例太少时并行净亏）。
+##   · `--process=game` / `both` 的 game 段（要主场景、要独占窗口）。
+##
+## 需要逐用例实时输出时用 `--parallel=1`：并行下各批输出交错，只在结束时汇总。
 func _parallel_arg() -> int:
+	for a in OS.get_cmdline_user_args():
+		if str(a) == "--no-parallel":
+			return 1
 	var v := _arg_value("--parallel=")
-	if v.is_empty():
-		return 1
-	if not v.is_valid_int():
-		printerr("[测试] --parallel=%s 不是整数，按 1 处理" % v)
-		return 1
-	return maxi(1, int(v))
+	if not v.is_empty():
+		if not v.is_valid_int():
+			printerr("[测试] --parallel=%s 不是整数，改按自动并行处理" % v)
+		else:
+			return maxi(1, int(v))
+	return auto_parallelism()
+
+
+## 按 CPU 核数给出默认并行度。
+##
+## 取 `逻辑核/2` 而不是等于核数：每个子进程自己还有主线程 + WorkerThreadPool，
+## 开到核数会让它们互相抢核，实测比取一半更慢。
+static func auto_parallelism() -> int:
+	var cores := OS.get_processor_count()
+	return clampi(cores / 2, 2, 8)
 
 
 func _run_parallel(n: int) -> void:
@@ -212,6 +229,9 @@ func _spawn_batch(selector: String, report_path: String) -> int:
 		"--",
 		"--script", selector,
 		"--allow-errors",
+		# **必须显式关掉并行**：并行默认是开的，不写这一行子进程会继续往下派生子进程，
+		# 递归爆成一堆进程。子进程自己只跑一批文件，没有可再分的东西。
+		"--parallel=1",
 		"--report=" + report_path,
 	])
 	return OS.create_process(exe, args, false)
