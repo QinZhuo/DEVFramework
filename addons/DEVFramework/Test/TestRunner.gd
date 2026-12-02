@@ -131,6 +131,10 @@ static func _run_all(script: String, mode: String, logger: Object) -> Dictionary
 		await _run_one_case(item, acc, deadline, planned, logger)
 		if bool(acc.get("aborted", false)):
 			break
+	# 文件级收尾：本脚本所有用例跑完了，让共享夹具（惰性单例挂着的整个世界之类）
+	# 自己释放。用例实例是逐条新建的，`cleanup()` 抓不到这个时刻；
+	# 不在这里清，残留节点会污染同一进程里后续文件的用例。
+	await _run_cleanup_file(plan, deadline)
 	var elapsed := Time.get_ticks_msec() - started_at
 	PerfTool.flush_history()
 	# 硬超时中止: 记成"未执行"而不是失败 —— 这些方法根本没跑过, 判失败等于把"没测"报成"测坏了"。
@@ -586,6 +590,27 @@ static func _make_heartbeat(label: String, started_at: int) -> Callable:
 ## 跑用例的收尾钩子（`TestCase.cleanup`）, 同样带时限 —— 钩子漏写 await 或自身卡住会挂住整个 run_all。
 static func _run_cleanup(inst: TestCase, timeout_ms: int) -> void:
 	await AsyncTool.await_coroutine(inst.call("cleanup"), timeout_ms)
+
+
+## 文件级收尾：拿任意一个用例实例调 `cleanup_file()`（用例实例逐条新建，
+## 但 `cleanup_file()` 只碰脚本级/场景级的共享夹具，用哪个实例调都一样）。
+##
+## 释放后推进一帧：`queue_free` 只排队，不推帧的话节点还挂在树上，
+## 下一个文件启动时会看到一个"已经没人认领的世界"。
+static func _run_cleanup_file(plan: Array, deadline: int) -> void:
+	if plan.is_empty():
+		return
+	var inst = null
+	for item in plan:
+		inst = (item["script"] as Script).new()
+		break
+	if inst == null:
+		return
+	var remain := maxi(3000, deadline - Time.get_ticks_msec())
+	await AsyncTool.await_coroutine(inst.call("cleanup_file"), remain)
+	var tree := Engine.get_main_loop() as SceneTree
+	if tree != null:
+		await tree.process_frame
 
 static func _collect_cases(base: String, out: Array) -> void:
 	var dir := DirAccess.open(base)
