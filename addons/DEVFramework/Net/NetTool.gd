@@ -38,6 +38,9 @@ static var on_replay: Callable = Callable()
 ## 远端插值时落后多少 tick。**客户端插值与服务端回溯必须用同一个值**,
 ## 否则命中判定会偏(见 NetLagCompensation.rewind_tick_for)。改这里两端一起变。
 static var interp_delay_ticks := 6
+## 分级发送: func(net_id) -> int  返回实体优先级等级(0=每帧, 1=每2帧, ...)。
+## 不给则所有实体每帧都发。详见 NetServer.tier_of。
+static var tier_of: Callable = Callable()
 static var on_interpolate: Callable = Callable()
 ## 每 tick 需要记录哪些实体的位置(供命中判定回溯): func() -> {net_id: Vector2}
 static var on_collect_positions: Callable = Callable()
@@ -65,6 +68,8 @@ static func host(port: int = 47777, max_players: int = 10,
 			on_world_tick.call(tick)
 	_server.on_collect_snapshot = func() -> Dictionary:
 		return on_collect_snapshot.call() if on_collect_snapshot.is_valid() else {}
+	_server.tier_of = func(net_id: int) -> int:
+		return int(tier_of.call(net_id)) if tier_of.is_valid() else 0
 	_server.on_spawn_player = func(net_entity: int, player_id: int):
 		if on_spawn_player.is_valid():
 			# 必须把上层返回的 netId 透传出去, 服务端要拿它告诉客户端"你的角色是哪个"
@@ -258,6 +263,7 @@ static func reset() -> void:
 	on_apply_snapshot = Callable()
 	on_replay = Callable()
 	interp_delay_ticks = 6
+	tier_of = Callable()
 	on_interpolate = Callable()
 	on_collect_positions = Callable()
 	sample_input = Callable()

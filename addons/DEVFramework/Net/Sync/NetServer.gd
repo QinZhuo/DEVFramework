@@ -47,6 +47,14 @@ var on_tick: Callable = Callable()
 var on_world_tick: Callable = Callable()
 ## 游戏层钩子: func() -> Dictionary  收集当前世界快照 {netId: {comp: {field: value}}}
 var on_collect_snapshot: Callable = Callable()
+## 游戏层钩子: func(net_id) -> int  返回该实体的发送优先级等级。
+##   0(或缺省) = 每帧都发 —— 玩家自己、当前目标这类必须跟手的东西;
+##   1 = 每 2 帧, 2 = 每 3 帧 ... 数字越大越省带宽、越滞后。
+##
+## 只对"有变化"的字段降频: 真有变化且轮到它时才发, 不会让远处实体永久停更。
+## 不给这个钩子时行为不变(全量每帧), 所以是渐进式优化。
+## 实现建议: 按到本地玩家的距离分段, 或按实体类型(子弹/特效给高等级)。
+var tier_of: Callable = Callable()
 ## 游戏层钩子: func(net_entity: int, player_id: int) -> int  为新玩家创建角色, 返回该角色的 netId
 var on_spawn_player: Callable = Callable()
 
@@ -315,6 +323,32 @@ func _encode_for(c: ClientState, tick: int, full: Dictionary) -> PackedByteArray
 
 	var base: Dictionary = _snapshot_history[c.snapshot_ack]
 	var changed := NetSnapshotCodec.diff_fields(base, full)
+
+	# 分级降频: 上层可以声明"这个实体不重要"(远处的敌人/装饰物), 服务端就按
+	# 更低频率发它 —— 但**只降没变化的**, 真有变化立刻发。
+	# 10 人局里最贵的不是玩家, 是那几十个不常动的杂项实体; 降频能省掉大半。
+	if tier_of.is_valid():
+		var keep := {}
+		for key in changed:
+			var parts := String(key).split("|")
+			if parts.size() != 3:
+				keep[key] = true
+				continue
+			var nid := int(parts[0])
+			var tier := int(tier_of.call(nid))
+			if tier <= 0:
+				keep[key] = true       # 0 或负 = 每帧都发(玩家自己、当前目标)
+				continue
+			# tier 1 -> 每 2 帧, tier 2 -> 每 3 帧... 用 tick 取模错开,
+			# 避免所有低优先级实体挤在同一帧爆发。
+			if (tick + nid) % (tier + 1) == 0:
+				keep[key] = true
+		if keep.is_empty():
+			if age < 10:
+				return PackedByteArray()
+			return NetSnapshotCodec.encode_snapshot(schema, {}, tick, c.snapshot_ack)
+		changed = keep
+
 	if changed.is_empty():
 		# 没有任何变化: 不发包(静止玩家零带宽), 但要定期发心跳维持 ack
 		if age < 10:

@@ -57,6 +57,7 @@ func _ready() -> void:
 	NetTool.on_spawn_player = _on_spawn_player
 	NetTool.on_collect_snapshot = _collect_snapshot
 	NetTool.on_collect_positions = _collect_positions
+	NetTool.tier_of = _tier_of
 	NetTool.on_tick = _on_tick
 	NetTool.on_world_tick = _on_world_tick
 	NetTool.on_predict = _on_predict
@@ -164,6 +165,36 @@ func _collect_positions() -> Dictionary:
 	for nid in _state.entities:
 		out[int(nid)] = (_state.entities[nid] as Dictionary)["pos"]
 	return out
+
+
+## 分级发送: 玩家和子弹必须每帧跟手, 远处的拾取物/杂项可以慢一点。
+## 10 人局里真正贵的是那几十个杂项实体, 降频能省掉大半带宽。
+func _tier_of(net_id: int) -> int:
+	var e: Dictionary = _state.entities.get(net_id, {})
+	if e.is_empty():
+		return 0
+	var kind: int = int(e.get("kind", 0))
+	# 玩家与子弹: 命中判定依赖精确位置, 一帧都不能省
+	if kind == Logic.KIND_PLAYER or kind == Logic.KIND_BULLET:
+		return 0
+	# 敌人: 按距离分段 —— 近处每帧, 远处降到 1/3
+	var local_pos: Variant = _local_view_pos()
+	if local_pos != null:
+		var d: float = (e["pos"] as Vector2).distance_to(local_pos as Vector2)
+		if d > 900.0:
+			return 2
+		if d > 450.0:
+			return 1
+	return 0
+
+
+## 本地视角位置(自己有预测就用预测值, 否则用权威值)
+func _local_view_pos() -> Variant:
+	if _my_net != 0 and _pred != null and _pred.entities.has(_my_net):
+		return _pred.entities[_my_net]["pos"]
+	if _my_net != 0 and _state.entities.has(_my_net):
+		return _state.entities[_my_net]["pos"]
+	return null
 
 
 ## 取出业务事件并广播给所有客户端(可靠通道)

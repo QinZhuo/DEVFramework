@@ -27,9 +27,14 @@ static func encode_snapshot(schema: NetSchema, snapshot: Dictionary,
 	var ids: Array = snapshot.keys()
 	ids.sort()
 
+	# netId 用**增量**而不是原值: 升序之后相邻两个往往只差 1~2,
+	# 一个 netId 从 2 字节压到 1 字节。实体越多、越密集, 收益越大。
+	var prev_id := 0
 	for nid in ids:
+		var cid := int(nid)
+		put_uvarint(buf, cid - prev_id)
+		prev_id = cid
 		var comps: Dictionary = snapshot[nid]
-		put_uvarint(buf, int(nid))
 		put_uvarint(buf, comps.size())
 		for comp_name in comps:
 			var decl := schema.get_component(comp_name)
@@ -70,8 +75,11 @@ static func decode_snapshot(schema: NetSchema, data: PackedByteArray, offset: in
 	out.base_tick = int(get_uvarint(buf))
 	var count := int(get_uvarint(buf))
 	var comps_table: Array = schema.get_components()
+	# netId 是增量编码的, 这里累加还原
+	var prev_id := 0
 	for _i in count:
-		var nid := int(get_uvarint(buf))
+		prev_id += int(get_uvarint(buf))
+		var nid := prev_id
 		var comp_count := int(get_uvarint(buf))
 		var comps := {}
 		for _j in comp_count:

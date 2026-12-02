@@ -56,6 +56,21 @@ const INPUT_ALT := 1 << 7        ## 次操作
 ## 8..15: 视角/朝向, 用量化值(0..255 映射到 0..2π)
 const INPUT_AIM_SHIFT := 8
 const INPUT_AIM_MASK := 0xFF
+## 16..23: 移动轴 X 的量化值; 24..31: 移动轴 Y。
+## 数字键位图(forward/back/left/right)只能表达"满速朝某方向",
+## 摇杆/手柄需要连续量 —— 这 16 bit 就是给它留的。
+## 编码: 有符号 -1..1 映射到 0..255(0x80 = 正中)。
+const INPUT_AXIS_X_SHIFT := 16
+const INPUT_AXIS_Y_SHIFT := 24
+## 轴量化: -1..1 映射到 0..255。1/127 ≈ 0.008, 对移动手感的精度远够。
+static func encode_axis(v: float) -> int:
+	return clampi(int(round((clampf(v, -1.0, 1.0) * 0.5 + 0.5) * 255.0)), 0, 255)
+
+
+## 解码必须让 encode_axis(0.0)=128 精确还原成 0.0 —— 否则"没有输入"会解出 0.0039,
+## 累积到移动上就是角色自己在缓慢漂移。故用 (b-128)/127 而不是 b/255*2-1。
+static func decode_axis(b: int) -> float:
+	return clampf(float(clampi(b, 0, 255) - 128) / 127.0, -1.0, 1.0)
 
 ## 快照标志
 const SNAP_KEYFRAME := 1 << 0    ## 全量关键帧(新客户端加入、或 acked 基线丢失)
@@ -114,6 +129,15 @@ static func pack_input(inp: Dictionary) -> int:
 	if bool(inp.get("action", false)): bits |= INPUT_ACTION
 	if bool(inp.get("alt", false)): bits |= INPUT_ALT
 	bits |= (encode_angle(float(inp.get("aim", 0.0))) << INPUT_AIM_SHIFT)
+	# 模拟移动轴: 摇杆/手柄用 ax/ay 表达连续方向; 数字键仍走上面的位图。
+	# 两者可以同时给(键盘+手柄混用), 由游戏层决定取哪个。
+	if inp.has("ax") or inp.has("ay"):
+		bits |= (encode_axis(float(inp.get("ax", 0.0))) << INPUT_AXIS_X_SHIFT)
+		bits |= (encode_axis(float(inp.get("ay", 0.0))) << INPUT_AXIS_Y_SHIFT)
+	else:
+		# 没给轴时写"正中", 这样 unpack 出来的 ax/ay 是 0 而不是 0x80 解码后的诡异值
+		bits |= (encode_axis(0.0) << INPUT_AXIS_X_SHIFT)
+		bits |= (encode_axis(0.0) << INPUT_AXIS_Y_SHIFT)
 	return bits
 
 
@@ -129,6 +153,8 @@ static func unpack_input(bits: int) -> Dictionary:
 		action = (bits & INPUT_ACTION) != 0,
 		alt = (bits & INPUT_ALT) != 0,
 		aim = decode_angle((bits >> INPUT_AIM_SHIFT) & INPUT_AIM_MASK),
+		ax = decode_axis((bits >> INPUT_AXIS_X_SHIFT) & 0xFF),
+		ay = decode_axis((bits >> INPUT_AXIS_Y_SHIFT) & 0xFF),
 	}
 
 

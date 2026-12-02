@@ -455,3 +455,118 @@ func test_vector2_quantization_clamps_out_of_range() -> void:
 		"超量程应钳到上界, 实际 %f" % v.x)
 	assert_true(v.y >= -NetProtocol.WORLD_QUANT_RANGE - 0.2,
 		"超量程应钳到下界, 实际 %f" % v.y)
+
+
+func test_input_axis_quantization() -> void:
+	# 数字键位图只能表达"满速朝某方向", 摇杆需要连续量。ax/ay 用量化字节承载。
+	# 正中、满左、满右、半推 四种典型值都必须能往返。
+	var cases := [
+		{"ax": 0.0, "ay": 0.0},
+		{"ax": -1.0, "ay": 0.0},
+		{"ax": 1.0, "ay": 0.0},
+		{"ax": 0.5, "ay": -0.5},
+		{"ax": 0.0, "ay": 1.0},
+	]
+	for c in cases:
+		var bits := NetProtocol.pack_input(c)
+		var back := NetProtocol.unpack_input(bits)
+		# 量化到 1/255, 误差不超过半个格
+		assert_true(absf(float(back["ax"]) - float(c["ax"])) < 0.01,
+			"ax 往返误差过大: %f -> %f" % [c["ax"], back["ax"]])
+		assert_true(absf(float(back["ay"]) - float(c["ay"])) < 0.01,
+			"ay 往返误差过大: %f -> %f" % [c["ay"], back["ay"]])
+
+	# 没给轴时必须是正中, 不能是"未初始化"的诡异值
+	var no_axis := NetProtocol.unpack_input(NetProtocol.pack_input({"forward": true}))
+	assert_approx(float(no_axis["ax"]), 0.0, "未提供轴时 ax 应为 0")
+	assert_approx(float(no_axis["ay"]), 0.0, "未提供轴时 ay 应为 0")
+	assert_true(bool(no_axis["forward"]), "位图输入不该受影响")
+
+	# 位图与轴可以共存(键盘+摇杆混用)
+	var mixed := NetProtocol.pack_input({"left": true, "ax": -1.0, "ay": 0.0})
+	var m := NetProtocol.unpack_input(mixed)
+	assert_true(bool(m["left"]), "位图位应保留")
+	assert_approx(float(m["ax"]), -1.0, "轴值应保留")
+
+
+func test_snapshot_netid_delta_encoding() -> void:
+	# netId 升序后编码相邻差值: 密集的 id 从 2 字节压到 1 字节。
+	var schema := NetSchema.new()
+	schema.register(MoveComp, {&"pos": NetSchema.T_VECTOR2})
+	# 两个快照: 一份 id 连续, 一份 id 稀疏。要用**跨越 varint 127 边界**的 id,
+	# 因为 1..8 和 100..800 在 varint 下都是 1 字节, 看不出差别。
+	var dense := {}
+	var sparse := {}
+	for i in range(8):
+		dense[500 + i] = {&"ECSDemoMoveComponent": {&"pos": Vector2(float(i), 0)}}
+		sparse[500 + i * 300] = {&"ECSDemoMoveComponent": {&"pos": Vector2(float(i), 0)}}
+	var dense_bytes := NetSnapshotCodec.encode_snapshot(schema, dense, 1, 0)
+	var sparse_bytes := NetSnapshotCodec.encode_snapshot(schema, sparse, 1, 0)
+	assert_true(dense_bytes.size() < sparse_bytes.size(),
+		"连续 id 应比稀疏 id 更省: %d vs %d" % [dense_bytes.size(), sparse_bytes.size()])
+
+	# 往返必须完全正确 —— delta 编码最容易在这里错位
+	var dec := NetSnapshotCodec.decode_snapshot(schema, dense_bytes, 1)
+	assert_eq(dec["entities"].size(), 8, "实体数不对")
+	for i in range(8):
+		assert_true(dec["entities"].has(500 + i), "netId %d 丢失" % (500 + i))
+	var dsparse := NetSnapshotCodec.decode_snapshot(schema, sparse_bytes, 1)
+	for i in range(8):
+		var want := 500 + i * 300
+		assert_true(dsparse["entities"].has(want), "稀疏 netId %d 丢失" % want)
+
+func test_tier_reduces_bandwidth() -> void:
+	# 分级发送的收益体现在**发出去的字节数**上, 不是"客户端看到几次变化" ——
+	# 快照是累积深合并的, 降频实体每次到达时位置已经跳得更远, 变化次数看起来一样。
+	# 所以直接量带宽: 多数实体降频时, 总字节必须明显下降。
+	var schema := NetSchema.new()
+	schema.register(MoveComp, {&"pos": NetSchema.T_VECTOR2})
+	var full_bytes := await _run_tier_round(schema, Callable())
+	var tiered_bytes := await _run_tier_round(schema, func(nid: int) -> int:
+		return 0 if nid == 1 else 2)
+	assert_true(full_bytes > 0 and tiered_bytes > 0, "两轮都应产生流量")
+	assert_true(tiered_bytes < full_bytes,
+		"降频应减少带宽, 实际 %d vs %d" % [tiered_bytes, full_bytes])
+	# 要有实质收益, 不能只是少几个字节
+	var saved := 1.0 - float(tiered_bytes) / float(full_bytes)
+	assert_true(saved > 0.2,
+		"降频收益太小(仅省 %.0f%%): %d vs %d" % [saved * 100.0, tiered_bytes, full_bytes])
+
+
+## 跑一轮固定场景, 返回服务端总共发出的快照字节数。
+## [param tier] 为空时全部每帧发。
+func _run_tier_round(schema: NetSchema, tier: Callable) -> int:
+	var hub := NetHub.new()
+	var srv_tr := LoopbackTransport.new()
+	var srv_net := hub.register(srv_tr)
+	hub.set_server(srv_net)
+	var srv := NetServer.new(srv_tr, schema, NetEntityRegistry.new(), NetClock.new())
+	var t := {"v": 0}
+	srv.on_collect_snapshot = func() -> Dictionary:
+		t["v"] = int(t["v"]) + 1
+		var out := {}
+		for i in range(1, 9):
+			out[i] = {&"ECSDemoMoveComponent": {&"pos": Vector2(float(t["v"]) * float(i), 0.0)}}
+		return out
+	if tier.is_valid():
+		srv.tier_of = tier
+
+	var c_tr := LoopbackTransport.new()
+	var net := hub.register(c_tr)
+	var cli := NetClient.new(c_tr, schema, NetEntityRegistry.new(), NetClock.new())
+	hub.bind_peer(2, net)
+	c_tr.set_local_id(2)
+	srv_tr.add_peer(2)
+
+	var sent := {"n": 0}
+	c_tr.packet_received.connect(func(_p: int, data: PackedByteArray) -> void:
+		if data.size() > 0 and int(data[0]) == NetProtocol.MSG_SNAPSHOT:
+			sent["n"] = int(sent["n"]) + data.size())
+
+	srv.start(0, 8)
+	cli.connect_to("", 0, "c")
+	for _i in 240:
+		hub.step_frame(16.0)
+		srv.update(1.0 / 60.0)
+		cli.update(1.0 / 60.0)
+	return int(sent["n"])
