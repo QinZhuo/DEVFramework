@@ -38,8 +38,13 @@ var schema: NetSchema
 var registry: NetEntityRegistry
 var clock: NetClock
 
-## 游戏层钩子: func(world_state, tick) -> void  每个 tick 调用一次跑权威模拟
+## 游戏层钩子: func(input_bits, player_id, tick) -> void  应用**单个玩家**的输入。
+## ⚠ 每 tick 对每个玩家各调一次(含服务端本地玩家), 不要在里面推进整个世界 ——
+##    那样 4 个玩家会让世界推进 4 遍。世界推进请用 on_world_tick。
 var on_tick: Callable = Callable()
+## 游戏层钩子: func(tick) -> void  每 tick 调**恰好一次**, 在所有输入应用完之后。
+## 世界的统一演化(子弹飞行/敌人 AI/碰撞)放在这里。
+var on_world_tick: Callable = Callable()
 ## 游戏层钩子: func() -> Dictionary  收集当前世界快照 {netId: {comp: {field: value}}}
 var on_collect_snapshot: Callable = Callable()
 ## 游戏层钩子: func(net_entity: int, player_id: int) -> int  为新玩家创建角色, 返回该角色的 netId
@@ -160,10 +165,14 @@ func _step() -> void:
 		if on_tick.is_valid():
 			on_tick.call(bits, c.player_id, tick)
 
-	# 3) 记录快照用于回溯/差分基线
+	# 3) 世界统一演化: 所有玩家输入应用完之后, 恰好调一次
+	if on_world_tick.is_valid():
+		on_world_tick.call(tick)
+
+	# 4) 记录快照用于回溯/差分基线
 	_record_snapshot(tick)
 
-	# 4) 记录位置历史, 供命中判定的回溯使用
+	# 5) 记录位置历史, 供命中判定的回溯使用
 	if lag_compensation != null and on_collect_positions.is_valid():
 		lag_compensation.record(tick, on_collect_positions.call())
 
@@ -233,13 +242,58 @@ func push_custom_event_to(peer_id: int, payload: String, net_id: int = 0) -> voi
 	_push_event(peer_id, {type = NetProtocol.EVT_CUSTOM, net_id = net_id, payload = payload})
 
 
+## 单帧最多携带多少条事件。超出就丢弃最旧的**生命周期**事件(DESPAWN 优先保留,
+## 因为丢了会留幽灵), 业务事件(CUSTOM)一条都不丢 —— 击杀播报丢一次玩家就懵了。
+const MAX_EVENTS_PER_FRAME := 64
+
+## 推出待发事件。
+## ⚠ 必须有容量上限: 子弹这类高频实体每帧都在生灭, 事件会无限堆积,
+##    一次发不完就会把真正的业务事件(击杀/得分)淹没在后面, 表现为"客户端永远收不到击杀"。
+func _flush_events_for(c: ClientState, tick: int) -> void:
+	var evs: Array = _pending_events.get(c.peer_id, [])
+	if evs.is_empty():
+		return
+
+	if evs.size() > MAX_EVENTS_PER_FRAME:
+		# 业务事件优先, 其次保留 DESPAWN(丢了留幽灵), 最后才轮到 SPAWN
+		var custom: Array = []
+		var despawn: Array = []
+		var spawn: Array = []
+		for ev in evs:
+			match int((ev as Dictionary).get("type", 0)):
+				NetProtocol.EVT_CUSTOM:
+					custom.append(ev)
+				NetProtocol.EVT_DESPAWN:
+					despawn.append(ev)
+				_:
+					spawn.append(ev)
+		var room := MAX_EVENTS_PER_FRAME - custom.size() - despawn.size()
+		var picked: Array = custom + despawn
+		if room > 0:
+			# 丢弃最旧的生成事件; 它们对应的实体若还在, 下帧会重新被检测为"新"
+			picked += spawn.slice(maxi(0, spawn.size() - room))
+		evs = picked
+
+	var ev_bytes: PackedByteArray = NetSnapshotCodec.encode_events(schema, evs)
+	if not ev_bytes.is_empty():
+		transport.send(c.peer_id, ev_bytes, NetProtocol.CHANNEL_EVENT, true)
+	_pending_events[c.peer_id] = []
+
+
+## 广播快照 + 事件
 func _broadcast_snapshots() -> void:
 	var tick := clock.current_tick
 	var full: Dictionary = _snapshot_history.get(tick, {})
+
+	# 事件与快照必须**解耦**: 事件走可靠通道, 不该因为"这一帧没有快照"而被跳过。
+	# (曾经的 bug: 整个函数在 full 为空时 early-return, 连事件一起吞掉,
+	#  表现为客户端永远收不到击杀播报。)
+	for pid in _clients.keys():
+		_flush_events_for(_clients[pid], tick)
+
 	if full.is_empty():
 		return
 
-	# host 自己不需要收包: 它就是这个世界的作者
 	for pid in _clients.keys():
 		var c: ClientState = _clients[pid]
 		var bytes := _encode_for(c, tick, full)
@@ -347,6 +401,18 @@ func _handle_hello(peer_id: int, data: PackedByteArray) -> void:
 		if spawned is int:
 			c.net_entity = int(spawned)
 	_clients[peer_id] = c
+
+	# 新客户端必须收到"当前世界里所有已有实体"的生成事件。
+	# 否则它只知道加入之后新生成的实体, 加入前就存在的敌人/子弹永远不会出现,
+	# 而且之后这些实体被销毁时还会发 DESPAWN —— 客户端收到一个它从没生成过的 id。
+	var tick := clock.current_tick
+	var full: Dictionary = _snapshot_history.get(tick, {})
+	for nid in full:
+		_push_event(peer_id, {
+			type = NetProtocol.EVT_SPAWN,
+			net_id = int(nid),
+			comps = full[nid],
+		})
 
 	_resend_welcome(peer_id, c)
 	client_joined.emit(peer_id)

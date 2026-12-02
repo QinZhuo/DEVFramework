@@ -34,6 +34,7 @@ static func tools() -> Array:
 			"schema": {"type": "object", "properties": {
 				"action": {"type": "string", "enum": ["start", "stop", "continue"], "description": "启动/停止/解除断点暂停"},
 				"scene": {"type": "string", "description": "action=start 时可选: 要运行的场景 res:// 或 uid:// 路径"},
+				"extra_args": {"type": "string", "description": "action=start 时可选。给了就**绕开编辑器**直接 spawn 独立进程并把这些参数传给游戏(空格分隔, 支持双引号), 例如 \"--role=host --port=47900\"。用于联机多开 —— 编辑器 F5 无法传参且一次只能跑一个游戏。这类进程没有调试线, 只能用它自己的 MCP 端点寻址: 启动后 list_instances 拿 label/端口, 再用 instance 参数单独 eval_code/take_screenshot/simulate_*。"},
 				"game_token": MCPToolContract.token_arg("game_control(action=start)"),
 				"actor": MCPToolContract.actor_arg(),
 				"force": MCPToolContract.force_arg("确认要停掉/重启别人启动的调试游戏实例"),

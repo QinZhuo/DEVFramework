@@ -47,6 +47,14 @@ const _PROXY_RESPONSE_MARGIN_MS := 10000
 ## ------- 运行时服务器(导出包/独立运行)配置 -------
 const SETTING_RUNTIME_ENABLED := "dev_framework/mcp/runtime_enabled"
 
+## ------- 开发期游戏进程的独立 MCP 端点(多客户端联机调试) -------
+## 游戏进程**总是**开一个自己的 HTTP 端口并注册到多实例中枢, 于是每个联机客户端都是
+## 一个可单独寻址的 MCP 实例 —— 用 instance 参数就能分别 eval_code / take_screenshot /
+## simulate_* 到指定的那一个。端口由内核分配(不占中枢/编辑器端口)。
+##
+## 为什么必须绕开编辑器: EditorInterface 只有单实例 API(play_custom_scene 等),
+## 调试线也是 1 对 1 绑定。真正能"多开"的路径只有自己 spawn 进程 + 各自开端口。
+
 ## ------- 项目侧 provider(项目自定义 MCP 工具域) -------
 const SETTING_PROVIDERS := "dev_framework/mcp/providers"
 
@@ -175,6 +183,8 @@ var _provider_instructions: Array[String] = []
 ## ------- 多实例中枢状态(仅编辑器进程, 见 MCPInstanceHub) -------
 var _hub: Variant = null
 var _hub_enabled := false
+## 本实例被限定为"只做成员"(游戏进程端点): 不抢中枢端口, 也不接管。
+var _hub_only_member := false
 var _hub_port := DEFAULT_HUB_PORT
 ## 上一次心跳的时刻(ms)与防重入标志(一次心跳会连续 await 多个 HTTP 往返,
 ## 而 _process 每帧都调 _hub_tick)。
@@ -219,6 +229,9 @@ func _ready() -> void:
 		# 通知编辑器侧桥接已就绪; 必须判 is_active —— 没有调试器时 send_message 会报错。
 		if EngineDebugger.is_active():
 			EngineDebugger.send_message(DEBUGGER_PREFIX + ":ready", [])
+		# 联机调试: 本游戏进程额外开自己的端口并注册到中枢,
+		# 成为可被 instance 参数单独寻址的 MCP 实例。调试线(1 对 1)保持原样不动。
+		_start_game_endpoint()
 	# (2) 导出包/独立运行: 注册共享域 + 游戏操作工具(不含 eval), 勾选时复用同一端口开服。
 	elif bool(ProjectSettings.get_setting(SETTING_RUNTIME_ENABLED, false)):
 		_register_runtime_domains()
@@ -448,7 +461,7 @@ func _project_overrides_setting(setting_key: String) -> bool:
 	return false
 
 
-func _start_hub_mode() -> void:
+func _start_hub_mode(allow_hub := true) -> void:
 	if _hub == null:
 		_hub = _mod(HUB_SCRIPT).new()
 	_hub_enabled = true
@@ -461,9 +474,14 @@ func _start_hub_mode() -> void:
 	var instance_id: String = str(_hub.make_instance_id(project_name, project_path))
 	var uid := "%s#%d" % [instance_id, OS.get_process_id()]
 	_hub.set_self(uid, instance_id, project_name, project_path)
+	# 角色与别名: 同项目多开时 instance_id 会撞, 用户需要能"按名字点人"。
+	# 编辑器固定叫 editor; 游戏进程从命令行 --mcp-label=<name> 取(联机时传 host/client1…)。
+	_hub.own_role = "editor" if Engine.is_editor_hint() else "game"
+	_hub.own_label = _resolve_own_label()
 
-	# (2) 抢中枢端口
-	var err := _start(_hub_port)
+	# (2) 抢中枢端口。allow_hub=false 时直接跳到退让分支: 游戏进程一律只做成员,
+	# 否则它可能抢在编辑器前面成为中枢, 一关游戏编辑器就得等心跳超时才能接管。
+	var err := _start(_hub_port) if allow_hub else ERR_BUSY
 	if err == OK:
 		_hub.set_hub_mode(true)
 		_hub.set_self_port(listening_port())
@@ -475,6 +493,15 @@ func _start_hub_mode() -> void:
 	if err != OK:
 		printerr("MCPDevServer: 无法监听任何端口(中枢端口 %d 被占且临时端口也失败, 错误码 %d)。AI 助手将无法连接本实例。" % [_hub_port, err])
 		return
+	# 只做成员: 游戏进程不参与中枢接管, 否则关掉游戏会让编辑器在心跳超时前拿不到中枢。
+	if not allow_hub:
+		_hub_only_member = true
+		_hub.set_hub_mode(false)
+		_hub.set_self_port(listening_port())
+		_owner = self
+		LogTool.log("MCP", "联机调试: 本游戏进程作为成员端点监听 %d, 即将登记到中枢" % listening_port())
+		_hub_last_beat = 0
+		return
 	_hub.set_hub_mode(false)
 	_hub.set_self_port(listening_port())
 	_owner = self
@@ -482,6 +509,21 @@ func _start_hub_mode() -> void:
 	LogTool.log("MCP", "MCP 多实例: 中枢端口 %d 已被占用, 本实例退让到临时端口 %d, 即将尝试登记到中枢" % [_hub_port, listening_port()])
 	# 首次登记立刻做一次, 否则刚打开的项目最多 4 秒内不出现在中枢清单里。
 	_hub_last_beat = 0
+
+
+## 本实例的别名: 命令行 --mcp-label=<name> 优先, 否则按角色给个默认值。
+## 联机调试时每个游戏进程传不同的 label(host / client1 …), 之后就能用 instance="client1"
+## 直接点到那一客户端 —— 不必手抄每次都会变的 #pid。
+func _resolve_own_label() -> String:
+	for a in OS.get_cmdline_user_args():
+		var s := str(a)
+		if s.begins_with("--mcp-label="):
+			return s.substr(12).strip_edges()
+	for a in OS.get_cmdline_args():
+		var s2 := str(a)
+		if s2.begins_with("--mcp-label="):
+			return s2.substr(12).strip_edges()
+	return "editor" if Engine.is_editor_hint() else "game"
 
 
 ## 中枢心跳(_process 里按周期调用)。
@@ -521,6 +563,11 @@ func _hub_tick() -> void:
 	_hub.registered = false
 	_hub.fail_streak += 1
 	if _hub.fail_streak < 3:
+		return
+	# 只做成员的实例(游戏进程端点)永不接管: 它一关掉, 编辑器就得等心跳超时才拿回中枢。
+	if _hub_only_member:
+		if _hub.fail_streak == 3:
+			LogTool.log("MCP", "联机调试: 中枢暂时不可达, 本游戏进程保持成员模式等待(不接管中枢)")
 		return
 	# 中枢可能已退出: 尝试接管。不重置 fail_streak —— 抢不到就继续等。
 	if _take_over_hub():
@@ -923,6 +970,33 @@ func _start(port: int = -1) -> Error:
 		return err
 	_http.request_received.connect(_on_request)
 	return OK
+
+
+## 联机调试: 让**开发期的游戏进程**也能被单独寻址。
+##
+## 背景: 编辑器 F5 起的游戏进程走 EngineDebugger 调试线, 那条线是与编辑器 1 对 1 绑定的,
+## 而且 EditorInterface 只有单实例 API(play_custom_scene 等), 编辑器本身开不了第二个游戏。
+## 所以多客户端联机调试只能走"自己 spawn 进程 + 各自开端口"。
+##
+## 本函数做两件事:
+##   1. 用内核分配的空闲端口开一个自己的 HTTP 端点(不与中枢/编辑器抢端口);
+##   2. 把自己注册进多实例中枢 —— 于是 list_instances 能看到它, 用 instance 参数就能
+##      把 eval_code / take_screenshot / simulate_* 精确打到这一客户端。
+##
+## 调试线工具(editor 转发过来的 _call_runtime_proxy)不受影响, 两条路并存。
+func _start_game_endpoint() -> void:
+	# 中枢注册是"成为 MCP 实例"的前提: 没有中枢就没有 list_instances 条目,
+	# 127.0.0.1:<随机端口> 也没法被 instance 参数解析出来。故未启用中枢时直接放弃。
+	if not bool(ProjectSettings.get_setting(SETTING_HUB, true)):
+		LogTool.log("MCP", "游戏端点已跳过: 需要同时启用 dev_framework/mcp/hub")
+		return
+	# 直接交给 _start_hub_mode(allow_hub=false): 只做成员端点, 不抢中枢、不接管。
+	# 不要在这里先 _start() 一次 —— 那会建出两个 MCPTcpHttpServer, 前一个的监听套接字就漏了。
+	_start_hub_mode(false)
+	if _http == null:
+		printerr("[MCP] 游戏进程端点监听失败; 联机调试工具不可用, 游戏照常运行")
+		return
+	LogTool.log("MCP", "游戏端点已就绪: 本游戏进程是独立 MCP 实例, 端口 %d" % listening_port())
 
 
 ## ------- 工具注册 -------

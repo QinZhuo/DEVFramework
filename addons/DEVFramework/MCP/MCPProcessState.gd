@@ -22,3 +22,7 @@ static var project_baseline := ""
 ## 谁起的游戏进程 / 起它时签发的 token(证明"停止请求来自启动方")
 static var game_owner := ""
 static var game_token := ""
+
+## 本会话 spawn 出来的独立游戏进程 pid(联机多客户端)。
+## 与 F5 起的那个不同: 它们没有调试线, 停要靠 OS.kill(pid), 故必须记下来才能收尾。
+static var spawned_game_pids: Array[int] = []

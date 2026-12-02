@@ -81,7 +81,7 @@ NetTool.join("76561197960287930", 0)             # Steam 按 SteamID64
 
 ## 冒烟场景
 
-两个场景都可手动双开(一个 host 一个 client), 也可命令行驱动:
+三个场景都可手动双开(一个 host 一个 client), 也可命令行驱动:
 
 ```bash
 # 最小演示(纯逻辑, 圆点移动)
@@ -91,16 +91,52 @@ godot --path . res://Scenes/Net/NetSmoke.tscn -- --role=client --port=47777
 # 真实 ECS 演示(WASD 移动, 走 ECSWorld + NetSchema)
 godot --path . res://Scenes/Net/NetEcsDemo.tscn -- --role=host --port=47800
 godot --path . res://Scenes/Net/NetEcsDemo.tscn -- --role=client --port=47800 --address=127.0.0.1
+
+# 联机射击小游戏(子弹/敌人/拾取/伤害/计分/回溯) —— 真实场景验证
+godot --path . res://Scenes/Net/NetShooter.tscn -- --role=host --port=47900
+godot --path . res://Scenes/Net/NetShooter.tscn -- --role=client --port=47900 --address=127.0.0.1
 ```
 
-`NetEcsDemo` 是"接进真项目"的参考实现: 权威状态存在 `ECSWorld` 里, `NetSchema` 声明
-`ECSDemoMoveComponent` 的 `pos`/`vel` 上网, netId 通过 `NetEntityRegistry` 映射到 ECS 实体,
-表现层只读不写。
+**`NetShooter` 是用来验证"真实情况"的**: 它包含高频生成销毁的子弹、敌人 AI、拾取物、
+伤害与计分、回溯命中 —— 基本覆盖了一个真实小游戏会遇到的全部网络同步难点。
+HUD 直接显示 RTT、预测滞后 tick 数、待确认输入数、下行带宽。
+
+## 用 MCP 做多客户端联机调试
+
+`EditorInterface` 只有单实例 API(`play_custom_scene` 等), 编辑器一次只能跑一个游戏,
+而且 F5 不接受命令行参数 —— 所以联机调试要绕开编辑器自己 spawn 进程。
+
+开发期游戏进程**总是**会开一个自己的 MCP 端口并注册到多实例中枢, 于是每个联机客户端
+都是一个可单独寻址的实例。`game_control(action="start", extra_args=...)` 会绕开编辑器
+直接拉起进程并把参数传进去:
+
+```python
+# 起 host 和 client, 各带一个 label
+game_control(action="start", scene="res://Scenes/Net/NetShooter.tscn",
+             extra_args="--role=host --port=48040 --mcp-label=hostY")
+game_control(action="start", scene="res://Scenes/Net/NetShooter.tscn",
+             extra_args="--role=client --port=48040 --address=127.0.0.1 --mcp-label=clientY")
+
+# 之后按 label 直接寻址(不必手抄每次会变的 #pid)
+eval_code(process="game", instance="hostY",   code="...")
+eval_code(process="game", instance="clientY", code="...")
+take_screenshot(instance="clientY")
+```
+
+`list_instances` 会显示每个实例的 `label` 和 `role`(`editor` / `game`)。
+
+注意事项:
+
+- 这类进程**没有 EngineDebugger 调试线**, 只能用 `instance` 参数寻址;
+  `process=game` 的隐式转发只对 F5 起的那个进程有效。
+- 它们**只做成员不抢中枢** —— 否则关掉游戏会让编辑器等心跳超时才拿回中枢。
+- `game_control(action="stop")` 会回收所有 spawn 出来的进程, 不会留下孤儿端口。
+- 同一项目多开时 `instance_id` 会重复, **必须用 label 或 uid(带 `#pid`)** 选中目标。
 
 ## 测试
 
 ```bash
-run_tests process=editor script=test_net_     # 40 项联机用例
+run_tests process=editor script=test_net_     # 49 项联机用例
 ```
 
 | 文件 | 覆盖 |
@@ -113,6 +149,50 @@ run_tests process=editor script=test_net_     # 40 项联机用例
 | `test_net_discovery.gd` | 局域网探测/应答协议、房间去重与超时清理 |
 | `test_net_steam.gd` | 无 Steam 时优雅降级、SteamID 解析、NetTool 自动回落 |
 | `test_net_ecs.gd` | 真实 ECSWorld 快照收集、编解码、netId 稳定性、全链路移动同步 |
+| `test_net_shooter.gd` | **真实小游戏 + 网络灾难**: 见下 |
+
+### 射手小游戏的网络灾难测试
+
+`test_net_shooter.gd` 验证的是"游戏在烂网络下还对不对", 而不只是"协议实现对不对":
+
+| 用例 | 验证什么 |
+|---|---|
+| 长时间稳定运行 | 600 帧后实体不泄漏、子弹数量有界、tick 不漂移 |
+| 子弹无幽灵 | 高频生灭的子弹不会在客户端留下永远不消失的实体 |
+| 30% 丢包 | 连接不断、世界继续演进、客户端仍能收到状态 |
+| 250ms 延迟 + 抖动 | 预测领先有界(< 120 tick), 自己的角色不被纠偏抹掉 |
+| 带宽经济 | 实测: 全量 533 字节 vs 单实体差分 17 字节(**31 倍压缩**) |
+| 4 客户端并发 | 每人拿到各自差分、netId 不冲突、各自角色都在服务端存在 |
+| 中途加入 | 新玩家能看到完整世界(关键帧+生成事件兜底) |
+| 击杀事件可靠 | 25% 丢包下客户端仍收到击杀播报 |
+| 齐射后收敛 | 一次大量生成子弹后, 客户端实体集合收敛到服务端 |
+
+## 已知的 GDScript 陷阱(写测试时踩过)
+
+**lambda 对局部变量是值捕获。** 用 `var n := 0` 配 `func(): n += 1` 是无效的 ——
+闭包改的是副本, 外层永远读到 0。跨闭包累积必须用 `Array` / `Dictionary` 这类引用类型。
+这个坑让一条测试假失败了十几轮, 而框架本身一直是好的。
+
+## 时钟漂移(实测踩过, 已修)
+
+客户端只在 WELCOME 时把本地时钟对齐一次, 之后靠 `NetClock` 按固定步长自己推进。
+**两个进程的实际帧率总有微小差异, 这点差异会持续累积**: 实测双方跑几分钟后,
+客户端超前服务端 **348 tick**(约 5.8 秒), 待确认输入堆到 121 个, HUD 显示"预测滞后 120 tick"。
+看起来像网络问题, 其实是时钟漂移。
+
+修法在 `NetClock.steer_to()`: 让本地 tick 收敛到 `服务端最新 tick + input_lead_ticks`。
+
+- 偏差 ≤ 1 tick: 不干预, `time_scale` 复位 1.0
+- 偏差较小: 调 `time_scale`(上限 ±5%)慢慢追, 玩家察觉不到
+- 偏差 > 30 tick: 直接 `set_tick` 对齐 —— 已经差出几秒了, 再慢慢追等于一直玩"几秒前"的世界
+
+**绝不倒退 `current_tick`**: 那会让已预测的状态凭空回退, 表现为角色瞬移。
+
+`test_net_core.gd` 里有两条用例守着它(`test_clock_steer_bounds_drift` 验证四条边界,
+`test_client_clock_stays_lead_bounded` 跑 1200 帧确认 lag 稳定在 `input_lead_ticks` 附近)。
+
+> 写这类用例时注意: 快照必须用**真实组件**。用空 schema 时编码结果是空的, 客户端收不到快照,
+> 时钟根本不会漂移 —— 那条用例会变成恒真。我第一次就是这么写的, 实测 `lag=1202` 才暴露出来。
 
 ## 接 Steam 的现状
 

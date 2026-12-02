@@ -26,11 +26,15 @@ static var _transport_kind := Transport.ENET
 
 ## 生命周期回调(供上层挂接)
 static var on_tick: Callable = Callable()
+## 每 tick 调恰好一次(在 on_tick 全部应用完之后), 世界的统一演化放这里
+static var on_world_tick: Callable = Callable()
 static var on_collect_snapshot: Callable = Callable()
 static var on_spawn_player: Callable = Callable()
 static var on_predict: Callable = Callable()
 static var on_apply_snapshot: Callable = Callable()
 static var on_interpolate: Callable = Callable()
+## 每 tick 需要记录哪些实体的位置(供命中判定回溯): func() -> {net_id: Vector2}
+static var on_collect_positions: Callable = Callable()
 static var sample_input: Callable = Callable()
 
 
@@ -50,6 +54,9 @@ static func host(port: int = 47777, max_players: int = 10,
 	_server.on_tick = func(bits: int, player_id: int, tick: int) -> void:
 		if on_tick.is_valid():
 			on_tick.call(bits, player_id, tick)
+	_server.on_world_tick = func(tick: int) -> void:
+		if on_world_tick.is_valid():
+			on_world_tick.call(tick)
 	_server.on_collect_snapshot = func() -> Dictionary:
 		return on_collect_snapshot.call() if on_collect_snapshot.is_valid() else {}
 	_server.on_spawn_player = func(net_entity: int, player_id: int):
@@ -57,6 +64,13 @@ static func host(port: int = 47777, max_players: int = 10,
 			# 必须把上层返回的 netId 透传出去, 服务端要拿它告诉客户端"你的角色是哪个"
 			return on_spawn_player.call(net_entity, player_id)
 		return 0
+
+	# 回溯命中判定需要位置历史; 上层给了采集钩子就自动开
+	if on_collect_positions.is_valid():
+		if _server.lag_compensation == null:
+			_server.lag_compensation = NetLagCompensation.new()
+		_server.on_collect_positions = func() -> Dictionary:
+			return on_collect_positions.call()
 
 	var err := _server.start(port, max_players)
 	if err != OK:
@@ -222,9 +236,11 @@ static func reset() -> void:
 	shutdown()
 	_schema = null
 	on_tick = Callable()
+	on_world_tick = Callable()
 	on_collect_snapshot = Callable()
 	on_spawn_player = Callable()
 	on_predict = Callable()
 	on_apply_snapshot = Callable()
 	on_interpolate = Callable()
+	on_collect_positions = Callable()
 	sample_input = Callable()

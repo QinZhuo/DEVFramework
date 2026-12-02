@@ -50,6 +50,11 @@ var own_name := ""
 var own_project_path := ""
 ## 本实例的 MCP 端口(中枢=固定端口, 成员=系统分配的临时端口)
 var own_port := 0
+## 用户可读别名(联机时按角色命名: host / client1 / client2), 供 instance 参数直接选中。
+## 唯一性不做强校验 —— 撞名时 resolve 会报"有歧义", 与 uid 的现有行为一致。
+var own_label := ""
+## 本实例角色: "editor" / "game" / ""(未知)。list_instances 用它区分编辑器与游戏进程。
+var own_role := ""
 
 ## 本进程是否持有固定端口(= 中枢)
 var hub_mode := false
@@ -148,6 +153,8 @@ func register_payload() -> Dictionary:
 		"project_path": own_project_path,
 		"port": own_port,
 		"pid": OS.get_process_id(),
+		"label": own_label,
+		"role": own_role,
 	}
 
 
@@ -159,6 +166,10 @@ func _make_entry(uid: String, instance_id: String, project_name: String, project
 		"project_path": project_path,
 		"port": int(port),
 		"is_self": is_self,
+		# 同一项目多开(联机调试)时 instance_id 会重复, 光靠它选不中目标。
+		# label 是用户可读且可为空的别名, 由调用方经 instance 参数直接指定。
+		"label": own_label,
+		"role": own_role,
 		"last_seen": Time.get_ticks_msec(),
 		# 首次登记时间: 崩溃时用它算 uptime —— "启动 3 秒就崩"和"跑了 9 小时才崩"是两类问题
 		"first_seen": Time.get_ticks_msec(),
@@ -184,6 +195,8 @@ func upsert(data: Dictionary) -> void:
 		false)
 	if not prev.is_empty():
 		e["first_seen"] = int(prev.get("first_seen", e["first_seen"]))   # 保留首次登记时间
+	e["label"] = str(data.get("label", "")).strip_edges()
+	e["role"] = str(data.get("role", "")).strip_edges()
 	members[uid] = e
 
 
@@ -410,6 +423,17 @@ func resolve(query: String) -> Dictionary:
 				exact.append(members[uid])
 	if exact.size() == 1:
 		return exact[0]
+	# label: 同项目多开时 instance_id 撞在一起, label 是唯一能"按名字点人"的东西。
+	# 放在 instance_id 之后、前缀匹配之前 —— label 是显式命名, 应当比模糊前缀更可信。
+	var by_label: Array = []
+	for uid in members:
+		var lb := str(members[uid].get("label", "")).strip_edges()
+		if not lb.is_empty() and lb.to_lower() == ql:
+			by_label.append(members[uid])
+	if by_label.size() == 1:
+		return by_label[0]
+	if by_label.size() > 1:
+		return {}
 	if exact.size() > 1:
 		return {}
 	var hits: Array = []

@@ -1,5 +1,7 @@
 extends TestCase
 
+const MoveComp := preload("res://Scripts/Entity/ECS/ECSDemoMoveComponent.gd")
+
 ## 固定时钟 / netId 注册表 / 回溯命中判定 —— 这三块是联机的"地基配件"。
 ##
 ## 尤其是时钟: 变步长驱动是联机最常见的隐形杀手, 必须能证明它是定步长的。
@@ -135,3 +137,76 @@ func test_lagcomp_hit_regression() -> void:
 	# 用最新状态(tick 119, 目标在 x=190, 已在射手右侧) -> 应打空
 	assert_eq(lc.resolve_hits([target], left_shot, 119).size(), 0,
 		"按最新位置判定应打空 —— 这正是回溯要纠正的偏差")
+
+func test_clock_steer_bounds_drift() -> void:
+	# 客户端只在 WELCOME 时对齐一次, 之后两个进程各按自己的帧率推进 ——
+	# 这点差异会持续累积。实测跑几分钟后客户端超前服务端 348 tick, 待确认输入堆到 121 个。
+	# steer_to 负责把它拉回来, 这里验证它的四条边界。
+	var c := NetClock.new()
+
+	# 1) 小偏差: 靠 time_scale 慢慢追, 不能跳
+	c.set_tick(1000)
+	c.steer_to(1010)
+	assert_eq(c.current_tick, 1000, "小偏差不该直接跳 tick")
+	assert_true(c.time_scale > 1.0, "落后时 time_scale 应 >1 以加速追赶")
+	assert_true(c.time_scale <= 1.05, "加速幅度必须有上限, 否则节奏会突变")
+
+	# 2) 已在容差内: 恢复正常速度(长期偏离 1.0 会让游戏节奏异常)
+	c.steer_to(1001)
+	assert_approx(c.time_scale, 1.0, "回到容差内应恢复 time_scale=1.0")
+
+	# 3) 大偏差: 直接对齐。差出几秒了还慢慢追, 等于一直在玩"几秒前"的世界
+	c.set_tick(1000)
+	c.steer_to(1400)
+	assert_eq(c.current_tick, 1400, "大偏差应直接对齐")
+	assert_approx(c.time_scale, 1.0, "对齐后 time_scale 应复位")
+
+	# 4) 超前(目标比本地小)时不该倒退 tick, 只能减速
+	c.set_tick(1000)
+	c.steer_to(990)
+	assert_true(c.current_tick >= 1000, "绝不能倒退 tick —— 那会让已预测状态凭空回退")
+	assert_true(c.time_scale < 1.0, "超前时应减速")
+
+
+func test_client_clock_stays_lead_bounded() -> void:
+	# 端到端: 客户端长时间运行后, 本地 tick 应稳定领先服务端 input_lead_ticks 附近,
+	# 而不是无限增长。这条用例守住"lag_ticks 随时间爆掉"这个真实回归。
+	# 必须用**真实组件**, 否则快照编码出来是空的, 客户端根本收不到快照,
+	# 时钟不会漂移 —— 那样这条用例就变成了恒真(实测 lag=1202 就是这么暴露的)。
+	var schema := NetSchema.new()
+	schema.register(MoveComp, {&"pos": NetSchema.T_VECTOR2})
+	var hub := NetHub.new()
+	var srv_tr := LoopbackTransport.new()
+	var srv_net := hub.register(srv_tr)
+	hub.set_server(srv_net)
+
+	var srv := NetServer.new(srv_tr, schema, NetEntityRegistry.new(), NetClock.new())
+	var spin := {"t": 0}
+	srv.on_collect_snapshot = func() -> Dictionary:
+		spin["t"] = int(spin["t"]) + 1
+		# 位置随 tick 变化, 保证每帧都有差分要发
+		return {1: {&"ECSDemoMoveComponent": {&"pos": Vector2(float(spin["t"]), 0.0)}}}
+
+	var c_tr := LoopbackTransport.new()
+	var net := hub.register(c_tr)
+	var cli := NetClient.new(c_tr, schema, NetEntityRegistry.new(), NetClock.new())
+	hub.bind_peer(2, net)
+	c_tr.set_local_id(2)
+	srv_tr.add_peer(2)
+
+	srv.start(0, 8)
+	cli.connect_to("", 0, "c")
+	# 跑足够久: 漂移随时间累积, 短跑测不出来
+	for _i in 1200:
+		hub.step_frame(16.0)
+		srv.update(1.0 / 60.0)
+		cli.update(1.0 / 60.0)
+
+	assert_eq(cli.state, NetClient.STATE_CONNECTED, "客户端未连接")
+	var lag := cli.clock.current_tick - cli.last_received_tick
+	# 正常应在 input_lead_ticks 附近; 给网络抖动留余量, 但必须远小于"爆掉"的量级
+	assert_true(lag <= 30,
+		"时钟漂移失控: 本地超前服务端 %d tick(应稳定在 %d 附近) —— steer_to 没生效?" % [lag, cli.input_lead_ticks])
+	assert_true(lag >= -30, "本地反而落后服务端 %d tick" % lag)
+	assert_true(cli.clock.time_scale >= 0.9 and cli.clock.time_scale <= 1.1,
+		"time_scale 超出合理范围: %f" % cli.clock.time_scale)
