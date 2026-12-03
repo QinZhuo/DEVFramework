@@ -14,13 +14,18 @@ extends StaticBody3D
 ##     └── HoodPanel (MeshInstance3D)
 ##         └── AutoCollision3D   ← position (0,0,0)，source 指向 HoodPanel
 ##
-## 尺寸不手填：一律由 source 的网格算。需要「只包住下半截」这类裁剪，用 fit_to()，
+## 形状一律由 Godot 内置 API 从网格算出（没有任何自研几何算法）：
+##   · CONVEX  → `Mesh.create_convex_shape()`（Quickhull）
+##   · TRIMESH → `Mesh.create_trimesh_shape()`
+##   · BOX     → `BoxShape3D`，尺寸取 `MeshInstance3D.get_aabb()`
+##
+## 尺寸不手填。需要「只包住下半截」这类裁剪用 `fit_to()`，
 ## 那仍然是对几何取子区间，而不是另编一个数字。
 
 enum Shape {
-	BOX,      ## 单盒（AABB）：最快，适合整件就是个方块的交互体
 	CONVEX,   ## 凸包（create_convex_shape）：跟随旋转，适合会被射线打中的中小件
 	TRIMESH,  ## 三角网（create_trimesh_shape）：精确贴凹形，仅限不会移动的物体
+	BOX,      ## 单盒（AABB）：最快，适合整件就是个方块的交互体
 }
 
 ## 生成形状的网格来源。留空则用父节点（要求父节点是 MeshInstance3D）。
@@ -29,7 +34,7 @@ enum Shape {
 		source = value
 		_rebuild.call_deferred()
 
-@export var shape_mode: Shape = Shape.BOX:
+@export var shape_mode: Shape = Shape.CONVEX:
 	set(value):
 		shape_mode = value
 		_rebuild.call_deferred()
@@ -47,6 +52,16 @@ enum Shape {
 		min_world_size = maxf(0.0, value)
 		_rebuild.call_deferred()
 
+## 总开关：关掉就完全不建碰撞形状（`_ready` 也不会补建）。
+## 对应"这件道具只要看得见、不要挡人"的场景（纯装饰、可穿过的植被等）。
+@export var collision_enabled := true:
+	set(value):
+		collision_enabled = value
+		if not value:
+			_clear()
+		else:
+			_rebuild.call_deferred()
+
 ## 只包住网格的一个子区间（**网格自身坐标系**的 AABB）。全零 = 整个网格。
 @export var clip: AABB = AABB():
 	set(value):
@@ -58,11 +73,13 @@ var has_clip := false
 
 ## 碰撞层 / 掩码：**直接用 StaticBody3D 自带的 collision_layer / collision_mask**
 ## （它们是 CollisionObject3D 的内置属性，不能在本类里重新声明，
-## 否则 GDScript 会报 "Member redefined"）。需要改就在检查器里改本节点的这两项。
+## 否则 GDScript 会报 "Member redefined"）。
 
-## 形状子节点的名字。Interactable 需要它叫 "Hitbox"（项目里多处按这个名字取盒），
-## 纯物理件保持 "AutoShape"。
+## 形状子节点的名字。Interactable 需要它叫 "Hitbox"（项目里多处按这个名字取盒）。
 var shape_node_name := "AutoShape"
+
+## 未入树时请求过重建（_ready 会补上）。
+var _pending_build := false
 
 var _shape_node: CollisionShape3D
 
@@ -75,8 +92,18 @@ func _ready() -> void:
 	_rebuild()
 
 
+## **同步**构建形状（不依赖 _ready 时序）。
+##
+## 装配代码在 add_child() 之后往往立刻就要用碰撞体（测试断言、瞄准、距离判定），
+## 而 `_ready` 要到帧末才跑。调一次它就能马上拿到形状。
+func build() -> void:
+	if source == null:
+		source = _parent_mesh()
+	_rebuild()
+
+
 ## 绑定来源网格并重建。
-func setup(mesh_source: MeshInstance3D, mode: Shape = Shape.BOX, p_margin := 0.0) -> void:
+func setup(mesh_source: MeshInstance3D, mode: Shape = Shape.CONVEX, p_margin := 0.0) -> void:
 	source = mesh_source
 	shape_mode = mode
 	margin = p_margin
@@ -98,18 +125,44 @@ func shape_node() -> CollisionShape3D:
 func local_bounds() -> AABB:
 	if _shape_node == null or _shape_node.shape == null:
 		return AABB()
-	if _shape_node.shape is BoxShape3D:
-		var s := (_shape_node.shape as BoxShape3D).size
-		return AABB(_shape_node.position - s * 0.5, s)
-	if _shape_node.shape is ConvexPolygonShape3D:
-		var pts := (_shape_node.shape as ConvexPolygonShape3D).get_points()
-		if pts.is_empty():
-			return AABB()
-		var box := AABB(pts[0], Vector3.ZERO)
-		for p in pts:
-			box = box.expand(p)
-		return AABB(box.position + _shape_node.position, box.size)
+	var bb := shape_local_bounds(_shape_node.shape)
+	if bb.size == Vector3.ZERO:
+		return AABB()
+	return AABB(bb.position + _shape_node.position, bb.size)
+
+
+## 任意碰撞形状自身的局部包围盒（方盒 / 凸包 / 凹面 / 球 / 胶囊）。
+##
+## 读取方（瞄准点、视觉半径、替身尺寸）只该问"这块体积有多大、中心在哪"，
+## 不该关心它是由哪种形状实现的。以前两处只认 BoxShape3D，凸包一律退回原点，
+## 于是"命中体与模型对得上、准星却指不上"。
+static func shape_local_bounds(shape: Shape3D) -> AABB:
+	if shape == null:
+		return AABB()
+	if shape is BoxShape3D:
+		var s := (shape as BoxShape3D).size
+		return AABB(-s * 0.5, s)
+	if shape is ConvexPolygonShape3D:
+		return _points_bounds((shape as ConvexPolygonShape3D).get_points())
+	if shape is ConcavePolygonShape3D:
+		return _points_bounds((shape as ConcavePolygonShape3D).get_faces())
+	if shape is SphereShape3D:
+		var r := (shape as SphereShape3D).radius
+		return AABB(Vector3(-r, -r, -r), Vector3(r * 2.0, r * 2.0, r * 2.0))
+	if shape is CapsuleShape3D:
+		var cap := shape as CapsuleShape3D
+		return AABB(Vector3(-cap.radius, -cap.height * 0.5, -cap.radius),
+				Vector3(cap.radius * 2.0, cap.height, cap.radius * 2.0))
 	return AABB()
+
+
+static func _points_bounds(points: PackedVector3Array) -> AABB:
+	if points.is_empty():
+		return AABB()
+	var box := AABB(points[0], Vector3.ZERO)
+	for p in points:
+		box = box.expand(p)
+	return box
 
 
 # ---------------------------------------------------------------- 内部
@@ -128,24 +181,32 @@ func _clipped_aabb(mi: MeshInstance3D) -> AABB:
 	var bb := mi.get_aabb()
 	if has_clip:
 		var hit := bb.intersection(clip)
-		if hit.size != Vector3.ZERO:
-			bb = hit
-		else:
-			bb = clip
+		bb = hit if hit.size != Vector3.ZERO else clip
 	return bb
 
 
 func _rebuild() -> void:
-	if not is_inside_tree():
+	if not collision_enabled:
+		_clear()
 		return
+	if not is_inside_tree():
+		# 还没入树：记一笔，等 _ready 再建。
+		# （装配代码常见 add_child 之前就 setup，静默跳过会让形状永远不存在）
+		_pending_build = true
+		return
+	_pending_build = false
 	var mi := _resolve_source()
 	if mi == null or mi.mesh == null:
 		_clear()
 		return
 	if _shape_node == null:
-		_shape_node = CollisionShape3D.new()
-		_shape_node.name = shape_node_name
-		add_child(_shape_node)
+		# 已经有同名形状节点就用它：Interactable 会先自己建一个 "Hitbox"（形状由
+		# fit_hitbox_* 决定），这里再新建一个只会多出一个一模一样的兄弟节点。
+		var existing := get_node_or_null(NodePath(shape_node_name)) as CollisionShape3D
+		_shape_node = existing if existing != null else CollisionShape3D.new()
+		if existing == null:
+			_shape_node.name = shape_node_name
+			add_child(_shape_node)
 
 	var bb := _clipped_aabb(mi)
 	var shape: Shape3D = null
@@ -174,7 +235,7 @@ func _box_shape(bb: AABB) -> BoxShape3D:
 func _convex_shape(mi: MeshInstance3D, bb: AABB) -> Shape3D:
 	var cv := mi.mesh.create_convex_shape(true, true)
 	if cv == null or cv.get_points().is_empty():
-		return null
+		return _box_shape(bb)
 	var pts := cv.get_points()
 	if has_clip:
 		# 剔除区间外的顶点，把凸包收进子区间（单凸包不能真的"切"）
@@ -207,12 +268,12 @@ func _trimesh_shape(mi: MeshInstance3D, bb: AABB) -> Shape3D:
 		return _box_shape(bb)
 	var tri := mi.mesh.create_trimesh_shape()
 	if tri == null:
-		return null
+		return _box_shape(bb)
 	_shape_node.position = Vector3.ZERO
 	return tri
 
 
-## 把形状按世界尺寸下限等比撑开（只放大）。形状无关：盒 / 凸包 / 三角网同一判据。
+## 把形状按世界尺寸下限等比撑开（只放大）。形状无关：盒 / 凸包同一判据。
 func _apply_min_world_size() -> void:
 	if min_world_size <= 0.0 or _shape_node == null or _shape_node.shape == null:
 		return
@@ -222,22 +283,11 @@ func _apply_min_world_size() -> void:
 			maxf(cur.z, min_world_size))
 	if want.is_equal_approx(cur):
 		return
-	var grow := want / cur.max(Vector3.ONE * 0.0001)
-	_grow_shape(grow)
+	_grow_shape(want / cur.max(Vector3.ONE * 0.0001))
 
 
 func _shape_local_size() -> Vector3:
-	if _shape_node.shape is BoxShape3D:
-		return (_shape_node.shape as BoxShape3D).size
-	if _shape_node.shape is ConvexPolygonShape3D:
-		var pts := (_shape_node.shape as ConvexPolygonShape3D).get_points()
-		if pts.is_empty():
-			return Vector3.ZERO
-		var box := AABB(pts[0], Vector3.ZERO)
-		for p in pts:
-			box = box.expand(p)
-		return box.size
-	return Vector3.ZERO
+	return shape_local_bounds(_shape_node.shape).size
 
 
 func _grow_shape(grow: Vector3) -> void:
@@ -262,3 +312,6 @@ func _grow_shape(grow: Vector3) -> void:
 func _clear() -> void:
 	if _shape_node != null:
 		_shape_node.shape = null
+		# 空的 CollisionShape3D 留着没有意义，还会让"有没有碰撞"的判定变模糊
+		_shape_node.queue_free()
+		_shape_node = null
