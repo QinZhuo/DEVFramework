@@ -133,6 +133,9 @@ func _run_tests_child_sync(selector: String, inline: String, game_mode: bool, ti
 		"exit_code": int(raw.get("exit_code", -1)),
 		"timed_out": bool(raw.get("timed_out", false)),
 		"cancelled": bool(raw.get("cancelled", false)),
+			# 引擎退出阶段常有"对象泄漏/捕获未注册"之类清理告警, 会把子进程退出码顶成非零;
+			# 判定一律以报告为准, 这里只在两者矛盾时点明, 免得调用方把绿读成红。
+			"exit_code_note": ("引擎退出阶段有清理告警, 退出码 %d; 结果以 passed/failed 为准" % int(raw.get("exit_code", -1))) if int(raw.get("exit_code", -1)) != 0 and int(rep.get("failed", 0)) == 0 else "",
 		"elapsed_ms": int(raw.get("elapsed_ms", 0)),
 		"total": int(rep.get("total", 0)),
 		"passed": int(rep.get("passed", 0)),

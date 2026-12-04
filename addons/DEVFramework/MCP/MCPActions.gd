@@ -143,7 +143,7 @@ static func _handle_refresh_tools(args: Dictionary) -> Dictionary:
 		"audit": "pass" if issues.is_empty() else "fail",
 		"stale_leaves": stale,
 		"requires_restart": restart,
-		"message": "%s%s注册表%s: %d 个工具, %s, 指纹 %s。指纹跨次相同=表没变; list_changed 已推给订阅者, 没订阅的客户端要重连或等 ttlMs。",
+		"message": "%s%s注册表%s: %d 个工具, %s, 指纹 %s。指纹跨次相同=表没变; list_changed 已推给订阅者, 没订阅的客户端要重连或等 ttlMs。" % [stale_note, restart_note, did, count, audit_text, fp],
 	}
 	if not issues.is_empty():
 		payload["issues"] = issues
