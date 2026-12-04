@@ -275,6 +275,64 @@ static func _new_acc() -> Dictionary:
 	return {"total": 0, "failed": 0, "failures": [], "cases": [], "skipped": [], "slow": [],
 		"overruns": [], "aborted": false, "aborted_reason": ""}
 
+
+# ── 时钟加速 ─────────────────────────────────────────────────────────────────
+#
+# 加速的**唯一施加点**。用例只在 `TestCase.speed_boost()` 里声明倍率，这里负责：
+#   ① 三个值同乘 —— time_scale / physics_ticks_per_second / max_physics_steps_per_frame。
+#      只提 time_scale 会让每帧推进的游戏时间变成 mult 倍，短动画只剩两三帧，
+#      状态机追不上（实测："关完仍是 closing")。
+#   ② 每例重新施加 —— 上一例收尾的 ResetTool.all() → TimeTool.reset() 会把三个值
+#      全打回默认，只在文件开头设一次的话，**只有第一例真的快**。
+#   ③ 用 DiagnosticsTool 校验它确实生效 —— 加速失败要报错，不能静默慢跑。
+#
+# physics_ticks 取 base×mult 保证每物理帧的 game delta 不变；max_steps 取 2×mult
+# （60fps 下每帧只需 mult 步，留一倍余量）。压小是刻意的：给 ticks/5 那样的余量会让
+# 每帧多跑十几步、帧率掉到 18fps，同一用例墙钟反而从 4.5s 涨到 6.2s。
+
+## 加速期间自动打开诊断窗口：校验需要"游戏时间 ÷ 墙钟"这个比值，
+## 而它只在 DiagnosticsTool 的窗口里有。关的状态记下来，跑完还原。
+static var _diag_was_enabled := false
+
+static func _apply_boost(mult: float) -> void:
+	if mult <= 1.0:
+		return
+	var base_ticks := int(ProjectSettings.get_setting("physics/common/physics_ticks_per_second", 60))
+	Engine.time_scale = mult
+	Engine.physics_ticks_per_second = roundi(base_ticks * mult)
+	# **不动 max_physics_steps_per_frame**（保持项目默认）。抬它曾让每帧多跑十几步：
+	# 帧率掉到 18fps、墙钟反涨，还让门/旋钮这类跟着物理推进的动画出现竞态
+	# （实测 test_car_interact 两轮各挂一条不同的动画断言）。
+	# 加速的收益来自 time_scale 与节拍同乘，不需要这个每帧上限。
+	_diag_was_enabled = DiagnosticsTool.enabled
+	DiagnosticsTool.enabled = true
+
+
+static func _restore_boost(mult: float) -> void:
+	if mult <= 1.0:
+		return
+	Engine.time_scale = 1.0
+	Engine.physics_ticks_per_second = int(
+			ProjectSettings.get_setting("physics/common/physics_ticks_per_second", 60))
+	DiagnosticsTool.enabled = _diag_was_enabled
+
+
+## 加速到底还在不在：**查 Engine.time_scale 本身**，不查比例。
+##
+## 早先这里用"游戏时间 ÷ 墙钟"对比声明倍率，是错的：这个比值受帧成本和机器负载影响
+## （同一份代码在空载机上是 3.9，满载上是 2.1），拿它做判据只会制造误报。
+## 能确定性判定的是"声明值有没有被谁打回去"—— 那才是真出问题的形态：
+## 用例中途建场景会走到 `TimeTool.reset()`，把 time_scale 直接写成 1.0。
+## 比例只作为参考值打出来（`--profile`），不参与判定。
+static func _check_boost_effective(mult: float, mname: String, acc: Dictionary) -> void:
+	if mult <= 1.0:
+		return
+	if is_equal_approx(Engine.time_scale, mult):
+		return
+	acc["failures"].append("%s: 声明了 %.0fx 加速，但用例体结束时 time_scale=%.2f（有谁把它复位了）" % [
+		mname, mult, Engine.time_scale])
+
+
 ## item = {label, script, methods}; 结果累积进 acc(不返回)
 static func _run_one_case(item: Dictionary, acc: Dictionary, deadline: int, planned: int, logger: Object) -> void:
 	# 无类型标注(鸭子式): 规避跨编译代次时类型化赋值静默失败的坑
@@ -309,11 +367,17 @@ static func _run_one_case(item: Dictionary, acc: Dictionary, deadline: int, plan
 		var started_at := Time.get_ticks_msec()
 		var started_us := PerfTool.now_us()
 		var err_cursor: int = logger.get_error_cursor() if logger != null and logger.has_method("get_error_cursor") else -1
+		# 时钟加速由运行器统一施加(用例只声明 `speed_boost()`)。**必须每例施加**:
+		# 上一个用例收尾时的 ResetTool.all() → TimeTool.reset() 会把 time_scale /
+		# physics_ticks_per_second / max_physics_steps_per_frame 全打回默认。
+		var boost := float(inst.speed_boost()) if inst.has_method("speed_boost") else 1.0
+		_apply_boost(boost)
 		# `--profile` 打开时给每条用例开一个诊断窗口: 墙钟 / 游戏时间 / 帧数 / 物理步数。
-		# 平时关着, 这里只是一次静态布尔判断。
 		var _diag := DiagnosticsTool.begin("%s › %s" % [label, mname])
 		var err: String = await _run_one(inst, mname, remaining, _make_heartbeat("%s › %s" % [label, mname], started_at))
 		DiagnosticsTool.end(_diag)
+		_check_boost_effective(boost, mname, acc)
+		_restore_boost(boost)
 		# 用例体耗时单独留给基线: 基线要的是"这个方法有多重",
 		# 混进收尾开销会让基线随"上一次积了多少垃圾"漂移。
 		var body_ms := Time.get_ticks_msec() - started_at

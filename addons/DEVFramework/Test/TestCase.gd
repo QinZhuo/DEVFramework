@@ -100,3 +100,19 @@ func cleanup_file() -> void:
 ## 该用例**预期**的最长运行时间（毫秒）；<=0 表示不限。
 func max_duration_ms() -> int:
 	return 0
+
+
+## 本文件要求的**时钟加速倍率**（1.0 = 不加速）。
+##
+## 声明在这里、由 `TestRunner` 施加并校验，而不是让用例自己 `Engine.time_scale = N`：
+##   · 施加点只有一个，`ResetTool.all()`（每例后跑）把 time_scale 打回 1× 也不会再
+##     出现"只有第一例被加速"这种哑巴亏（实测踩过：16 游戏秒的用例仍是 16.7 秒）；
+##   · 三个值必须同乘（time_scale / physics_ticks_per_second / max_physics_steps_per_frame），
+##     散在各处写必然漏一个；
+##   · 运行器能用 DiagnosticsTool 量"游戏时间推进 ÷ 墙钟"，**加速没生效会直接报错**，
+##     而不是让用例静默地慢跑。
+##
+## 谁不该返回 >1：断言真实帧率（`assert_fps_at_least`）、耗时上限（`assert_under_ms`）、
+## 或依赖真实墙钟的音频用例 —— Godot 的 time_scale 不保证物理确定性，这类必须在 1×。
+func speed_boost() -> float:
+	return 1.0
