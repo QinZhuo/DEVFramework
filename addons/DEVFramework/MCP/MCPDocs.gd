@@ -238,7 +238,7 @@ const BUILTIN_CONV := """# 本 MCP 服务器的工具契约约定
   `call_node_method` / `undo`)支持可选 `scene`: 声明"我以为当前是哪个场景", 不符就回
   `error_category=conflict` 且**一个改动都不做**; `save(scope=scene)` 同理用 `path`。
 - 撤销历史按场景根取: 换了场景, Ctrl+Z 撤的是别人那个场景的栈。
-- 要真正并行(各自开场景/各自跑测试), 用**不同项目实例** + `use_instance` 路由。一个编辑器实例
+- 要真正并行(各自开场景/各自跑测试), 用**不同项目实例** + 每次调用显式传 `instance`。一个编辑器实例
   不可能同时编辑两个场景, 这是引擎约束, 工具层绕不过去。
 
 ## 整份写: 磁盘被外部改过就拒绝
@@ -277,7 +277,7 @@ const BUILTIN_CONV := """# 本 MCP 服务器的工具契约约定
 
 ## 多实例路由
 
-每个工具都有可选 `instance`(实例 id / 唯一前缀 / 端口号), 省略则用 `use_instance`
+每个工具都有可选 `instance`(实例 id / 唯一前缀 / 端口号), 省略则落到本实例
 设的默认目标、没设过就作用于本实例。**目标不在线时报错而不是就地执行**。
 详见 resources: devframework://docs/instances。
 
@@ -312,7 +312,7 @@ const BUILTIN_INSTANCES := """# 多实例路由: instance 参数到底怎么填
 
 ## 省略时的行为
 
-- 用 `use_instance` 设过的**默认目标**(跨重启保留);
+- 多实例并存且未指定 instance 时报错(避免静默改错项目);
 - 没设过默认目标 → **本实例**(也就是 Hub 自己所在的编辑器)。
 
 默认目标存在但**此刻离线** → 直接报错, **不会**悄悄就地执行。理由: 宁可这次失败,
@@ -325,7 +325,7 @@ const BUILTIN_INSTANCES := """# 多实例路由: instance 参数到底怎么填
 
 ## 不参与路由的工具
 
-`list_instances` / `use_instance` 自己就在操作"实例"这个维度, 没有 instance 参数,
+`list_instances` 自己就在操作"实例"这个维度, 没有 instance 参数,
 永远在收到请求的进程上执行。
 
 ## 成员进程

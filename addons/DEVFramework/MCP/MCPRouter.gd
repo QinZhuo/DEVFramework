@@ -8,7 +8,7 @@ extends RefCounted
 const MCPResult := preload("res://addons/DEVFramework/MCP/MCPResult.gd")
 
 ## 实例管理工具名: 它们**不**注入 instance 参数, 也不参与转发 —— 本身就在操作"实例"这个维度, 必须在收到请求的进程上执行。
-const HUB_TOOLS := ["list_instances", "use_instance", "list_toolsets", "set_toolsets"]
+const HUB_TOOLS := ["list_instances", "list_toolsets", "set_toolsets"]
 
 ## 注入进每个工具 schema 的 instance 参数说明。**这段文字会在每个工具里各存一份**, 故只留"怎么填"一行;
 ## 完整规则(歧义判定/默认目标/离线时为何拒执行)见 resources: devframework://docs/instances。
@@ -55,17 +55,18 @@ func resolve_route(tool_name: String, args: Dictionary) -> Dictionary:
 				"recovery": "先调 list_instances 查看可用实例(uid / 唯一前缀 / 端口号), 再把 instance 换成清单里的值; 或省略 instance 用默认目标。",
 			}
 		return _route_of(hit, "instance=%s" % raw)
-	# 默认目标: 先按 uid 找; uid 失效(编辑器重启换了进程号)时由 hub 按 instance_id 重解析。
-	var def: Dictionary = hub.resolve_active()
-	if def.is_empty():
-		if hub.has_active():
-			# 设过目标但不在线 ⇒ 必须报错: 就地执行会打到"当前碰巧当中枢的那个项目"。
-			return {
-				"error": "默认目标 %s 当前不在线(该编辑器正在重启, 或 MCP 中枢已从它切换到别的项目)。为避免改错项目, 本次调用不执行。\n%s" % [str(hub.active_label()), hub.describe()],
-				"recovery": "等目标编辑器启动完成后重试(默认目标不会被清掉, 回来后会按项目身份自动接回); 或先 list_instances 再用 instance 参数指定本次目标。",
-			}
+	# 没传 instance: 只有"本机只有一个实例"时才就地执行。
+	# 多实例并存时必须显式指定, 否则会静默改到发起请求的那个项目 —— 多 agent 并行时尤其危险。
+	var others: Array = []
+	for item in hub.snapshot():
+		if not bool(item.get("is_self", false)):
+			others.append(item)
+	if others.is_empty():
 		return {"port": 0}
-	return _route_of(def, "默认目标 %s" % str(def.get("instance_id", "")))
+	return {
+		"error": "本机有 %d 个 Godot 实例在跑, 但本次调用没指定 instance, 无法判断你要改哪个项目。\n%s" % [others.size() + 1, hub.describe()],
+		"recovery": "在参数里加 instance(取 list_instances 里的 uid / 唯一前缀 / 端口号); 目标就是本实例时可传 instance=\"%s\"。" % str(hub.own_uid),
+	}
 
 
 ## 把注册表条目翻译成路由结果。指向自己时 port=0; target 回填 uid(诊断落到具体进程)。
@@ -117,9 +118,9 @@ func forward(req: Dictionary, req_id: Variant, _tool_name: String, route: Dictio
 				why = "诊断: 该实例**上次是非正常退出(崩溃/被强杀)** —— %s, 约 %d 秒前。" % [str(ex.get("reason", "")), ago]
 		var recovery := ""
 		if proj != "":
-			recovery = "若确认它需要重启: 调 launch_project(project_path=\"%s\") 由本实例拉起新进程(崩溃后 restart_editor 不可用, 因为它调的是目标进程自己的重启), 随后 list_instances → use_instance 选定新实例。想看更多证据用 crash_report(scope=\"exits\")。" % proj
+			recovery = "若确认它需要重启: 调 launch_project(project_path=\"%s\") 由本实例拉起新进程(崩溃后 restart_editor 不可用, 因为它调的是目标进程自己的重启), 随后 list_instances 拿到新 uid 再显式传 instance。想看更多证据用 crash_report(scope=\"exits\")。" % proj
 		else:
-			recovery = "用 list_instances 确认清单; 目标已关闭/崩溃时用 launch_project(project_path=...) 拉起, 或 use_instance 换成活着的实例。"
+			recovery = "用 list_instances 确认清单; 目标已关闭/崩溃时用 launch_project(project_path=...) 拉起, 或换成活着的实例的 uid。"
 		var parts := PackedStringArray(["转发到实例 %s 失败(%s)。" % [str(route.get("target", "?")), route.get("via", "")], tail])
 		if why != "":
 			parts.append(why)
@@ -190,46 +191,12 @@ func call_list_instances(_args: Dictionary) -> Dictionary:
 	var data := {
 		"role": "hub" if bool(hub.hub_mode) else "member",
 		"hub_port": server._hub_port,
-		"active_instance": hub.get_active_uid(),
-		"active_project": hub.active_label(),
 		"instance_count": instances.size(),
 		"instances": instances,
-		"hint": "用 use_instance 设默认目标(跨重启保留), 或在任意工具调用里传 instance 参数单次指定。两者都没有时操作落在「本实例」; 目标不在线时报错, 不会改到别的项目。",
+		"hint": "多实例并存时, 每次调用都要在参数里传 instance(uid / 唯一前缀 / 端口号)。只有一个实例时可省略, 就地执行。",
 	}
 	if self_entry.is_empty():
 		data["warning"] = "注册表里没有本实例条目; 若持续出现请重启编辑器(热重载可能清掉了身份)。"
 	return MCPResult.ok_json(data)
 
 
-## use_instance: 设置默认目标实例。传空 = 恢复本实例。
-func call_use_instance(args: Dictionary) -> Dictionary:
-	var hub = server._hub
-	if hub == null:
-		return MCPResult.fail("多实例功能未启用(dev_framework/mcp/hub=false)。")
-	var raw := VariantTool.get_string(args, "instance", "").strip_edges()
-	if raw.is_empty():
-		hub.set_active({})
-		return MCPResult.ok_json({
-			"active_instance": "",
-			"active_uid": "",
-			"message": "已恢复为「本实例」: 之后的工具调用都在本进程执行。",
-		})
-	var hit: Dictionary = hub.resolve(raw)
-	if hit.is_empty():
-		if hub.count_matches(raw) > 1:
-			return MCPResult.err_validation(
-				"实例标识 '%s' 有歧义: 有多个匹配(通常是同一项目被打开了多次, 它们共享 instance_id)。\n%s" % [raw, hub.describe()],
-				"改用 uid(带 #进程号 的那个)或端口号, 它们必然唯一; 候选清单见 list_instances 的 uid 字段。")
-		return MCPResult.err_validation(
-			"找不到实例 '%s'。当前可用实例:\n%s" % [raw, hub.describe()],
-			"先调 list_instances 拿准确的 uid / 端口, 再重试; 或传空字符串恢复为「本实例」。")
-	# 同时记 uid(唯一) 与 instance_id(重启不变, 用于恢复), 一并落盘。
-	var uid := str(hit.get("uid", ""))
-	hub.set_active(hit)
-	return MCPResult.ok_json({
-		"active_instance": str(hit.get("instance_id", "")),
-		"active_uid": uid,
-		"is_self": bool(hit.get("is_self", false)),
-		"port": int(hit.get("port", 0)),
-		"message": ("已选中实例 %s" % str(hit.get("instance_id", ""))) + ("(就是本进程)" if bool(hit.get("is_self", false)) else " —— 之后的工具调用会转发到它") + "。",
-	})

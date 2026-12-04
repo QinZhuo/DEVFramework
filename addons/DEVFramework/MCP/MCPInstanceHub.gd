@@ -22,11 +22,8 @@ const HUB_UNREGISTER_PATH := "/hub/unregister"
 const HUB_INSTANCES_PATH := "/hub/instances"
 const HUB_HEALTH_PATH := "/hub/health"
 
-## 默认目标落盘的文件名(机器级共享; 目录见 _target_path)
-const TARGET_FILE := "devframework_mcp_target.json"
 
 ## 测试用: 覆盖目标状态文件路径(空 = 默认位置)。用例必须设它 —— 否则跑一次测试就会改掉开发者真实会话的默认目标。
-static var target_path_override := ""
 
 ## uid -> 实例条目。条目形状见 _make_entry()。
 var members := {}
@@ -34,10 +31,6 @@ var members := {}
 # 这是"项目是不是崩了"的唯一判据 —— 心跳超时被 prune 掉的人不会自己说再见, list_instances 与 launch_project 靠它回溯。
 var recent_exits := {}
 ## 默认目标(服务端唯一的全局状态)。三个字段一起落盘: uid 里的进程号会变, instance_id 重启不变, 用于 uid 失效后重解析。
-var active_instance := ""        # 目标 uid(带进程号, 唯一)
-var active_instance_id := ""     # 目标项目级身份(重启不变, uid 失效时的恢复依据)
-var active_project_path := ""    # 目标项目路径(仅用于报错/展示)
-var _target_loaded := false
 
 var own_uid := ""
 var own_instance_id := ""
@@ -443,68 +436,6 @@ func count_matches(query: String) -> int:
 	return n
 
 
-## 绑定用 **uid** 而非 instance_id: uid 带进程号, 唯一; 而 instance_id 在同项目多开时会撞。
-func set_active(entry: Dictionary) -> void:
-	active_instance = str(entry.get("uid", ""))
-	active_instance_id = str(entry.get("instance_id", ""))
-	active_project_path = str(entry.get("project_path", ""))
-	_target_loaded = true
-	_save_target()
-
-
-## 是否设过默认目标(可能已离线 —— 调用方据此区分"从未设过"与"设过但不在线")。
-func has_active() -> bool:
-	_ensure_target_loaded()
-	return not active_instance.is_empty() or not active_instance_id.is_empty()
-
-
-## 当前默认目标对应的在线实例; 空字典 = 没设过 / 目标不在线(调用方必须报错, **不要就地执行**)。
-func resolve_active() -> Dictionary:
-	_ensure_target_loaded()
-	if not active_instance.is_empty():
-		var hit := find_by_uid(active_instance)
-		if not hit.is_empty():
-			return hit
-	if active_instance_id.is_empty():
-		return {}
-	# 同项目多开时 resolve 会返回空(歧义), 此时同样交给调用方报错, 不挑一个。
-	var again := resolve(active_instance_id)
-	if not again.is_empty():
-		set_active(again)   # uid 换代: 改写并落盘
-	return again
-
-
-## 默认目标的 uid(先确保已从磁盘恢复; 直接读字段会在首次调用前拿到空串)。
-func get_active_uid() -> String:
-	_ensure_target_loaded()
-	return active_instance
-
-
-## 默认目标的可读标签(报错用): 优先项目路径, 回退 instance_id。
-func active_label() -> String:
-	_ensure_target_loaded()
-	if not active_project_path.is_empty():
-		return "%s (%s)" % [active_project_path, active_instance_id]
-	return active_instance_id if not active_instance_id.is_empty() else active_instance
-
-
-## 默认目标是否落在**别的**实例上(落在自己身上等于不转发)。
-func active_is_remote() -> bool:
-	var e := resolve_active()
-	return not e.is_empty() and not bool(e.get("is_self", false))
-
-
-## 位置必须**机器级**: user:// 按项目隔离, 换一个项目当中枢就读不到上个项目写下的目标。
-
-func _target_path() -> String:
-	if not target_path_override.is_empty():
-		return target_path_override
-	var base := OS.get_environment("LOCALAPPDATA")
-	if base.is_empty():
-		base = OS.get_temp_dir()
-	return base.path_join("DEVFrameworkMCP").path_join(TARGET_FILE)
-
-
 ## 必须落盘: `recent_exits` 在内存里, 而**中枢自己崩掉时**它随之消失, 下次启动就不知道"刚才崩过"。
 ## 用 append-only 小文件: 进程死了文件还在。
 const JOURNAL_FILE := "devframework_mcp_crash.jsonl"
@@ -581,38 +512,6 @@ func _journal_load() -> void:
 		var age_ms := maxi(0, now_unix - int(e.get("at_unix", now_unix))) * 1000
 		e["at_ms"] = Time.get_ticks_msec() - age_ms
 		recent_exits[uid] = e
-
-
-func _ensure_target_loaded() -> void:
-	if _target_loaded:
-		return
-	_target_loaded = true
-	if not active_instance.is_empty() or not active_instance_id.is_empty():
-		return   # 本进程内先设过, 以内存为准
-	var path := _target_path()
-	if not FileAccess.file_exists(path):
-		return
-	var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(path))
-	if parsed is Dictionary:
-		active_instance = str(parsed.get("uid", ""))
-		active_instance_id = str(parsed.get("instance_id", ""))
-		active_project_path = str(parsed.get("project_path", ""))
-
-
-func _save_target() -> void:
-	var path := _target_path()
-	var dir := path.get_base_dir()
-	if not DirAccess.dir_exists_absolute(dir):
-		DirAccess.make_dir_recursive_absolute(dir)
-	var f := FileAccess.open(path, FileAccess.WRITE)
-	if f == null:
-		return   # 落盘失败不影响本进程; 下一个中枢会走"目标不在线 → 报错"的安全路径
-	f.store_string(JSON.stringify({
-		"uid": active_instance,
-		"instance_id": active_instance_id,
-		"project_path": active_project_path,
-	}))
-	f.close()
 
 
 ## ------- 可读描述 -------

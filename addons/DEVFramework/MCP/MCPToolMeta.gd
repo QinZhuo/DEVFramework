@@ -15,7 +15,7 @@ const READ_ONLY := [
 
 const MUTATING := [
 	"take_screenshot", "inspect_resource", "set_node_property", "add_node", "undo",
-	"save_scene", "open_scene", "use_instance", "clear_logs", "refresh_tools", "measure_perf", "job_cancel",
+	"save_scene", "open_scene", "clear_logs", "refresh_tools", "measure_perf", "job_cancel",
 	"set_toolsets", "export_build",
 	"simulate_click", "simulate_drag", "simulate_key", "simulate_text", "simulate_scroll",
 	"run_tests",
@@ -58,7 +58,7 @@ const TOOLSETS := {
 	],
 	"project": [
 		"delete_file", "move_file", "set_main_scene", "set_project_setting",
-		"restart_editor", "build_native", "list_instances", "use_instance",
+		"restart_editor", "build_native", "list_instances",
 	],
 }
 

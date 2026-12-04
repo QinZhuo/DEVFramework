@@ -23,17 +23,9 @@ static func tools() -> Array:
 	return [
 		{
 			"name": "list_instances",
-			"desc": "列出本机所有装了本框架的 Godot 实例(含本进程): instance_id/label/role/pid/project_path/port/age_ms(毫秒级心跳, 远大于 4000 即可能已关闭)/is_self/is_hub。多项目并存时先调它, 再用 use_instance 选默认或按次传 instance。同一项目多开时 instance_id 会重复, 改用 label 或带 #pid 的 uid。",
+			"desc": "列出本机所有装了本框架的 Godot 实例(含本进程): instance_id/label/role/pid/project_path/port/age_ms(毫秒级心跳, 远大于 4000 即可能已关闭)/is_self/is_hub。多实例并存时每次调用都要在参数里传 instance; 只有一个实例时可省略。同一项目多开时 instance_id 会重复, 改用 label 或带 #pid 的 uid。",
 			"schema": MCPToolContract.no_arg(),
 			"handler": _handle_list_instances,
-		},
-		{
-			"name": "use_instance",
-			"desc": "设置**默认目标编辑器实例**。设置后, 之后所有工具调用(未显式传 instance 参数时)都转发到该实例的编辑器进程执行。instance 可填 instance_id(如 MyGame@a1b2c3d4)、唯一前缀(hash 或项目名前缀)、端口号; 传空字符串 = 恢复为「本实例」。设置会跨重启保留(目标编辑器回来后自动接回); 目标不在线时报错, 不会改到别的项目。**同时打开多个项目时, 先调 list_instances 拿 id, 再调本工具选一个**。",
-			"schema": {"type": "object", "properties": {
-				"instance": {"type": "string", "description": "目标实例: instance_id / 唯一前缀 / 端口号; 空字符串=恢复本实例。可用值见 list_instances。"},
-			}},
-			"handler": _handle_use_instance,
 		},
 		{
 			# restart_editor 只能在**目标还活着**时用(它调的是该进程的 EditorInterface.restart_editor), 崩溃/被强杀后没有实例能响应它; launch_project 由当前活着的实例直接 spawn 新进程。
@@ -61,10 +53,6 @@ static func tools() -> Array:
 
 static func _handle_list_instances(args: Dictionary) -> Dictionary:
 	return await _router.call_list_instances(args)
-
-
-static func _handle_use_instance(args: Dictionary) -> Dictionary:
-	return _router.call_use_instance(args)
 
 
 ## 拉起一个项目的编辑器。崩溃环保护等价 systemd 的 StartLimitBurst: "刚崩过"本身就说明该先修而不是再拉。
@@ -117,7 +105,7 @@ static func _handle_launch_project(args: Dictionary) -> Dictionary:
 		out["hint"] = "上次是**非正常退出**(%s, 约 %d 秒前) —— 若反复崩溃请查 editor 日志: %s" % [
 			str(prev.get("reason", "")), int(prev.get("ago_ms", 0)) / 1000, "user://logs/godot.log"]
 	if not out["registered"]:
-		out["next"] = "用 list_instances 轮询, 出现在列表里后再 use_instance 选定它(通常 3~6 秒)。"
+		out["next"] = "用 list_instances 轮询, 出现在列表里后把它的 uid 作为 instance 传入(通常 3~6 秒)。"
 	return MCPResult.ok_json(out)
 
 
