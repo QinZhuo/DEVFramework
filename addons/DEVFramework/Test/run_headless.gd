@@ -42,6 +42,11 @@ func _initialize() -> void:
 		var arg := str(a)
 		if arg.begins_with("--freshness="):
 			TestRunner.set_freshness_mode(arg.trim_prefix("--freshness="))
+		elif arg == "--profile" or arg.begins_with("--profile="):
+			# 诊断模式: 每条用例开一个窗口(墙钟/游戏时间/帧数/物理步数), 并把
+			# ScopeTool 的作用域计时打开 —— 跑完打印"最慢用例"与"最热函数"两张表。
+			DiagnosticsTool.enabled = true
+			ScopeTool.enabled = true
 	# 报告由本入口写(带退出码/引擎版本), 告知 TestRunner 路径以免它再写第二份。
 	TestRunner.set_report_path(_arg_value("--report="))
 	# --parallel 只作用于 editor 段: game 段要主场景、要独占窗口。
@@ -459,6 +464,21 @@ func _report_timing(summary: Dictionary) -> void:
 	else:
 		print("[测试] 耗时：启动 %s + 用例 %s = %s（退出清理另算，quit 之后测不到）" % [
 			_fmt_sec(startup), _fmt_sec(maxi(wall - startup, 0)), _fmt_sec(wall)])
+	_report_profile()
+
+
+## `--profile` 打开时，跑完打印两张表：
+##   ① 诊断窗口 —— 墙钟 / 游戏时间 / ratio / fps / 每帧物理步数。**先看 ratio**：
+##      加速态下它不接近 time_scale，就说明加速没生效（而不是"这段代码慢"）。
+##   ② 作用域热表 —— 按 self 时间倒序，直接指出钱花在哪个函数。
+func _report_profile() -> void:
+	if not DiagnosticsTool.enabled and not ScopeTool.enabled:
+		return
+	print("[profile] ===== 诊断窗口（按墙钟倒序）=====")
+	print(DiagnosticsTool.report(20))
+	if ScopeTool.enabled:
+		print("[profile] ===== 热路径（按 self 时间倒序）=====")
+		print(ScopeTool.report(1.0))
 
 static func _fmt_sec(ms: int) -> String:
 	return "%.1fs" % (float(ms) / 1000.0)

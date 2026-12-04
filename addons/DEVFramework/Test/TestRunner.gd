@@ -309,7 +309,11 @@ static func _run_one_case(item: Dictionary, acc: Dictionary, deadline: int, plan
 		var started_at := Time.get_ticks_msec()
 		var started_us := PerfTool.now_us()
 		var err_cursor: int = logger.get_error_cursor() if logger != null and logger.has_method("get_error_cursor") else -1
+		# `--profile` 打开时给每条用例开一个诊断窗口: 墙钟 / 游戏时间 / 帧数 / 物理步数。
+		# 平时关着, 这里只是一次静态布尔判断。
+		var _diag := DiagnosticsTool.begin("%s › %s" % [label, mname])
 		var err: String = await _run_one(inst, mname, remaining, _make_heartbeat("%s › %s" % [label, mname], started_at))
+		DiagnosticsTool.end(_diag)
 		# 用例体耗时单独留给基线: 基线要的是"这个方法有多重",
 		# 混进收尾开销会让基线随"上一次积了多少垃圾"漂移。
 		var body_ms := Time.get_ticks_msec() - started_at
