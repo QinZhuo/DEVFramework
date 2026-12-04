@@ -205,7 +205,12 @@ func _box_shape(bb: AABB) -> BoxShape3D:
 
 
 func _convex_shape(mi: MeshInstance3D, bb: AABB) -> Shape3D:
-	var cv := mi.mesh.create_convex_shape(true, true)
+	# **第二个参数 simplify 必须是 false**：开着它走的是"凸包顶点再简化"那一步，
+	# 实测单个模型 52–192 ms（car_wheel 192、car_sedan 95、car_hood 76、car_door 52），
+	# 关掉只要 0–4 ms，点数几乎不变（14→12 / 30→26 / 56→32 / 8→8）。
+	# 默认 shape_mode 就是 CONVEX，所以每个交互体都会走这里 —— 一项就能吃掉整关起关的一半。
+	# clean=true 保留：去掉共面/重复顶点，便宜且显著减点（全关时车壳有 10706 点）。
+	var cv := mi.mesh.create_convex_shape(true, false)
 	if cv == null or cv.get_points().is_empty():
 		return _box_shape(bb)
 	var pts := cv.get_points()
