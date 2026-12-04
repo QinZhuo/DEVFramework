@@ -496,7 +496,10 @@ const LIVE_RESOURCES := [
 func _read_live_resource(uri: String) -> String:
 	# 被输出上限截断的完整内容: 直接取暂存全文, 不重跑工具。
 	if uri.begins_with("godot://full/"):
-		return MCPPayload.text_of(uri.substr("godot://full/".length()).uri_decode())
+		var body: String = MCPPayload.text_of(uri.substr("godot://full/".length()).uri_decode())
+		if body.is_empty():
+			return "该完整内容已过期或服务已重启(refresh_tools/重启编辑器都会清空暂存)。请重新调用产生它的工具; 若只是想要更短的结果, 直接用 fields/limit/max_chars 裁剪。"
+		return body
 	for row in LIVE_RESOURCES:
 		var prefix := str(row["prefix"])
 		if not uri.begins_with(prefix):

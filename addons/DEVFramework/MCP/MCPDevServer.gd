@@ -1366,8 +1366,18 @@ func call_tool_sync(tool_name: String, args: Dictionary) -> Dictionary:
 	var handler: Callable = _tool_handlers.get(tool_name, Callable())
 	if not handler.is_valid():
 		return {}
+	var err_before: int = _logger.get_error_cursor() if _logger else 0
 	var out: Variant = handler.call(args.duplicate(true))
-	return out if out is Dictionary else {}
+	if not (out is Dictionary):
+		# 异步工具(await)在这里拿不到结果: 返回空让调用方明确报错, 而不是当成空成功。
+		return {}
+	if _logger and _logger.get_error_count() > err_before:
+		var base: Dictionary = out
+		var note := "\n[警告] 该调用触发运行期错误, 结果可能不完整"
+		base["text"] = str(base.get("text", "")) + note
+		if base.get("content") is Array and not base["content"].is_empty() and base["content"][0] is Dictionary:
+			base["content"][0]["text"] = base["text"]
+	return out
 
 
 ## 最近的变更流水(供 session_digest 用, 只回最后几条, 不含全量)。

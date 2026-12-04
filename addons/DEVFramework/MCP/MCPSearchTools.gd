@@ -21,7 +21,7 @@ static func register(add_tool: Callable) -> void:
 		_handle_list_dir)
 
 	add_tool.call("search_symbols",
-		"跨脚本与场景/资源配置搜索符号。.gd 支持函数/变量/类定义与引用; .tscn/.tres 支持节点定义(node)、资源关联(ext_resource)、引用。改签名/改节点名/查某资源在哪些场景被用, 或找某功能实现位置。",
+		"跨脚本与场景/资源配置搜索符号。.gd 支持函数/变量/类定义与引用; .tscn/.tres 支持节点定义(node)、资源关联(ext_resource)、引用。改签名/改节点名/查某资源在哪些场景被用, 或找某功能实现位置。结果为列式表: definitions/references 各含 columns + rows(按列取值) + const(整列同值时的公共值, 行里不再重复)。",
 		{"type": "object", "properties": {
 			"query": {"type": "string", "description": "要搜索的标识符(如 _generate / player_pos / Player 节点名 / MyClass / 资源路径)"},
 			"kind": {"type": "string", "enum": MCPToolContract.SEARCH_KIND, "description": "过滤: function/variable/class(仅.gd)/node(节点名)/resource(ext_resource)/ref(引用)/all(默认)"},

@@ -65,26 +65,39 @@ static func _handle_run_batch(args: Dictionary) -> Dictionary:
 	if api.calls > 0:
 		payload["tool_calls"] = api.calls
 	if not dry and VariantTool.get_bool(args, "verify", true):
-		payload["verified"] = verify_scene(root)
+		var touched: Array = []
+		for item in api.log:
+			var p := str((item as Dictionary).get("path", ""))
+			if not p.is_empty():
+				touched.append(p)
+		payload["verified"] = verify_scene(root, touched)
 	return MCPResult.ok_json(payload)
 
 
 ## 场景结构自检: 只报能确定的破损(重名兄弟 / 游离节点), 不假装验证了"能跑"。
-static func verify_scene(root: Node) -> Dictionary:
+## 只查**本次碰过的节点**: 场景里原有的问题不归这次改动负责, 否则模型会去追旧债。
+static func verify_scene(root: Node, touched: Array = []) -> Dictionary:
 	var issues: Array = []
-	var stack: Array = [root]
-	while not stack.is_empty():
-		var n: Node = stack.pop_back()
+	var parents := {}
+	var nodes: Array = []
+	for raw in touched:
+		var n: Node = root.get_node_or_null(str(raw))
+		if n == null:
+			continue
+		nodes.append(n)
+		if n.get_parent() != null:
+			parents[n.get_parent()] = true
+	for parent in parents.keys():
 		var seen := {}
-		for c in n.get_children():
+		for c in (parent as Node).get_children():
 			var cn := str(c.name)
 			if seen.has(cn):
-				issues.append("重名兄弟: %s/%s" % [str(root.get_path_to(n)), cn])
+				issues.append("重名兄弟: %s/%s" % [str(root.get_path_to(parent as Node)), cn])
 			seen[cn] = true
-			stack.append(c)
-		if n != root and n.owner == null and n.is_inside_tree():
-			issues.append("游离节点(owner 为空, 不会被保存): %s" % str(root.get_path_to(n)))
-	return {"ok": issues.is_empty(), "issues": issues.slice(0, 10), "issue_count": issues.size()}
+	for n in nodes:
+		if n != root and (n as Node).owner == null and (n as Node).is_inside_tree():
+			issues.append("游离节点(owner 为空, 不会被保存): %s" % str(root.get_path_to(n as Node)))
+	return {"ok": issues.is_empty(), "issues": issues.slice(0, 10), "issue_count": issues.size(), "checked": nodes.size()}
 
 
 ## 交给模型操作的场景 API: 方法式调用(api.add(...)), 每次操作记一行 log。
