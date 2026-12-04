@@ -374,8 +374,8 @@ func _merge_summaries(a: Dictionary, b: Dictionary) -> Dictionary:
 	var out: Dictionary = a.duplicate(true)
 	for k in ["total", "passed", "failed", "skipped"]:
 		out[k] = _as_int(a.get(k)) + _as_int(b.get(k))
-	# skipped / overruns / cases 是数组, 合并要拼起来而不是相加
-	for k in ["skipped", "overruns", "cases"]:
+	# skipped / overruns / cases / methods 是数组, 合并要拼起来而不是相加
+	for k in ["skipped", "overruns", "cases", "methods"]:
 		var va: Variant = a.get(k)
 		var vb: Variant = b.get(k)
 		if va is Array or vb is Array:

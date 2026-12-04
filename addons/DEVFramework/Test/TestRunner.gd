@@ -370,7 +370,7 @@ static func _run_one_case(item: Dictionary, acc: Dictionary, deadline: int, plan
 		# 时钟加速由运行器统一施加(用例只声明 `speed_boost()`)。**必须每例施加**:
 		# 上一个用例收尾时的 ResetTool.all() → TimeTool.reset() 会把 time_scale /
 		# physics_ticks_per_second / max_physics_steps_per_frame 全打回默认。
-		var boost := float(inst.speed_boost()) if inst.has_method("speed_boost") else 1.0
+		var boost := float(inst.speed_boost_for(mname)) if inst.has_method("speed_boost_for") else 1.0
 		_apply_boost(boost)
 		# `--profile` 打开时给每条用例开一个诊断窗口: 墙钟 / 游戏时间 / 帧数 / 物理步数。
 		var _diag := DiagnosticsTool.begin("%s › %s" % [label, mname])

@@ -116,3 +116,9 @@ func max_duration_ms() -> int:
 ## 或依赖真实墙钟的音频用例 —— Godot 的 time_scale 不保证物理确定性，这类必须在 1×。
 func speed_boost() -> float:
 	return 1.0
+
+
+## 单条用例的倍率覆盖。用例自己拨 `Engine.time_scale`（慢放抓中间态这类）时返回 1.0，
+## 否则运行器的倍率会和它互相打架。
+func speed_boost_for(_method: String) -> float:
+	return speed_boost()
