@@ -9,7 +9,7 @@ extends RefCounted
 static func spec() -> Dictionary:
 	return {
 		"name": "take_screenshot",
-		"desc": "画面感知工具, 只回答画面长什么样(像素)。capture_type='game'真实游戏截图(默认; 保存PNG返回路径; 需游戏运行), 'editor'编辑器视口截图, 'scene'场景缩略图。真实截图默认自动判定颜色空间(color_mode=auto: 按渲染缓冲的实际格式决定要不要补 sRGB 编码), 出图与实际看到的画面一致, 一般无需干预; 仅极少数偏色场合用 color_mode 覆盖。**只读文本布局/找可点的东西, 用 get_interactables**(返回可见元素与 ref, 比截图文本更结构化), 再配 simulate_*。仅当你能看到图片(多模态识图)时才需要本工具。",
+		"desc": "截图(capture_type=game 默认需游戏运行/editor 视口/scene 缩略图), 保存 PNG 返回路径; 颜色空间自动判定, 只有偏色时才用 color_mode 覆盖。**只找可点元素请用 get_interactables**(结构化返回 ref), 仅当你能识图时才需要本工具。",
 		"schema": {"type": "object", "properties": {
 			"capture_type": {"type": "string", "enum": ["game", "editor", "scene"], "description": "模式: game=真实游戏截图(默认, 需游戏运行; 导出运行时=本进程), editor=编辑器视口截图, scene=当前场景缩略图。传错值会直接报错而非静默回落"},
 			"max_width": {"type": "integer", "description": "最大宽度, 超过则等比缩小。默认 1280, 传 0 或更大值可保留原始分辨率"},

@@ -1,7 +1,7 @@
 # 场景索引
 
 框架自带的可运行示例。`*Demo.tscn` 可按 F6 直接运行；`ECS*Demo` 系列统一从 `ECSDemoHub` 进（各演示是一个"模式"）。
-命令行：`godot --path . Scenes/<模块>/<名字>.tscn`；或用 MCP `game_control(action=start, scene="res://Scenes/...")`。
+命令行：`godot --path . Scenes/<模块>/<名字>.tscn`；或用 MCP `control_game(action=start, scene="res://Scenes/...")`。
 
 | 场景 | 演示什么 |
 |---|---|

@@ -22,9 +22,9 @@ static func tools() -> Array:
 	return [
 		{
 			"name": "run_batch",
-			"desc": "执行一段 GDScript 完成多步工作(读+改+校验), 只回你 return 的结果 —— 中间结果不进上下文。可用 api / root / args; dry_run=true 只记录不改场景。api: tool(工具名,参数)/find/path_of/props/add/set_props/remove_node/connect_node/node。api.tool 只能在脚本内调只读工具, 用来先查后改(例: 先 api.tool(\"get_node_info\", {\"path\": \"Player\"}) 再改)。",
+			"desc": "一段 GDScript 做完多步(读+改), 只回 return 的结果, 中间结果不进上下文。api: tool(名,参数)/find/path_of/props/add/set_props/remove_node/connect_node/node; api.tool 仅限只读工具, 用于先查后改。dry_run=true 只记录不改场景。",
 			"schema": {"type": "object", "properties": {
-				"code": {"type": "string", "description": "方法体 GDScript(缩进自动处理)。用 return 交回结果; 例: var p = api.add(\"Node3D\", \"Enemy\", \"\", {}) 然后 return p。"},
+				"code": {"type": "string", "description": "方法体 GDScript。用 return 交回结果, 例: var p = api.add(\"Node3D\", \"Enemy\", \"\", {}) 然后 return p"},
 				"dry_run": {"type": "boolean", "description": "true=只把将执行的操作记进 log, 不真正改场景。"},
 				"verify": {"type": "boolean", "description": "默认 true: 执行完做结构自检(重名兄弟/游离节点), 结果带 verified 字段, 省掉改完再查一次的往返。"},
 			}, "required": ["code"]},

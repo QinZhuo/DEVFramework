@@ -176,6 +176,21 @@ const BUILTIN_MULTI := """# 多个调用方同时操作一个项目
   显式 `actor` 或 token 仍然是最可靠的。
 - **token 不会出现在 `job_list`/`job_wait` 里**: 服务器只在启动那一刻回给你。丢了就只能靠 `force` 或等它跑完。
 """
+const BUILTIN_DISCIPLINE := """# 工程纪律(跨项目通用, 与具体业务无关)
+
+## 真相源
+代码 > 项目文档 > 注释。冲突时以代码为准并改文档, 不要两边都写。
+
+## 改契约
+改工具名/类名/方法签名/路径/配置键前先全仓 grep 旧名(代码+场景+文档), 同一轮把引用一起改掉。
+只改写原文, 不追加"变更记录"; 删除功能就删掉对应段落, 不留"已废弃/历史"章节。
+同一个名字只在一处文档里描述, 其他文档引用它而不抄一遍。
+
+## 文档与注释
+文档只写现状; 注释只写为什么(约束、坑、非直觉行为), 不写做了什么。
+一行能说清就别写两行; 不为不存在的模块预先写文档。
+"""
+
 const BUILTIN_CONV := """# 本 MCP 服务器的工具契约约定
 
 ## 命名
@@ -535,6 +550,12 @@ static func register_builtin() -> void:
 			"name": "多个 AI / 子代理同时操作一个项目: 哪些已护住、哪些没有",
 			"description": "归属(actor/owner)、整份写闸门、长任务单飞+排队、测试子进程隔离、尚未覆盖的边界",
 			"content": BUILTIN_MULTI,
+		},
+		{
+			"uri": "devframework://docs/discipline",
+			"name": "工程纪律: 改契约、文档与注释、单一实现、改完验证",
+			"description": "跨项目通用: 真相源顺序、改契约同一轮改文档且只改写不追加、删除即删段、注释只写为什么、同一逻辑一处实现、验证入口",
+			"content": BUILTIN_DISCIPLINE,
 		},
 		{
 			"uri": "devframework://docs/conventions",

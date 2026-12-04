@@ -108,7 +108,7 @@ godot --headless --path . -s res://addons/DEVFramework/Test/run_headless.gd -- -
 
 ### 7.2 常用工具与自定义 provider
 
-- 常用：`validate` / `get_logs` / `eval_code` / `run_tests` / `perf` / `build_native` / `game_control` / `restart_editor`。
+- 常用：`validate` / `get_logs` / `eval_code` / `run_tests` / `perf` / `build_native` / `control_game` / `restart_editor`。
 - 场景批量改动：`apply_scene_edits`（一次事务，失败整体回滚）+ `undo_redo`；文件改名用 `move_file`。
 - 点完等结果用 `wait_for`，别写死 sleep。
 - 项目自定义工具：`dev_framework/mcp/providers` 列脚本路径，脚本写 `static func register(add_tool: Callable, ctx: Dictionary = {})`；

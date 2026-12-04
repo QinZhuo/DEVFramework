@@ -1,17 +1,10 @@
 @tool
 extends RefCounted
 ## ======= 进程级共享状态(跨"域脚本重编译"存活) =======
-##
-## 为什么必须单独一个文件, 而不是留在各域脚本的 static var 里:
-##   * MCPDevServer 用 _mod() 按磁盘**重编译**域脚本, _reset_tools() 还会清 _mod_cache ——
-##     每次重建都得到全新的 GDScript 对象, 它自己的 static var 一并归零;
-##   * 更隐蔽的是同一份逻辑会同时存在两份对象: 域里 const preload 的那份(ResourceLoader 缓存)
-##     与 _mod() 重编译出来的那份, 两边的 static var 互不相通 —— 往 A 写、从 B 读, 看起来"没生效"。
-## 所以"必须跨重建/跨副本存活"的状态只能放在**只经 preload/ResourceLoader 加载**的模块里:
-## 无论谁重编译域, 拿到的都是同一个对象。
-##
-## 放什么: 保存基线(证明"磁盘在我读之后被改过")、游戏启动凭据(证明"是我起的")。
-## 不放什么: 工具表、注册表世代、会话表 —— 那些属于 MCPDevServer 节点实例, 本来就不该跨实例共享。
+## 域脚本由 _mod() 按磁盘重编译, 其 static var 每次归零; 且同一逻辑可能同时存在
+## "const preload 的那份"和"重编译的那份", 两边 static 互不相通(往 A 写从 B 读=没生效)。
+## 故必须跨重建存活的状态只能放在只经 preload 加载的模块里。
+## 放: 保存基线、游戏启动凭据。不放: 工具表/注册表世代/会话表(属于服务器节点实例)。
 
 ## res://xxx.tscn -> "sha256:<hex>"(场景保存基线; 由各场景工具与 start_editor 补种)
 static var scene_baselines := {}

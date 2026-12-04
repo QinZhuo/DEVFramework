@@ -32,7 +32,7 @@ const LIST_PAGE_SIZE := 100
 ## 扩展标识: 只声明**真实现了**的。skills 已实现(list/get + 与文档同源)。
 const EXT_SKILLS := "io.modelcontextprotocol/skills"
 ## 服务器级使用说明(discover 的 instructions 字段), 面向模型。
-const BASE_INSTRUCTIONS := "Godot 开发调试 MCP 服务器(编辑器/游戏双模式): 改场景节点前先 get_scene_tree/get_node_info; 不确定 Godot 原生 API 先 query_classdb; get_logs / clear_logs / eval_code 用**必填** process 参数选进程(editor|game; 游戏进程工具需游戏在跑、导出运行时=本进程); simulate_*/take_screenshot(game) 作用于游戏进程(编辑器里调用经调试线转发)。长任务(run_tests/build_native)用 job_wait 轮询; 工作流入口见 prompts/list。"
+const BASE_INSTRUCTIONS := "Godot 开发调试 MCP 服务器(编辑器/游戏双模式): 改场景节点前先 get_scene_tree/get_node_info; 不确定 Godot 原生 API 先 query_classdb; get_logs / clear_logs / eval_code 用**必填** process 参数选进程(editor|game; 游戏进程工具需游戏在跑、导出运行时=本进程); simulate_*/take_screenshot(game) 作用于游戏进程(编辑器里调用经调试线转发)。长任务(run_tests/build_native)用 job_wait 轮询; 工作流入口见 prompts/list。工程纪律(改契约同步文档、删除即删段、注释只写为什么)见 resources/read devframework://docs/discipline。"
 
 ## MCPDevServer（Variant：跨编译代次不信任类型标注）
 var server = null

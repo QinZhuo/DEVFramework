@@ -107,14 +107,14 @@ HUD 直接显示 RTT、预测滞后 tick 数、待确认输入数、下行带宽
 而且 F5 不接受命令行参数 —— 所以联机调试要绕开编辑器自己 spawn 进程。
 
 开发期游戏进程**总是**会开一个自己的 MCP 端口并注册到多实例中枢, 于是每个联机客户端
-都是一个可单独寻址的实例。`game_control(action="start", extra_args=...)` 会绕开编辑器
+都是一个可单独寻址的实例。`control_game(action="start", extra_args=...)` 会绕开编辑器
 直接拉起进程并把参数传进去:
 
 ```python
 # 起 host 和 client, 各带一个 label
-game_control(action="start", scene="res://Scenes/Net/NetShooter.tscn",
+control_game(action="start", scene="res://Scenes/Net/NetShooter.tscn",
              extra_args="--role=host --port=48040 --mcp-label=hostY")
-game_control(action="start", scene="res://Scenes/Net/NetShooter.tscn",
+control_game(action="start", scene="res://Scenes/Net/NetShooter.tscn",
              extra_args="--role=client --port=48040 --address=127.0.0.1 --mcp-label=clientY")
 
 # 之后按 label 直接寻址(不必手抄每次会变的 #pid)
@@ -130,7 +130,7 @@ take_screenshot(instance="clientY")
 - 这类进程**没有 EngineDebugger 调试线**, 只能用 `instance` 参数寻址;
   `process=game` 的隐式转发只对 F5 起的那个进程有效。
 - 它们**只做成员不抢中枢** —— 否则关掉游戏会让编辑器等心跳超时才拿回中枢。
-- `game_control(action="stop")` 会回收所有 spawn 出来的进程。
+- `control_game(action="stop")` 会回收所有 spawn 出来的进程。
 - 同一项目多开时 `instance_id` 会重复, **必须用 label 或 uid(带 `#pid`)** 选中目标。
 - spawn 出的进程带**看门狗**: 编辑器一退出(含崩溃/被强杀), 它们会在约 12 秒内自行结束,
   不会留成孤儿占端口。实现见 `MCPDevServer._watchdog_tick`。

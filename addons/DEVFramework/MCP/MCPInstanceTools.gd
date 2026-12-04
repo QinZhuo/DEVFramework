@@ -24,7 +24,7 @@ static func tools() -> Array:
 	return [
 		{
 			"name": "list_instances",
-			"desc": "列出本机当前所有装了本框架的 Godot 实例(含本进程)。每项: instance_id(如 MyGame@a1b2c3d4)、label(别名, 联机时是 host/client1…, 可直接当 instance 用)、role(editor/game)、pid、name、project_path、port、age_ms(心跳多久前, 越小越新)、is_self、is_hub。age_ms 明显大于 4000 说明该实例可能已关闭(会被自动剔除)。**同时打开多个项目时先调它**, 再用 use_instance 选默认目标, 或用工具的 instance 参数单次指定。**同一项目多开(联机调试)时 instance_id 会重复, 改用 label 或 uid(带 #pid)选中目标。** 由 control_game(extra_args=…) spawn 的进程带看门狗: 编辑器退出后它们会自行结束, 不会留成孤儿。",
+			"desc": "列出本机所有装了本框架的 Godot 实例(含本进程): instance_id/label/role/pid/project_path/port/age_ms(毫秒级心跳, 远大于 4000 即可能已关闭)/is_self/is_hub。多项目并存时先调它, 再用 use_instance 选默认或按次传 instance。同一项目多开时 instance_id 会重复, 改用 label 或带 #pid 的 uid。",
 			"schema": MCPToolContract.no_arg(),
 			"handler": _handle_list_instances,
 		},
