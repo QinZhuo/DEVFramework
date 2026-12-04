@@ -181,8 +181,15 @@ func _run_parallel(n: int) -> void:
 		_finish(s)
 		return
 
-	var bins: Array = TestParallel.build_bins(files, n)
-	print("[测试] 并行执行：%d 个文件分 %d 批" % [files.size(), bins.size()])
+	# **显式文件列表：一文件一进程**。LPT 合并会把多个文件塞进同一个进程，而项目侧的
+	# 全静态工具（高亮槽位、缓动计数这类）在换文件时会残留 —— 实测同进程串行跑 8 个文件
+	# 出 2~3 条假失败，每文件一个进程则全绿。既然用户点名了具体文件，隔离比装箱均衡重要。
+	# `all` / `fast` / `slow` 这类全集选择器仍走 LPT：文件多、也拿不到"一文件一进程"的收益。
+	var sel := _script_arg()
+	var explicit := sel.contains(",")
+	var bins: Array = TestParallel.build_bins(files, files.size() if explicit else n)
+	print("[测试] 并行执行：%d 个文件分 %d 批（%s）" % [
+		files.size(), bins.size(), "点名文件→每文件独立进程" if explicit else "全集选择器→按耗时装箱"])
 	# 启动耗时必须在开跑之前定格, 否则会把用例时间算进去
 	var startup_before := Time.get_ticks_msec() - _process_started_at
 	var summaries: Array = await _run_bins(bins)
@@ -532,9 +539,29 @@ func _script_arg() -> String:
 			return FileAccess.get_file_as_string(inline_path)
 		printerr("[测试] 内联源码文件不存在: %s" % inline_path)
 		return ""
+	# **支持数组直传**：`--script a b c` / `--script a,b,c` / `--script=a --script=b`
+	# 都归一成逗号选择器。PowerShell 里 `--script $tests`（数组）会被展开成多个 token，
+	# 早先只取 args[i+1]，于是只跑了第一个文件、其余静默丢掉 —— 比报错更难发现。
 	var args := OS.get_cmdline_user_args()
-	var i := args.find("--script")
-	return str(args[i + 1]) if i >= 0 and i + 1 < args.size() else ""
+	var parts: Array[String] = []
+	for i in args.size():
+		var a := str(args[i])
+		if a.begins_with("--script="):
+			parts.append(a.trim_prefix("--script="))
+		elif a == "--script":
+			# 吞掉后面所有不以 -- 开头的 token（数组展开的每一项）
+			var j := i + 1
+			while j < args.size() and not str(args[j]).begins_with("--"):
+				parts.append(str(args[j]))
+				j += 1
+	var out: Array[String] = []
+	for p in parts:
+		for piece in p.replace(";", ",").split(",", false):
+			for one in piece.split(" ", false):
+				var v := one.strip_edges()
+				if v != "" and not out.has(v):
+					out.append(v)
+	return ",".join(out)
 
 ## 游戏进程模式: 先起主场景并等它就绪, 再跑 MODE_GAME 用例
 func _run_game() -> void:

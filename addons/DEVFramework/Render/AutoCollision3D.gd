@@ -17,6 +17,17 @@ enum Shape {
 		source = value
 		_rebuild.call_deferred()
 
+## 显式指定"用来算形状"的网格（留空 = 用 source 的网格）。
+##
+## 什么时候需要它：视觉网格里如果**并进了别的几何**（典型是体素模型把各档 LOD 粗模
+## 并进同一个网格的 LOD 槽），形状就不能再用它算 —— 包围盒、凸包、三角网都会多出那层
+## 更胖更钝的面，玩家人会撞到看不见的东西。这时把"只含主模几何"的那一份传进来即可，
+## 不用再挂一个隐藏的 MeshInstance3D 当替身。
+@export var shape_mesh: Mesh:
+	set(value):
+		shape_mesh = value
+		_rebuild.call_deferred()
+
 @export var shape_mode: Shape = Shape.CONVEX:
 	set(value):
 		shape_mode = value
@@ -151,8 +162,8 @@ func _resolve_source() -> MeshInstance3D:
 	return _parent_mesh()
 
 
-func _clipped_aabb(mi: MeshInstance3D) -> AABB:
-	var bb := mi.get_aabb()
+func _clipped_aabb(mi: MeshInstance3D, geo: Mesh = null) -> AABB:
+	var bb: AABB = geo.get_aabb() if geo != null else mi.get_aabb()
 	if has_clip:
 		var hit := bb.intersection(clip)
 		bb = hit if hit.size != Vector3.ZERO else clip
@@ -169,7 +180,12 @@ func _rebuild() -> void:
 		return
 	_pending_build = false
 	var mi := _resolve_source()
-	if mi == null or mi.mesh == null:
+	if mi == null:
+		_clear()
+		return
+	# 算形状的几何：优先用显式给的 shape_mesh（视觉网格并了别的东西时必须走这条）
+	var geo: Mesh = shape_mesh if shape_mesh != null else mi.mesh
+	if geo == null:
 		_clear()
 		return
 	if _shape_node == null:
@@ -180,15 +196,15 @@ func _rebuild() -> void:
 			_shape_node.name = shape_node_name
 			add_child(_shape_node)
 
-	var bb := _clipped_aabb(mi)
+	var bb := _clipped_aabb(mi, geo)
 	var shape: Shape3D = null
 	match shape_mode:
 		Shape.BOX:
 			shape = _box_shape(bb)
 		Shape.CONVEX:
-			shape = _convex_shape(mi, bb)
+			shape = _convex_shape(geo, bb)
 		Shape.TRIMESH:
-			shape = _trimesh_shape(mi, bb)
+			shape = _trimesh_shape(geo, bb)
 	if shape == null:
 		_clear()
 		return
@@ -204,13 +220,13 @@ func _box_shape(bb: AABB) -> BoxShape3D:
 	return box
 
 
-func _convex_shape(mi: MeshInstance3D, bb: AABB) -> Shape3D:
+func _convex_shape(mesh: Mesh, bb: AABB) -> Shape3D:
 	# **第二个参数 simplify 必须是 false**：开着它走的是"凸包顶点再简化"那一步，
 	# 实测单个模型 52–192 ms（car_wheel 192、car_sedan 95、car_hood 76、car_door 52），
 	# 关掉只要 0–4 ms，点数几乎不变（14→12 / 30→26 / 56→32 / 8→8）。
 	# 默认 shape_mode 就是 CONVEX，所以每个交互体都会走这里 —— 一项就能吃掉整关起关的一半。
 	# clean=true 保留：去掉共面/重复顶点，便宜且显著减点（全关时车壳有 10706 点）。
-	var cv := mi.mesh.create_convex_shape(true, false)
+	var cv := mesh.create_convex_shape(true, false)
 	if cv == null or cv.get_points().is_empty():
 		return _box_shape(bb)
 	var pts := cv.get_points()
@@ -239,11 +255,11 @@ func _convex_shape(mi: MeshInstance3D, bb: AABB) -> Shape3D:
 	return cv
 
 
-func _trimesh_shape(mi: MeshInstance3D, bb: AABB) -> Shape3D:
+func _trimesh_shape(mesh: Mesh, bb: AABB) -> Shape3D:
 	if has_clip:
 		# 三角网裁剪要逐三角形判断，成本高且容易切出洞 —— 裁剪场景一律退回 BOX
 		return _box_shape(bb)
-	var tri := mi.mesh.create_trimesh_shape()
+	var tri := mesh.create_trimesh_shape()
 	if tri == null:
 		return _box_shape(bb)
 	_shape_node.position = Vector3.ZERO

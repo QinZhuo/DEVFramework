@@ -15,7 +15,29 @@
 -- --script all                       # 只在收尾/提交前，或改到公共层时
 ```
 
-默认自动并行（`auto_parallelism()`：逻辑核数/2，封顶 8）。需要逐用例实时输出时用 `--parallel=1`。
+**要验多个文件时，一次传列表并行跑，不要写 `foreach` 一个文件一个进程地跑。**
+两者隔离性相同（点名列表时**每个文件一个独立子进程**），但 `foreach` 每文件多付一次约 3 秒启动、
+且完全没有并发。实测同样 8 个文件：`foreach` **84 秒**、一次并行 **27 秒**（3.1 倍）。
+
+```
+-- --script "test_a,test_b,test_c" --parallel=8     # 推荐
+-- --script $files --parallel=8                     # PowerShell 数组直传（展开成多个 token 也认）
+-- --script=a --script=b                            # 重复传也认，自动去重
+```
+
+`--parallel=N` 只是**并发上限**，不必等于文件数；点名列表永远是每文件一个进程，不会被装箱合并。
+
+**什么时候不要用它**：需要逐用例耗时（`[测试] 通过 1.4s`）或某条断言的前后文时 ——
+并行模式的子进程由 `OS.create_process` 启动，stdout 不转发，只有汇总回父进程。
+那时用单文件跑，或 `-- --script test_x --profile`（每条用例出墙钟/游戏时间/帧数）。
+另外选择器是**前缀匹配**：点名 `test_snow` 会把 `test_snow_world` 一起带进来。
+
+| 目的 | 命令 |
+| --- | --- |
+| 验 N 个文件都还绿 | `--script "a,b,c" --parallel=N` |
+| 看某文件逐用例耗时 / 断言细节 | `--script test_x`（单文件） |
+| 定位"为什么这条慢/这条时间没走" | `--script test_x --profile` |
+| 全量回归 | `--script all --parallel=<核数/2，封顶 12>` |
 
 ## 用例之间共享重型夹具
 

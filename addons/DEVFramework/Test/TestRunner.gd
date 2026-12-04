@@ -272,7 +272,7 @@ static func _run_inline(source: String, mode: String, logger: Object, deadline: 
 	return _summary(acc, "<inline>", mode, text)
 
 static func _new_acc() -> Dictionary:
-	return {"total": 0, "failed": 0, "failures": [], "cases": [], "skipped": [], "slow": [],
+	return {"total": 0, "failed": 0, "failures": [], "cases": [], "methods": [], "skipped": [], "slow": [],
 		"overruns": [], "aborted": false, "aborted_reason": ""}
 
 
@@ -400,6 +400,8 @@ static func _run_one_case(item: Dictionary, acc: Dictionary, deadline: int, plan
 		## 用例间复位会话级静态状态：漏清会让下一个用例读到上一个的残留
 		ResetTool.all()
 		var limit := int(inst.max_duration_ms())
+		# 逐用例耗时进报告: 并行模式的子进程 stdout 不转发, 没有这条就只能退回"一个文件一个进程"跑。
+		acc["methods"].append({"file": label, "method": mname, "elapsed_ms": elapsed, "body_ms": body_ms})
 		if limit > 0 and elapsed > limit:
 			## suggested_max_ms: 取"本次实测"与"历史基线×1.5"的较大者 —— 只看单次会被一次抖动带偏。
 			acc["overruns"].append({
@@ -457,6 +459,7 @@ static func _summary(acc: Dictionary, script_label: String, mode: String, text: 
 		"failed": failed,
 		"failures": acc["failures"],
 		"cases": acc["cases"],
+		"methods": acc.get("methods", []),
 		"skipped": acc["skipped"],
 		"slow_skipped": acc.get("slow", []),
 		"aborted_reason": acc.get("aborted_reason", ""),
@@ -475,6 +478,7 @@ static func merge_summaries(parts: Array, script_label: String) -> Dictionary:
 	var aborted := false
 	var failures: Array = []
 	var cases: Array = []
+	var methods: Array = []
 	var overruns: Array = []
 	var ran := {}
 	var skip_seen := {}
@@ -489,6 +493,7 @@ static func merge_summaries(parts: Array, script_label: String) -> Dictionary:
 		aborted = aborted or bool(d.get("aborted", false))
 		failures.append_array(d.get("failures", []))
 		overruns.append_array(d.get("overruns", []))
+		methods.append_array(d.get("methods", []))
 		for c in d.get("cases", []):
 			cases.append(c)
 			ran[str(c.get("case", ""))] = true
@@ -503,7 +508,7 @@ static func merge_summaries(parts: Array, script_label: String) -> Dictionary:
 			skipped.append(skip_seen[key]["entry"])
 	var merged := {
 		"total": total, "passed": total - failed, "failed": failed,
-		"failures": failures, "cases": cases, "skipped": skipped,
+		"failures": failures, "cases": cases, "methods": methods, "skipped": skipped,
 		"overruns": overruns, "aborted": aborted,
 		"elapsed_ms": elapsed_ms, "estimated_ms": estimated_ms,
 		"mode": MODE_BOTH, "script": script_label,
