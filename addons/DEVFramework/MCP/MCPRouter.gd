@@ -57,9 +57,10 @@ func resolve_route(tool_name: String, args: Dictionary) -> Dictionary:
 		return _route_of(hit, "instance=%s" % raw)
 	# 没传 instance: 只有"本机只有一个实例"时才就地执行。
 	# 多实例并存时必须显式指定, 否则会静默改到发起请求的那个项目 —— 多 agent 并行时尤其危险。
+	# 按 own_uid 判定"自己", 而不是条目里的 is_self —— 那个字段是写入方填的, 跨进程不一定准。
 	var others: Array = []
 	for item in hub.snapshot():
-		if not bool(item.get("is_self", false)):
+		if str(item.get("uid", "")) != str(hub.own_uid):
 			others.append(item)
 	if others.is_empty():
 		return {"port": 0}

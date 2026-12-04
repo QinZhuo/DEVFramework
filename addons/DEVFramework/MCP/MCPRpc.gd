@@ -46,6 +46,9 @@ func _init(owner) -> void:
 ## 方法表是"有哪些方法"的**唯一**判据(传输层据此回 404, 这里据此派发); 加一个方法只改这张表 + 一个分支。
 const RPC_METHODS := [
 	"server/discover",
+	## 老式客户端(面板探针用的 SDK 1.x)只会发这两条握手。它们无副作用, 且只回能力声明。
+	"initialize",
+	"notifications/initialized",
 	"tools/list",
 	"tools/call",
 	"prompts/list",
@@ -64,6 +67,22 @@ func supports_rpc_method(method: String) -> bool:
 	return RPC_METHODS.has(method)
 
 
+## 握手结果: 只回能力声明, 不建会话、不发 Mcp-Session-Id。
+## protocolVersion 回的是**客户端自己认识**的版本(由传输层按它请求的值挑选), 否则 SDK 会直接判失败。
+func _legacy_initialize(ctx: Dictionary) -> Dictionary:
+	var ver := str(ctx.get("negotiated_version", ""))
+	if ver.is_empty():
+		ver = MCPTransport.LEGACY_FALLBACK_VERSION
+	var caps: Dictionary = _server_capabilities()
+	var result := {
+		"protocolVersion": ver,
+		"capabilities": caps,
+		"serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
+		"instructions": _server_instructions(),
+	}
+	return result
+
+
 ## 处理一条 JSON-RPC 请求(MCP), 返回响应字典(通知返回空字典)。ctx 由传输层给出, 版本/客户端能力/身份都已逐请求校验过。
 func handle(req: Dictionary, ctx: Dictionary = {}) -> Dictionary:
 	var req_id: Variant = req.get("id", null)
@@ -78,6 +97,10 @@ func handle(req: Dictionary, ctx: Dictionary = {}) -> Dictionary:
 	match method:
 		"server/discover":
 			return {"jsonrpc": "2.0", "id": req_id, "result": _discover_result()}
+		"initialize":
+			return {"jsonrpc": "2.0", "id": req_id, "result": _legacy_initialize(ctx)}
+		"notifications/initialized":
+			return {}
 		"tools/list":
 			return _rpc_list(req_id, "tools", _enabled_tool_defs(), params)
 		"prompts/list":

@@ -65,6 +65,8 @@ func test_single_instance_without_target_runs_locally() -> void:
 	var h: Variant = _hub_with({
 		"Self@me#1": _entry("Self@me#1", "Self@me", 9988, true),
 	})
+	h.set_self("Self@me#1", "Self@me", "Self", "D:/Self@me")
+	h.set_self_port(9988)
 	var r: Dictionary = _router(h).resolve_route("list_dir", {})
 	assert_eq(int(r.get("port", -1)), 0, "只有本实例时可省略 instance")
 
@@ -74,6 +76,9 @@ func test_multi_instance_without_target_errors() -> void:
 		"Self@me#1": _entry("Self@me#1", "Self@me", 9988, true),
 		"A@abc#3": _entry("A@abc#3", "A@abc", 5555),
 	})
+	# 路由按 own_uid 判定"自己", 用例必须把本实例身份告诉 hub。
+	h.set_self("Self@me#1", "Self@me", "Self", "D:/Self@me")
+	h.set_self_port(9988)
 	var r: Dictionary = _router(h).resolve_route("list_dir", {})
 	assert_true(r.has("error"), "多实例并存且未指定 instance 时必须报错，不能猜")
 	assert_false(r.has("port"), "报错时不应给出端口")

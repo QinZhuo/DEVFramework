@@ -11,6 +11,9 @@ const SETTING_TOKEN := "dev_framework/mcp/token"
 
 ## 唯一支持的协议版本。2026-07-28 起协议无握手、无会话, 每个请求自带版本与客户端能力。
 const PROTOCOL_VERSION := "2026-07-28"
+## 握手阶段可以回给老客户端的版本(SDK 1.x 认这些); 回别的会被它判为"服务器版本不支持"。
+const LEGACY_VERSION := ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05", "2024-10-07"]
+const LEGACY_FALLBACK_VERSION := "2025-11-25"
 
 
 static var _reject_noted := {}
@@ -30,6 +33,14 @@ const META_CLIENT_CAPS_KEY := "io.modelcontextprotocol/clientCapabilities"
 const META_CLIENT_INFO_KEY := "io.modelcontextprotocol/clientInfo"
 
 const HEADER_VERSION := "mcp-protocol-version"
+## 老式客户端(如面板探针用的 SDK 1.x)只会发 initialize 握手, 且不带 2026-07-28 的逐请求头。
+## 只对**握手这一条**放行: 它不读工程、不改任何东西, 放行不会让旧客户端拿到额外能力 ——
+## 握手之后它发来的 tools/call 仍会被下面的严格校验拒掉。
+const LEGACY_HANDSHAKE := ["initialize", "notifications/initialized"]
+## 只读能力查询: 老客户端握手后紧接着就发这几条。它们不读工程状态、不改任何东西,
+## 放行的后果只是"让旧探针能列出工具清单"; 一旦它要 tools/call, 仍会被严格校验拦下。
+const LEGACY_READONLY := ["tools/list", "prompts/list", "resources/list", "resources/templates/list"]
+
 const HEADER_METHOD := "mcp-method"
 const HEADER_NAME := "mcp-name"
 
@@ -119,6 +130,8 @@ func on_request(method: String, path: String, query: String, headers: Dictionary
 ## 缺头/缺 _meta/版本不一致一律拒绝 —— "缺了就按当前版本猜"的兜底与客户端真实意图无关, 只会把错误推迟到工具执行。
 func _context(req: Dictionary, headers: Dictionary) -> Dictionary:
 	var method := str(req.get("method", ""))
+	if LEGACY_HANDSHAKE.has(method) or LEGACY_READONLY.has(method):
+		return _legacy_context(req, headers)
 	var header_version := str(headers.get(HEADER_VERSION, "")).strip_edges()
 	if header_version.is_empty():
 		return {"error": "缺少 %s 请求头(协议 %s 要求每条请求都带)" % [HEADER_VERSION, PROTOCOL_VERSION],
@@ -166,6 +179,32 @@ func _context(req: Dictionary, headers: Dictionary) -> Dictionary:
 		"meta": meta,
 	}
 
+
+## 握手请求的上下文: 老客户端不声明版本/能力, 这里按"最小权限"补齐 —— 没有 client_info,
+## 也没有任何声明能力, 后续它若真的调工具, 仍走严格校验。
+func _legacy_context(req: Dictionary, headers: Dictionary) -> Dictionary:
+	var rparams: Variant = req.get("params", null)
+	var info: Dictionary = {}
+	var requested := ""
+	if rparams is Dictionary:
+		var p: Dictionary = rparams
+		if p.get("clientInfo") is Dictionary:
+			info = p["clientInfo"]
+		requested = str(p.get("protocolVersion", "")).strip_edges()
+	# 回它一个自己认识、且我们语义上最接近的版本, 否则 SDK 会以"服务器版本不支持"直接失败。
+	var negotiated := requested if LEGACY_VERSION.has(requested) else LEGACY_FALLBACK_VERSION
+	var hv := str(headers.get(HEADER_VERSION, "")).strip_edges()
+	if LEGACY_VERSION.has(hv):
+		requested = hv
+	return {
+		"method": str(req.get("method", "")),
+		"version": PROTOCOL_VERSION,
+		"legacy": true,
+		"requested_version": requested,
+		"negotiated_version": negotiated,
+		"client_info": info,
+		"meta": {},
+	}
 
 ## 请求体里"名字"的来源: tools/call 与 prompts/get 看 params.name, 资源类看 params.uri。
 static func _rpc_name(req: Dictionary) -> String:
