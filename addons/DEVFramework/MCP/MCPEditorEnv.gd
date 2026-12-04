@@ -38,6 +38,10 @@ static func play_custom_scene(path: String) -> void:
 	EditorInterface.play_custom_scene(path)
 
 
+static func is_playing_scene() -> bool:
+	return EditorInterface.is_playing_scene()
+
+
 static func stop_playing_scene() -> void:
 	EditorInterface.stop_playing_scene()
 

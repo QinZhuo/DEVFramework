@@ -364,8 +364,11 @@ func _rpc_tools_call(req_id: Variant, req: Dictionary, params: Dictionary) -> Di
 	var arguments: Dictionary = raw_args
 	_log_tool_args(tool_name, arguments)
 	if not server._tool_handlers.has(tool_name):
+		# 改名后客户端缓存的清单可能还是旧名: 直接给最接近的现名, 并点明重连可刷新。
+		var near := MCPArgs.nearest(tool_name, server._tool_handlers.keys())
+		var lead := "" if near.is_empty() else "最接近的现有工具: %s(工具可能已改名, 重连 MCP 客户端可刷新清单)\n" % near
 		return _jsonrpc_error(req_id, ERR_INVALID_PARAMS,
-			"Unknown tool: %s\n%s" % [tool_name, _toolset_hint(tool_name)])
+			"Unknown tool: %s\n%s%s" % [tool_name, lead, _toolset_hint(tool_name)])
 	# 多实例路由: 目标不是本实例时, 把整条请求**原样转发**到目标实例的 MCP 端点。
 	var route: Dictionary = server._resolve_route(tool_name, arguments)
 	if not str(route.get("error", "")).is_empty():

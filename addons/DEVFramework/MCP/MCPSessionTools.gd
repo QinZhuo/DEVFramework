@@ -94,6 +94,7 @@ static func tools() -> Array:
 				"wait_sec": {"type": "number", "minimum": 0, "maximum": 25, "description": "启动后最多阻塞秒数(默认 5, 0=立即回 job_id); 长测试建议 0~5 再用 job_wait。"},
 				"queue": {"type": "boolean", "description": "已有任务在跑时: false(默认)回 started_now=false 的忙碌快照; true 先排队(最多 20s)再启动。"},
 				"in_process": {"type": "boolean", "description": "true=在编辑器进程内跑(能断言内存态, 但会重置静态态并与别人相撞); 默认独立子进程。"},
+				"keep_game": {"type": "boolean", "description": "process=game 且自动拉起过游戏时: true=跑完把游戏留着(要继续上手看); 默认 false=跑完就停掉, 不留孤儿进程。"},
 				"timeout_sec": {"type": "number", "minimum": 0, "description": "子进程硬超时秒数, 默认 1800, 0=不限。"},
 				"actor": MCPToolContract.actor_arg(),
 			}, "required": ["process", "script"]},

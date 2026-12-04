@@ -1136,6 +1136,7 @@ func _reset_tools() -> void:
 	_tool_defs.clear()
 	_tool_schemas.clear()
 	_mod_cache.clear()
+	_runtime_obj = null
 
 
 func _register_editor_tools() -> void:
@@ -1398,7 +1399,8 @@ func _router():
 ## 运行时（游戏进程）模块的唯一入口（懒创建：它要回指本服务器）。
 func _runtime():
 	if _runtime_obj == null:
-		_runtime_obj = MCPRuntime.new(self)
+		# 按磁盘版本取: 改 MCPRuntime 只需 refresh_tools, 不再要求重启编辑器。
+		_runtime_obj = _mod("MCPRuntime").new(self)
 	return _runtime_obj
 
 

@@ -76,6 +76,38 @@ static func _check_unknown(props: Dictionary, args: Dictionary, prefix: String, 
 		out.append('"%s%s" 不是本工具的合法参数%s。可用参数: %s。' % [prefix, k, hint, " / ".join(PackedStringArray(names))])
 
 ## 找最接近的已知参数名。
+## 先按"下划线分词交集"找: 改名多半是词序调换(game_control → control_game), 编辑距离抓不到。
+static func nearest(name: String, known: Array) -> String:
+	var want := _name_tokens(name)
+	var best := ""
+	var best_score := 0
+	for k in known:
+		var kk := str(k)
+		if kk == name:
+			continue
+		var score := 0
+		for w in want:
+			if _name_tokens(kk).has(w):
+				score += 2
+		# 同分时取更短的名字: "tool_search" 应指向 "search_tools" 而不是更长的近义词。
+		score = score * 100 - kk.length()
+		if score > best_score:
+			best_score = score
+			best = kk
+	return best if best_score > 0 else _nearest(name, known)
+
+
+## 名字分词: 小写、按 _ 切, 去掉复数 s —— "tools" 与 "tool" 视为同一词。
+static func _name_tokens(n: String) -> Array:
+	var out: Array = []
+	for part in n.to_lower().split("_", false):
+		var t := str(part)
+		if t.ends_with("s") and t.length() > 3:
+			t = t.substr(0, t.length() - 1)
+		out.append(t)
+	return out
+
+
 static func _nearest(name: String, known: Array) -> String:
 	var best := ""
 	var best_d := _NEAREST_MAX_DISTANCE

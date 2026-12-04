@@ -270,12 +270,22 @@ func _run_tests_in_game(args: Dictionary) -> Dictionary:
 	if script != "":
 		fwd["script"] = script
 	var auto_started := false
+	# 只收"本次自己拉起、且期间没被换成别的实例"的那个游戏: 用 pids 差集 + token 判定。
+	# 人和别的 agent 都可能在你跑测试期间 F5 或重启游戏 —— 那种一律不碰。
+	var spawned_before: Array = ProcessState.spawned_game_pids.duplicate()
+	var started_token := ""
+	# 已有游戏在跑 = 可能是"你正手动 F5 在玩的那个": 不静默把测试注入进去, 要显式 force。
+	if _game_running() and not VariantTool.get_bool(args, "force"):
+		var who: String = ProcessState.game_owner if not ProcessState.game_owner.is_empty() else "未知(可能是你手动启动的)"
+		return server._err_conflict("已有游戏在运行(启动者: %s), 测试会被注入到那个实例里" % who,
+			"要往正在玩的游戏里跑测试就带 force=true; 只想验证代码请用 process=editor(独立子进程, 不碰运行中的游戏)")
 	if not _has_game_session():
 		var started: Dictionary = await _call_run_game({})
 		if bool(started.get("is_error", false)):
 			return started
 		auto_started = true
 		# 自动启动在调试线 15s 内未就绪时, 启动本身仍返回成功文案, 故必须单独判就绪标志。
+		started_token = ProcessState.game_token
 		if not bool(server._game_ready):
 			return server._err_transient("已自动启动游戏, 但调试线 15 秒内未就绪, 本轮测试未执行",
 				"稍后重试; 或 control_game(action=start) 后确认游戏窗口已进入主场景再调 run_tests")
@@ -295,6 +305,24 @@ func _run_tests_in_game(args: Dictionary) -> Dictionary:
 		payload["auto_started_game"] = true
 		var keep_text := str(payload.get("text", ""))
 		payload["text"] = "[已自动启动游戏进程(此前无运行实例)]\n%s" % keep_text
+		# 测试自己拉起的游戏, 默认跑完就收: 留着会变成没人管得到的孤儿进程(占端口/占内存)。
+		# 但只在"仍然是本次这个实例"时才收 —— token 变了说明期间有人重启过游戏, 一律不碰。
+		var still_mine := not started_token.is_empty() and ProcessState.game_token == started_token
+		if not VariantTool.get_bool(args, "keep_game") and still_mine:
+			var new_pids: Array = ProcessState.spawned_game_pids.filter(func(pid): return not spawned_before.has(pid))
+			server._mod("MCPEditorEnv").stop_playing_scene()
+			_kill_spawned_games(new_pids)
+			ProcessState.game_owner = ""
+			ProcessState.game_token = ""
+			server._game_ready = false
+			payload["game_stopped"] = true
+		elif not still_mine:
+			payload["game_stopped"] = false
+			payload["game_stop_skipped"] = "期间游戏实例已被替换(启动凭据变了), 本次不停止任何游戏"
+	else:
+		# 复用了已存在的游戏: 用例跑在"别人或你自己正在玩的那个实例"里, 必须让调用方知道。
+		payload["ran_in_running_game"] = true
+		payload["game_owner"] = ProcessState.game_owner
 	return server._ok_json(payload)
 
 
@@ -396,8 +424,6 @@ func call_control_game(args: Dictionary) -> Dictionary:
 					return server._fail("旧游戏实例 5 秒内未停止, 无法重启。请用 control_game(action=stop) 确认状态后重试。")
 			var started: Dictionary = await _call_run_game(args)
 			if not bool(started.get("is_error", false)):
-				ProcessState.game_owner = server.actor(args)
-				ProcessState.game_token = JobTool.new_token()
 				started = _attach_game_token(started)
 			return started
 		"stop":
@@ -406,6 +432,19 @@ func call_control_game(args: Dictionary) -> Dictionary:
 
 
 ## 编辑器模式且游戏调试线活跃（编辑器进程指向游戏进程的数据/操作要走代理）
+## 有游戏在跑吗: 调试会话活着, 或编辑器仍在播放, 或还有本进程 spawn 的游戏没退出。
+## 只看调试会话是不够的 —— 测试/断点结束后会话会消失, 而游戏进程还在跑。
+func _game_running() -> bool:
+	if _has_game_session():
+		return true
+	if Engine.is_editor_hint() and bool(server._mod("MCPEditorEnv").is_playing_scene()):
+		return true
+	for pid in ProcessState.spawned_game_pids:
+		if int(pid) > 0 and OS.is_process_running(int(pid)):
+			return true
+	return false
+
+
 func _has_game_session() -> bool:
 	return server.is_editor_mode() and server.debugger_plugin != null and server.debugger_plugin.has_active_session()
 
@@ -516,9 +555,15 @@ func _call_run_game(args: Dictionary) -> Dictionary:
 	# 该进程没有 EngineDebugger 调试线, 只能靠它自己开的 MCP 端点寻址。
 	var extra: String = VariantTool.get_string(args, "extra_args").strip_edges()
 	if not extra.is_empty():
-		return _spawn_game_process(scene, extra)
+		ProcessState.game_owner = server.actor(args)
+		ProcessState.game_token = JobTool.new_token()
+		return _attach_game_token(_spawn_game_process(scene, extra))
 	# 以调试模式启动(等效编辑器 F5): 编辑器自动建立 EngineDebugger 调试线。
 	server._mod("MCPEditorEnv").play_custom_scene(scene)
+	# 谁启动的游戏、凭据是什么, 在**启动处**统一铸一次 —— 否则 run_tests 自动启动会拿不到 token,
+	# 后续"只收自己启动的那个"就判不出来。
+	ProcessState.game_owner = server.actor(args)
+	ProcessState.game_token = JobTool.new_token()
 	var ok_ready := await _wait_game_ready(15.0)
 	if not ok_ready:
 		return server._ok("已启动游戏(场景=%s), 但调试线 %d 秒内未就绪, 稍后重试运行时工具。" % [scene, int(15.0)])
@@ -546,15 +591,24 @@ func _attach_game_token(result: Dictionary) -> Dictionary:
 func _call_stop_game(args: Dictionary) -> Dictionary:
 	if not Engine.is_editor_hint():
 		return server._fail("仅在编辑器模式可停止游戏")
-	if server.debugger_plugin == null or not server.debugger_plugin.has_active_session():
+	var has_session: bool = server.debugger_plugin != null and server.debugger_plugin.has_active_session()
+	# 会话可能在测试结束/断线后消失, 而编辑器仍在"播放中"(进程还活着) —— 那种情况必须能停,
+	# 否则 run_tests 自动拉起的游戏会变成没人管得到的孤儿进程。
+	var playing: bool = bool(server._mod("MCPEditorEnv").is_playing_scene()) if Engine.is_editor_hint() else false
+	if not has_session and not playing and ProcessState.spawned_game_pids.is_empty():
 		return server._fail("当前没有运行中的游戏")
+	# 没有调试会话就无法证明"这个游戏是谁启动的": 可能是你手动 F5 正在玩的那个。
+	# 不静默停 —— 要停必须显式 force。
+	if not has_session and not VariantTool.get_bool(args, "force"):
+		return server._err_conflict("没有调试会话, 无法证明这个游戏是谁启动的",
+			"若确实要停编辑器里当前那个游戏(例如你手动 F5 的), 再带 force=true 调用")
 	var me: String = str(server.actor(args))
 	var token := VariantTool.get_string(args, "game_token").strip_edges()
 	var token_ok := not token.is_empty() and token == ProcessState.game_token
 	var owner_known := not (ProcessState.game_owner.is_empty() or ProcessState.game_owner == "shared")
 	# 停别人的游戏是破坏性的: 他可能正在断点里看状态、正在跑截图/输入模拟。
 	# 归属不可证明(共享身份/没带 token)时**不静默放行**, 而是要求明示: 带 token 或 force。
-	if not VariantTool.get_bool(args, "force") and not token_ok and not (owner_known and not JobTool.owners_differ(ProcessState.game_owner, me)):
+	if has_session and not VariantTool.get_bool(args, "force") and not token_ok and not (owner_known and not JobTool.owners_differ(ProcessState.game_owner, me)):
 		return server._err_conflict(
 			"拒绝停止游戏: 启动者不可验证(game_owner=%s, 你是 %s, game_token 未命中)。" % [ProcessState.game_owner if not ProcessState.game_owner.is_empty() else "(未知)", me],
 			"按顺序试: ① 带上启动时返回的 game_token; ② 用 whoami 确认自己的 actor(多代理时应显式传 actor); ③ 确认要停别人的游戏才带 force=true。",
@@ -579,13 +633,17 @@ func _call_stop_game(args: Dictionary) -> Dictionary:
 
 
 ## 杀掉本会话 spawn 的独立游戏进程, 返回终止个数。
-func _kill_spawned_games() -> int:
+func _kill_spawned_games(only: Array = []) -> int:
 	var n := 0
+	var keep: Array = []
 	for pid in ProcessState.spawned_game_pids:
+		if not only.is_empty() and not only.has(pid):
+			keep.append(pid)
+			continue
 		if int(pid) > 0 and OS.is_process_running(int(pid)):
 			OS.kill(int(pid))
 			n += 1
-	ProcessState.spawned_game_pids.clear()
+	ProcessState.spawned_game_pids = keep
 	return n
 
 
