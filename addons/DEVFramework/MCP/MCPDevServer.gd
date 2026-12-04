@@ -15,6 +15,8 @@ const MCPRuntime := preload("res://addons/DEVFramework/MCP/MCPRuntime.gd")
 const MCPTransport := preload("res://addons/DEVFramework/MCP/MCPTransport.gd")
 const MCPFormat := preload("res://addons/DEVFramework/MCP/MCPFormat.gd")
 const MCPToolContract := preload("res://addons/DEVFramework/MCP/MCPToolContract.gd")
+## 工具元数据(分类/工具集/确认策略): 服务器要按它过滤与判定, 故编译期绑定。
+const MCPToolMeta := preload("res://addons/DEVFramework/MCP/MCPToolMeta.gd")
 
 ## ------- 工具域文件 -------
 ## 域脚本 = 一个文件一组工具, 统一暴露 static func register(add_tool) 或 static func tools()。
@@ -75,24 +77,26 @@ const DEFAULT_MAX_OUTPUT_CHARS := 24000
 
 
 ## ------- MCP 常量 -------
+## 唯一支持的协议版本: 2026-07-28 —— 无握手、无会话、无 GET 流。
 const PROTOCOL_VERSION := MCPTransport.PROTOCOL_VERSION
-
-## 支持的协议版本, 新到旧。用于 initialize 回显与 -32022 的 supported 列表。
-## 支持多版本 ≠ 为每版写一套实现: 差异只在"新字段要不要发"。
 const SUPPORTED_PROTOCOL_VERSIONS := MCPTransport.SUPPORTED_PROTOCOL_VERSIONS
 
-## 2026-07-28 起版本改为**逐请求**声明, 且 HTTP 传输必须同时带同名请求头。
+## 每条请求自带的元信息(_meta 下)。2026-07-28 起版本与客户端能力逐请求声明。
 const META_VERSION_KEY := MCPTransport.META_VERSION_KEY
 const META_CLIENT_CAPS_KEY := MCPTransport.META_CLIENT_CAPS_KEY
-## 首个"逐请求声明版本"的协议版本: 自它起 _meta 必须带 protocolVersion 与
-## clientCapabilities, 缺任一即 malformed request(-32602)。
-const META_REQUIRED_SINCE := MCPTransport.META_REQUIRED_SINCE
-const HEADER_VERSION := MCPTransport.HEADER_VERSION
+const META_CLIENT_INFO_KEY := MCPTransport.META_CLIENT_INFO_KEY
+const META_SERVER_INFO_KEY := "io.modelcontextprotocol/serverInfo"
+## 内部转发时的归属传递: 会话头已随协议取消, 身份统一走 _meta。
+const META_ACTOR_KEY := "devframework/actor"
+
+## 扩展标识: 只声明真正实现的方法, 声明了却调不通比不声明更糟。
+const EXT_TASKS := "io.modelcontextprotocol/tasks"
+const EXT_SKILLS := "io.modelcontextprotocol/skills"
 
 ## ======= 错误码 =======
 const ERR_PARSE := MCPTransport.ERR_PARSE
-## JSON-RPC: 方法名不在 _handlers 里。
-const ERR_METHOD_NOT_FOUND := -32601
+## JSON-RPC: 方法名不在方法表里(传输层同时把 HTTP 状态码置为 404)。
+const ERR_METHOD_NOT_FOUND := MCPTransport.ERR_METHOD_NOT_FOUND
 ## JSON-RPC: 参数结构/取值不合法(同参数重试无意义)。
 const ERR_INVALID_PARAMS := MCPTransport.ERR_INVALID_PARAMS
 ## 服务端内部异常(通常是 handler 未产出结果)。
@@ -101,17 +105,19 @@ const ERR_INTERNAL := -32603
 const ERR_TRANSPORT_REJECTED := MCPTransport.ERR_TRANSPORT_REJECTED
 ## 逐请求版本与 HTTP 头不一致。
 const ERR_HEADER_MISMATCH := MCPTransport.ERR_HEADER_MISMATCH
-## 协商完成后仍发来不受支持的版本。
+## 未实现的协议版本。
 const ERR_UNSUPPORTED_VERSION := MCPTransport.ERR_UNSUPPORTED_VERSION
 
-## tools/list 等可缓存结果的建议缓存时长(工具清单在进程生命周期内静态)。
+## 可缓存结果(discover/各 list/read)的缓存提示: 进程内这些清单是静态的。
 const LIST_TTL_MS := 600000
+## tools/list 等列表默认每页条数; 0 = 不分页(搜索/补全仍可按需缩小)。
+const LIST_PAGE_SIZE := 100
 
 const SERVER_NAME := "godot-dev-mcp"
-const SERVER_VERSION := "0.3.0"
+const SERVER_VERSION := "0.4.0"
 
-## 服务器级使用说明(initialize / server:discover 的 instructions 字段), 面向模型。
-const BASE_INSTRUCTIONS := "Godot 开发调试 MCP 服务器(编辑器/游戏双模式): 改场景节点前先 get_scene_tree/get_node_info; 不确定 Godot 原生 API 先 classdb_query; get_logs / clear_logs / eval_code 用**必填** process 参数选进程(editor|game; 游戏进程工具需游戏在跑、导出运行时=本进程); simulate_*/take_screenshot(game) 作用于游戏进程(编辑器里调用经调试线转发)。"
+## 服务器级使用说明(discover 的 instructions 字段), 面向模型。
+const BASE_INSTRUCTIONS := "Godot 开发调试 MCP 服务器(编辑器/游戏双模式): 改场景节点前先 get_scene_tree/get_node_info; 不确定 Godot 原生 API 先 classdb_query; get_logs / clear_logs / eval_code 用**必填** process 参数选进程(editor|game; 游戏进程工具需游戏在跑、导出运行时=本进程); simulate_*/take_screenshot(game) 作用于游戏进程(编辑器里调用经调试线转发)。长任务(run_tests/build_native)用 job_wait 轮询; 工作流入口见 prompts/list。"
 
 ## 模式
 const MODE_EDITOR := "editor"
@@ -127,8 +133,10 @@ var _http: MCPTcpHttpServer
 var _logger: LogCaptureTool
 var _port := int(ProjectSettings.get_setting(SETTING_PORT, 8931))
 var _enabled := true
-## 是否已完成 initialize 版本协商(进程级单标志)。
-var _version_negotiated := false
+## 订阅流持有者(subscriptions/listen), 懒创建。
+var _notifications_obj = null
+## 已启用的工具集(见 MCPToolMeta.TOOLSETS)。空数组 = 全开。
+var _enabled_toolsets := []
 var _tool_handlers := {} # 工具名 -> Callable
 var _tool_defs := [] # 工具定义列表(MCP 格式)
 ## 工具名 -> inputSchema。入参校验按名直查, 不能遍历 _tool_defs —— 重名时会静默取到
@@ -160,9 +168,6 @@ const GAME_ERROR_DIGEST_KEEP := 20
 ## 游戏用例运行期间仍放行的工具。用例是长任务, 轮询/取消必须能进来;
 ## wait_for 也必须在内 —— 用例常"点了等结果"。
 const _GAME_TESTS_OPEN_TOOLS := ["run_tests", "job_wait", "job_cancel", "job_list", "wait_for"]
-
-## 逐条 JSON-RPC 请求日志的开关(现场可 set, 不必重启)。
-static var _log_rpc := false
 
 ## 本次注册表对应的"脚本世代"(见 MCPRegistryGuard.generation)。空 = 未重建过(启动时的注册)。
 var _registry_generation := ""
@@ -769,6 +774,8 @@ func _rebuild_registry(force := false) -> Dictionary:
 	var count := _tool_defs.size()
 	var fp := _schema_fingerprint()
 	LogTool.log("MCP", "手动重建工具注册表: %d 个工具, 指纹 %s, 世代 %s" % [count, fp, disk_gen])
+	# 清单真的换了: 订阅者手里的旧表立即失效(TTL 只是兜底, 不该让人等十分钟)。
+	_notify_tools_changed()
 	return {"rebuilt": true, "count": count, "fingerprint": fp,
 		"issues": _tool_audit_issues.duplicate(), "stale_leaves": _last_stale_leaves.duplicate(),
 		"generation": disk_gen, "disk_generation": disk_gen, "broken_scripts": [] as Array,
@@ -1018,6 +1025,9 @@ func stop() -> void:
 ## 只停监听(不动 _owner/不注销 logger), 供接管切换与自愈共用。
 func _stop_listening() -> void:
 	if _http:
+		# 订阅流是长连: 先按规范回一个正常结束的响应, 再断连接, 否则客户端只能看到"传输断了"。
+		if _notifications_obj != null:
+			_notifications_obj.close_all()
 		if _http.request_received.is_connected(_on_request):
 			_http.request_received.disconnect(_on_request)
 		_http.stop()
@@ -1326,44 +1336,42 @@ func _on_request(method: String, path: String, query: String, headers: Dictionar
 	_transport().on_request(method, path, query, headers, body, stream)
 
 
-## GET /mcp → 开启旧式 HTTP+SSE 会话。
-## 必须真的把流开出来: 回 405 时旧客户端会直接放弃, 一次 POST 都不发。
-func _serve_sse(stream, headers: Dictionary) -> void:
-	_transport()._serve_sse(stream, headers)
-
-
-## SSE 响应头(语义不同于一次 JSON-RPC 往返的 _cors_headers)。
-func _sse_headers(headers: Dictionary) -> Dictionary:
-	return _transport()._sse_headers(headers)
-
-
-## 通告给旧式客户端的 POST 地址。用绝对 URL: 部分旧客户端不会相对 SSE 的 URL 解析。
-func _endpoint_url() -> String:
-	return _transport()._endpoint_url()
-
-
-## CORS 响应头
+## CORS 响应头(会话与订阅流共用; 传输层与通知模块都经这里, 不各写一份)
 func _cors_headers(headers: Dictionary) -> Dictionary:
 	return _transport()._cors_headers(headers)
 
 
-func _make_session_id(headers: Dictionary) -> String:
-	return _transport()._make_session_id(headers)
+## 订阅流持有者。
+func _notifications():
+	if _notifications_obj == null:
+		_notifications_obj = _mod("MCPNotifications").new(self)
+	return _notifications_obj
 
 
-## ======= 调用方会话(多 agent 共用一个实例时的归属) =======
+## ======= 调用方身份(多 agent 共用一个实例时的归属) =======
 ## 所有协作原语 —— "谁的 job"、"谁能取消"、"谁改了这个文件" —— 都要先知道"这是谁发的"。
-## 身份来自 MCP 规范里的 Mcp-Session-Id 请求头; 没有该头的老客户端统一记为 shared(不误拦, 但也护不住),
-## 那种情况下工具可以显式传 actor 补上。
+## 2026-07-28 取消了会话头, 身份只可能来自两处: 客户端在 _meta 里自报的 clientInfo(自动),
+## 或工具参数里显式传的 actor(手动)。两处都没有时记 shared —— 不误拦, 但也护不住。
 static var _actor_now := "shared"
 static var _sessions := {}   # actor -> {actor, first_seen, last_seen, calls, last_method, client_info}
 
-## 会话头 → 归属标识。transport 的默认会话名视为"没有身份"(所有老客户端都会落到它上面)。
-static func _actor_key(headers: Dictionary) -> String:
-	var sid := str(headers.get("mcp-session-id", "")).strip_edges()
-	if sid.is_empty() or sid == "dev-framework-default-session":
+## 一条请求的归属标识: clientInfo 的 "name@version" 或内部转发显式带的 actor。
+static func _actor_key(ctx: Dictionary) -> String:
+	var forwarded := str((ctx.get("meta", {}) as Dictionary).get(META_ACTOR_KEY, "")).strip_edges()
+	if not forwarded.is_empty():
+		return forwarded
+	var info: Dictionary = ctx.get("client_info", {})
+	var name := str(info.get("name", "")).strip_edges()
+	if name.is_empty():
 		return "shared"
-	return sid
+	var ver := str(info.get("version", "")).strip_edges()
+	return name if ver.is_empty() else "%s@%s" % [name, ver]
+
+
+## 进入一条请求: 记归属 + 登记会话表(每次请求都重算, 不跨请求留存状态)。
+func _enter_request(ctx: Dictionary) -> void:
+	_actor_now = _actor_key(ctx)
+	_touch_session(_actor_now, str(ctx.get("method", "")), ctx.get("client_info", {}))
 
 
 ## 会话表上限: 它是诊断用的"谁在连我", 不是审计日志 —— 长跑实例(几万个请求/多 agent)只增不减
@@ -1372,7 +1380,7 @@ const MAX_SESSIONS := 64
 
 
 ## 每处理一条请求登记一次(给 whoami 与排查"谁在连我"用)。
-static func _touch_session(actor: String, rpc_method: String) -> void:
+static func _touch_session(actor: String, rpc_method: String, client_info: Dictionary = {}) -> void:
 	var rec: Dictionary = _sessions.get(actor, {})
 	if rec.is_empty():
 		rec = {"actor": actor, "first_seen": int(Time.get_unix_time_from_system()), "calls": 0, "client_info": ""}
@@ -1380,6 +1388,8 @@ static func _touch_session(actor: String, rpc_method: String) -> void:
 	rec["last_seen"] = int(Time.get_unix_time_from_system())
 	rec["calls"] = int(rec.get("calls", 0)) + 1
 	rec["last_method"] = rpc_method
+	if not client_info.is_empty():
+		rec["client_info"] = "%s v%s" % [str(client_info.get("name", "?")), str(client_info.get("version", "?"))]
 	_sessions[actor] = rec
 
 
@@ -1429,21 +1439,38 @@ func sessions_snapshot() -> Array:
 
 
 
-## 协议版本协商: 回一个"客户端大概率也认识"的版本。
-static func _negotiate_version(requested: String) -> String:
-	if requested.is_empty():
-		return PROTOCOL_VERSION
-	if SUPPORTED_PROTOCOL_VERSIONS.has(requested):
-		return requested
-	for v in SUPPORTED_PROTOCOL_VERSIONS: # 已按新→旧排序
-		if v < requested:
-			return v
-	return SUPPORTED_PROTOCOL_VERSIONS[SUPPORTED_PROTOCOL_VERSIONS.size() - 1]
+## ======= JSON-RPC 分派 =======
+## 方法表是"有哪些方法"的**唯一**判据: 传输层据此回 404, 这里据此派发。
+## 加一个方法只改这张表 + 一个分支, 不再有"支持多版本所以每条都要判"的分支链。
+const RPC_METHODS := [
+	"server/discover",
+	## 单行别名: 老 SDK 仍会先握手。只回一份与 discover 同源的载荷, 不留任何状态。
+	"initialize",
+	"notifications/initialized",
+	"tools/list",
+	"tools/call",
+	"prompts/list",
+	"prompts/get",
+	"resources/list",
+	"resources/read",
+	"resources/templates/list",
+	"completion/complete",
+	"skills/list",
+	"skills/get",
+	"tasks/get",
+	"tasks/update",
+	"tasks/cancel",
+	"subscriptions/listen",
+]
 
 
-## 处理一条 JSON-RPC 请求(MCP), 返回响应字典。proto 只影响**响应形状**
-## (2026-07-28 起 result 必须带 resultType, 可缓存结果还必须带 ttlMs + cacheScope)。
-func _handle_jsonrpc(req: Dictionary, proto: String = PROTOCOL_VERSION) -> Dictionary:
+func supports_rpc_method(method: String) -> bool:
+	return RPC_METHODS.has(method)
+
+
+## 处理一条 JSON-RPC 请求(MCP), 返回响应字典(通知返回空字典)。
+## ctx 由传输层给出: 版本、客户端能力、客户端身份 —— 这三样都已逐请求校验过。
+func _handle_jsonrpc(req: Dictionary, ctx: Dictionary = {}) -> Dictionary:
 	var req_id: Variant = req.get("id", null)
 	if req_id == null:
 		return {}
@@ -1451,141 +1478,571 @@ func _handle_jsonrpc(req: Dictionary, proto: String = PROTOCOL_VERSION) -> Dicti
 	# 整数值的 float 收回 int, 非整数 id 原样回。
 	if req_id is float and float(int(req_id)) == float(req_id):
 		req_id = int(req_id)
-
 	var method: String = req.get("method", "")
+	var params: Dictionary = _params(req)
 	match method:
+		"server/discover":
+			return {"jsonrpc": "2.0", "id": req_id, "result": _discover_result()}
 		"initialize":
-			var client_info := ""
-			var requested_proto := ""
-			var params0: Variant = req.get("params", {})
-			if params0 is Dictionary:
-				var ci: Variant = params0.get("clientInfo", null)
-				if ci is Dictionary:
-					client_info = "%s v%s" % [ci.get("name", "unknown"), ci.get("version", "?")]
-				requested_proto = str(params0.get("protocolVersion", ""))
-			# 版本回显而非强推: initialize 的语义是"就客户端提出的版本达成一致"。
-			var agreed := _negotiate_version(requested_proto)
-			if not requested_proto.is_empty() and agreed != requested_proto:
-				# 标明是**请求体**声明的版本; 外层 _on_request 还会就协议头/_meta 的版本另行判定。
-				LogTool.log("MCP", "initialize 请求体声明的版本 %s 不受支持, 协商降级为 %s (支持: %s)" % [requested_proto, agreed, str(SUPPORTED_PROTOCOL_VERSIONS)])
-			LogTool.log("MCP", "客户端初始化: %s (协议: %s -> %s)" % [client_info, requested_proto, agreed])
-			if not client_info.is_empty():
-				var rec: Dictionary = _sessions.get(_actor_now, {})
-				rec["actor"] = _actor_now
-				rec["client_info"] = client_info
-				_sessions[_actor_now] = rec
-			# 能力协商(声明工具列表变更通知与日志能力)
-			return {
-				"jsonrpc": "2.0",
-				"id": req_id,
-				"result": {
-					"protocolVersion": agreed,
-					"capabilities": _server_capabilities(),
-					"serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
-					"instructions": _server_instructions(),
-				},
-			}
+			# 老 SDK 的握手: 它只认自己提出过的版本号, 回别的一律判"服务端版本不支持"并断开。
+			# 这里只**回显**它提出的版本(请求处理不因此分叉), 让它能继续用新形状的响应。
+			return {"jsonrpc": "2.0", "id": req_id, "result": _discover_result(str(params.get("protocolVersion", "")))}
 		"notifications/initialized":
 			return {}
-		# 2026-07-28 起客户端可在发其他请求前探知服务端支持的版本(服务端 MUST)。
-		"server/discover":
-			return {"jsonrpc": "2.0", "id": req_id, "result": _decorate_result({
-				"protocolVersions": SUPPORTED_PROTOCOL_VERSIONS,
-				"protocolVersion": proto,
-				"capabilities": _server_capabilities(),
-				"serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
-				"instructions": _server_instructions(),
-			}, proto)}
 		"tools/list":
-			# ttlMs/cacheScope 让客户端缓存这份清单, 而不必每次重拉(进程生命周期内静态)。
-			return {"jsonrpc": "2.0", "id": req_id, "result": _decorate_result(
-				{"tools": _hub_tools_for_list()}, proto, true)}
-		"tools/call":
-			var params: Variant = req.get("params", {})
-			var params_dict: Dictionary = params if params is Dictionary else {}
-			var tool_name: String = str(params_dict.get("name", ""))
-			# 参数类型防护: 非对象的 arguments 直接回无效参数, 而非触发类型错误导致响应挂起。
-			var raw_args: Variant = params_dict.get("arguments", {})
-			var arguments: Dictionary = raw_args if raw_args is Dictionary else {}
-			if not (raw_args is Dictionary):
-				return _jsonrpc_error(req_id, ERR_INVALID_PARAMS, "Invalid params: 'arguments' must be an object: %s" % str(raw_args))
-			# 入参日志与结果日志同开关(dev_framework/mcp/log_tool_results)。
-			if ProjectSettings.get_setting(SETTING_LOG_TOOL_RESULTS, false):
-				# 参数截断: eval_code 传的是代码正文(上限 8192 字符), 整段打进日志会撑爆日志。
-				var arg_log := str(arguments)
-				if arg_log.length() > 300:
-					arg_log = arg_log.left(300) + ("…(已截断, 共 %d 字符)" % arg_log.length())
-				LogTool.log("MCP", "工具调用(%s): %s, 参数: %s" % [_mode, tool_name, arg_log])
-			if not _tool_handlers.has(tool_name):
-				return _jsonrpc_error(req_id, ERR_INVALID_PARAMS, "Unknown tool: %s" % tool_name)
-			# 多实例路由: 目标不是本实例时, 把整条请求**原样转发**到目标实例的 MCP 端点。
-			var route := _resolve_route(tool_name, arguments)
-			if not str(route.get("error", "")).is_empty():
-				return {"jsonrpc": "2.0", "id": req_id, "result": MCPResult.for_protocol(
-					_err_validation(str(route.get("error")), str(route.get("recovery", ""))))}
-			if int(route.get("port", 0)) > 0:
-				return await _forward_call(req, req_id, tool_name, route, proto)
-			# 本实例执行: 摘掉只在路由层有意义的 instance 参数, 不让它进 handler 与日志。
-			if not MCPRouter.HUB_TOOLS.has(tool_name):
-				arguments.erase("instance")
-			# 入参校验: 拦在 handler **之前**(handler 内的 VariantTool 为健壮而非诚实)。
-			var arg_issues := MCPToolContract.check(_tool_schemas.get(tool_name, {}), arguments)
-			if not arg_issues.is_empty():
-				return {"jsonrpc": "2.0", "id": req_id, "result": MCPResult.for_protocol(_err_validation(
-					"参数校验未通过 (%d 项):\n- %s" % [arg_issues.size(), "\n- ".join(arg_issues)],
-					"按上述提示修正后重试; 每个参数的合法取值见 tools/list 里该工具的 inputSchema(enum/required)与 description"))}
-			# 安全执行: 隔离 handler 运行期错误 —— GDScript 无 try/catch, 协程中止则响应永不发出。
-			var result := await _safe_call_handler(_tool_handlers[tool_name], arguments)
-			# 统一输出上限: 超限转明确错误提示, 避免巨型响应撑爆上下文。
-			result = MCPFormat.enforce_output_cap(tool_name, result, _output_cap())
-			if result.is_empty():
-				return _jsonrpc_error(req_id, ERR_INTERNAL, "Internal error: 工具执行未返回结果")
-			# 记日志便于诊断"返回异常/空"; 必须在剥离 text/is_error **之前**记, 摘要读的就是这两个字段。
-			_log_tool_result(tool_name, result)
-			# 盖章: 带上"本次在哪个项目执行"(多实例下最难查的是执行在了别的项目)。
-			result = _stamp_target(result)
-			# 出协议边界: 剥掉仅供进程内使用的 text / is_error —— 它们与 content[0].text 重复。
-			# 详见 MCPResult.for_protocol。
-			return {"jsonrpc": "2.0", "id": req_id, "result": MCPResult.for_protocol(result)}
-		# resources: 静态文档入口(内嵌内容)。短连接架构发不出推送。
-		# 注意 resources/read 的成功与失败**都**放在 result 里(失败时带 isError + content)。
+			return _rpc_list(req_id, "tools", _enabled_tool_defs(), params)
+		"prompts/list":
+			return _rpc_list(req_id, "prompts", _prompts_domain().list_all(), params)
 		"resources/list":
-			# 文档域可能是坏脚本: 降级成空表, 别让一个 resources 请求把整条 JSON-RPC 路径打断。
-			var docs_list: Variant = _docs_domain()
-			return {"jsonrpc": "2.0", "id": req_id, "result": _decorate_result(
-				{"resources": [] if docs_list == null else docs_list.list_all()}, proto, true)}
+			return _rpc_list(req_id, "resources", _docs_items("list_all"), params)
+		"resources/templates/list":
+			return _rpc_list(req_id, "resourceTemplates", _docs_items("templates"), params)
 		"resources/read":
-			var rparams: Variant = req.get("params", {})
-			var rdict: Dictionary = rparams if rparams is Dictionary else {}
-			var docs_read: Variant = _docs_domain()
-			if docs_read == null:
-				return {"jsonrpc": "2.0", "id": req_id, "result": {
-					"content": [{"type": "text", "text": "资源文档域(MCPResourceDocs.gd)当前不可用: 脚本编译失败或缺少 read()。修好脚本后 refresh_tools 重试。"}],
-					"isError": true}}
-			# 成功与失败都在 result 里(失败时是 _err_validation, 自带 content+isError)。
-			return {"jsonrpc": "2.0", "id": req_id,
-				"result": _decorate_result(MCPResult.for_protocol(docs_read.read(str(rdict.get("uri", "")))), proto, true)}
-		"ping":
-			return {"jsonrpc": "2.0", "id": req_id, "result": {}}
-		# 不做分级过滤(那要贯穿整条日志管线), 但级别取值必须校验并如实回 applied=false。
-		"logging/setLevel":
-			var lparams: Variant = req.get("params", {})
-			var ldict: Dictionary = lparams if lparams is Dictionary else {}
-			var level := str(ldict.get("level", "info"))
-			if level not in ["debug", "info", "warning", "error"]:
-				return _jsonrpc_error(req_id, ERR_INVALID_PARAMS, "level 无效: %s (可选: debug/info/warning/error)" % level)
-			return {"jsonrpc": "2.0", "id": req_id, "result": {
-				"ok": true,
-				"level": level,
-				"applied": false,
-				"note": "已记录 level=" + level + ", 但本服务器当前不按级别过滤日志, 日志仍会全部保留。控制日志量请用 get_logs 的 since(增量)/max(限量)/contains(过滤)。",
-			}}
+			return await _rpc_resources_read(req_id, params)
+		"prompts/get":
+			return _rpc_prompts_get(req_id, params)
+		"completion/complete":
+			return _rpc_complete(req_id, params)
+		"skills/list":
+			return _rpc_list(req_id, "skills", _docs_items("skills_list"), params)
+		"skills/get":
+			return _rpc_skills_get(req_id, params)
+		"tasks/get":
+			return await _rpc_tasks(req_id, params, "job_wait")
+		"tasks/update":
+			return await _rpc_tasks(req_id, params, "job_wait")
+		"tasks/cancel":
+			return await _rpc_tasks(req_id, params, "job_cancel")
+		"tools/call":
+			return await _rpc_tools_call(req_id, req, params, ctx)
 		_:
 			return _jsonrpc_error(req_id, ERR_METHOD_NOT_FOUND, "Method not found: %s" % method)
 
 
+## ======= 结果形状的统一出口 =======
+## 所有列表方法走这一条: 分页 + 缓存提示 + resultType, 不在每个分支里各写一遍。
+
+func _rpc_list(req_id: Variant, key: String, items: Array, params: Dictionary) -> Dictionary:
+	var page := _paginate(items, params)
+	var result := {}
+	result[key] = page["items"]
+	if not str(page.get("next", "")).is_empty():
+		result["nextCursor"] = page["next"]
+	return {"jsonrpc": "2.0", "id": req_id, "result": _cacheable(result)}
+
+
+## 可缓存结果(CacheableResult): 在普通结果之上再补 ttlMs + cacheScope。
+## 清单在进程生命周期内静态, 故 ttl 给得较长; 工具集开关会主动发 list_changed 使其立即失效。
+func _cacheable(result: Dictionary) -> Dictionary:
+	result = _complete_result(result)
+	result["ttlMs"] = LIST_TTL_MS
+	result["cacheScope"] = "public"
+	return result
+
+
+## 普通结果(不可缓存): resultType + 服务端身份。可缓存结果见 _cacheable(它建在这之上)。
+func _complete_result(result: Dictionary) -> Dictionary:
+	result["resultType"] = "complete"
+	result["_meta"] = {META_SERVER_INFO_KEY: _server_info()}
+	return result
+
+
+func _server_info() -> Dictionary:
+	return {"name": SERVER_NAME, "version": SERVER_VERSION}
+
+
+## 列表分页: cursor 即偏移量。列表本身必须是确定序(注册顺序), 否则分页会漏项。
+func _paginate(items: Array, params: Dictionary) -> Dictionary:
+	if LIST_PAGE_SIZE <= 0 or items.size() <= LIST_PAGE_SIZE:
+		return {"items": items, "next": ""}
+	var offset := maxi(0, str(params.get("cursor", "0")).to_int())
+	var end := mini(offset + LIST_PAGE_SIZE, items.size())
+	var next := "" if end >= items.size() else str(end)
+	return {"items": items.slice(offset, end), "next": next}
+
+
+func _params(req: Dictionary) -> Dictionary:
+	var p: Variant = req.get("params", {})
+	return p if p is Dictionary else {}
+
+
+## 文档域的某个列表(域脚本可能是坏脚本: 降级成空表, 别让一个请求打断整条 JSON-RPC 路径)。
+func _docs_items(method: String) -> Array:
+	var docs: Variant = _docs_domain()
+	if docs == null:
+		return []
+	var out: Variant = docs.call(method)
+	return out if out is Array else []
+
+
+## 当前启用的工具定义。工具集为空 = 全开(默认); 关闭的集在 tools/list 里不出现,
+## 也不接受调用 —— 否则"隐藏"只是把上下文省了, 模型仍会照着旧记忆瞎调。
+func _enabled_tool_defs() -> Array:
+	var defs := _hub_tools_for_list()
+	if _enabled_toolsets.is_empty():
+		return defs
+	var out: Array = []
+	for d in defs:
+		if d is Dictionary and _enabled_toolsets.has(MCPToolMeta.toolset_of(str((d as Dictionary).get("name", "")))):
+			out.append(d)
+	return out
+
+
+## list_toolsets 的返回体: 每个集里"当前真注册了的"工具。
+func toolsets_report() -> Dictionary:
+	var sets := {}
+	for name in MCPToolMeta.TOOLSET_NAMES:
+		var items: Array = []
+		for t in MCPToolMeta.TOOLSETS.get(name, []):
+			if _tool_handlers.has(t):
+				items.append(t)
+		sets[name] = items
+	return {
+		"enabled": "all" if _enabled_toolsets.is_empty() else ", ".join(_enabled_toolsets),
+		"toolset_names": MCPToolMeta.TOOLSET_NAMES,
+		"toolsets": sets,
+		"visible_tool_count": _enabled_tool_defs().size(),
+		"total_tool_count": _tool_defs.size(),
+	}
+
+
+## enable_toolset 的实现: 改启用集 → 立刻推 list_changed(客户端据此重拉, 不靠 TTL 过期)。
+func enable_toolset(spec: String) -> Dictionary:
+	var raw := spec.strip_edges()
+	if raw.is_empty() or raw.to_lower() == "all":
+		_enabled_toolsets = []
+	else:
+		var want: Array = []
+		for part in raw.split(",", false):
+			var name := part.strip_edges()
+			if not MCPToolMeta.TOOLSET_NAMES.has(name):
+				return MCPResult.err_validation("未知工具集: %s" % name,
+					"可用: %s; 或传 all 全部启用" % ", ".join(MCPToolMeta.TOOLSET_NAMES))
+			want.append(name)
+		_enabled_toolsets = want
+	_notify_tools_changed()
+	var report := toolsets_report()
+	return MCPResult.ok_json(report)
+
+
+## 工具清单变了(工具集开关 / refresh_tools 重建): 通知所有订阅者立即重拉。
+## 没有订阅者时是空操作 —— 绝大多数会话都是这种。
+func _notify_tools_changed() -> void:
+	_notifications().publish("notifications/tools/list_changed")
+
+
+## server/discover 的载荷。同时带新旧两套字段名: 新版字段名(supportedVersions / _meta.serverInfo)
+## 是规范要求的, protocolVersion / 顶层 serverInfo 只给尚未跟进的老 SDK 读, 不构成第二套实现。
+## echo_version: 老 SDK 走 initialize 时回显它自报的版本(否则它会判"版本不支持"直接断开)。
+func _discover_result(echo_version := "") -> Dictionary:
+	var result := {
+		"supportedVersions": SUPPORTED_PROTOCOL_VERSIONS,
+		"protocolVersion": echo_version if not echo_version.is_empty() else PROTOCOL_VERSION,
+		"capabilities": _server_capabilities(),
+		"serverInfo": _server_info(),
+		"instructions": _server_instructions(),
+	}
+	return _cacheable(result)
+
+
+## 服务端能力: 只声明真实实现的东西。
+func _server_capabilities() -> Dictionary:
+	return {
+		# 工具集启停会发 notifications/tools/list_changed, 故 listChanged 为 true。
+		"tools": {"listChanged": true},
+		"prompts": {"listChanged": false},
+		"resources": {"listChanged": false},
+		"completions": {},
+		"extensions": {
+			# 长任务以 task 形状暴露(job_* 是其底层句柄, tasks/* 是标准入口)。
+			EXT_TASKS: {},
+			# 约定文档同时以 skill 目录形式暴露(见 MCPResourceDocs.skills_list)。
+			EXT_SKILLS: {"directoryRead": false},
+		},
+	}
+
+
+## 服务器级 instructions(BASE + 项目 provider 追加)。discover 与 initialize 都发它。
+func _server_instructions() -> String:
+	var parts: Array[String] = []
+	if not BASE_INSTRUCTIONS.is_empty():
+		parts.append(BASE_INSTRUCTIONS)
+	parts.append_array(_provider_instructions)
+	return "\n".join(parts)
+
+
+# ======= server-card(SEP-2127) =======
+## 连接前就能读到的静态卡片: 谁、哪个项目、支持哪个版本、端点在哪。
+## 多实例下它顺手回答了"9988 现在是谁"—— 这是纯运行时查询给不出的信息。
+func _server_card_json() -> String:
+	var port := _http.get_port() if _http else 0
+	var card := {
+		"name": SERVER_NAME,
+		"version": SERVER_VERSION,
+		"title": "Godot DEV Framework MCP",
+		"description": "Godot 4 编辑器/游戏双模式调试服务器: 场景、脚本、资源、运行期输入与测试。",
+		"supportedProtocolVersions": SUPPORTED_PROTOCOL_VERSIONS,
+		"transports": [{"type": "streamable-http", "url": "http://127.0.0.1:%d/mcp" % port}],
+		"_meta": {
+			"devframework/project": {
+				"name": str(ProjectSettings.get_setting("application/config/name", "")),
+				"path": ProjectSettings.globalize_path("res://"),
+				"mode": _mode,
+				"instance": str(_hub.own_instance_id) if _hub else "",
+				"pid": OS.get_process_id(),
+			},
+		},
+	}
+	return MCPFormat.json_safe(JSON.stringify(card))
+
+
 func _jsonrpc_error(req_id: Variant, code: int, message: String) -> Dictionary:
 	return {"jsonrpc": "2.0", "id": req_id, "error": {"code": code, "message": message}}
+
+
+# ======= 各方法的具体实现 =======
+
+## tools/call: 身份 → 人机确认(MRTR) → 忙碌闸门 → 路由 → 校验 → 执行 → 整形。
+## 顺序是有代价的: 确认放在路由之前, 才不会出现"确认完才说实例不存在"。
+func _rpc_tools_call(req_id: Variant, req: Dictionary, params: Dictionary, ctx: Dictionary) -> Dictionary:
+	var tool_name := str(params.get("name", ""))
+	var raw_args: Variant = params.get("arguments", {})
+	if not (raw_args is Dictionary):
+		return _jsonrpc_error(req_id, ERR_INVALID_PARAMS, "Invalid params: 'arguments' must be an object: %s" % str(raw_args))
+	var arguments: Dictionary = raw_args
+	_log_tool_args(tool_name, arguments)
+	if not _tool_handlers.has(tool_name):
+		return _jsonrpc_error(req_id, ERR_INVALID_PARAMS,
+			"Unknown tool: %s\n%s" % [tool_name, _toolset_hint(tool_name)])
+	var gate := _resolve_interaction(tool_name, arguments, params, ctx)
+	if gate.has("declined"):
+		return {"jsonrpc": "2.0", "id": req_id, "result": _complete_result(MCPResult.for_protocol(MCPResult.err_validation(
+			"用户拒绝执行 %s, 未做任何改动。" % tool_name, "换一种做法或先说明为什么需要这一步, 再让用户确认。")))}
+	if gate.has("input_required"):
+		return {"jsonrpc": "2.0", "id": req_id, "result": gate["input_required"]}
+	# 多实例路由: 目标不是本实例时, 把整条请求**原样转发**到目标实例的 MCP 端点。
+	var route := _resolve_route(tool_name, arguments)
+	if not str(route.get("error", "")).is_empty():
+		return {"jsonrpc": "2.0", "id": req_id, "result": _complete_result(MCPResult.for_protocol(
+			_err_validation(str(route.get("error", "")), str(route.get("recovery", "")))))}
+	if int(route.get("port", 0)) > 0:
+		return await _forward_call(req, req_id, tool_name, route)
+	# 本实例执行: 摘掉只在路由层有意义的 instance 参数, 不让它进 handler 与日志。
+	if not MCPRouter.HUB_TOOLS.has(tool_name):
+		arguments.erase("instance")
+	# 入参校验: 拦在 handler **之前**(handler 内的 VariantTool 为健壮而非诚实)。
+	var arg_issues := MCPToolContract.check(_tool_schemas.get(tool_name, {}), arguments)
+	if not arg_issues.is_empty():
+		return {"jsonrpc": "2.0", "id": req_id, "result": _complete_result(MCPResult.for_protocol(_err_validation(
+			"参数校验未通过 (%d 项):\n- %s" % [arg_issues.size(), "\n- ".join(arg_issues)],
+			"按上述提示修正后重试; 每个参数的合法取值见 tools/list 里该工具的 inputSchema(enum/required)与 description")))}
+	var busy := _busy_gate(tool_name)
+	if not busy.is_empty():
+		return {"jsonrpc": "2.0", "id": req_id, "result": _complete_result(MCPResult.for_protocol(busy))}
+	# 安全执行: 隔离 handler 运行期错误 —— GDScript 无 try/catch, 协程中止则响应永不发出。
+	var result := await _safe_call_handler(_tool_handlers[tool_name], arguments)
+	# 统一输出上限: 超限转明确错误提示, 避免巨型响应撑爆上下文。
+	result = MCPFormat.enforce_output_cap(tool_name, result, _output_cap())
+	if result.is_empty():
+		return _jsonrpc_error(req_id, ERR_INTERNAL, "Internal error: 工具执行未返回结果")
+	# 记日志便于诊断"返回异常/空"; 必须在剥离 text/is_error **之前**记, 摘要读的就是这两个字段。
+	_log_tool_result(tool_name, result)
+	# 盖章: 带上"本次在哪个项目执行"(多实例下最难查的是执行在了别的项目)。
+	result = _stamp_target(result)
+	# 出协议边界: 剥掉仅供进程内使用的 text / is_error —— 它们与 content[0].text 重复。
+	return {"jsonrpc": "2.0", "id": req_id, "result": _complete_result(MCPResult.for_protocol(result))}
+
+
+func _log_tool_args(tool_name: String, arguments: Dictionary) -> void:
+	if not ProjectSettings.get_setting(SETTING_LOG_TOOL_RESULTS, false):
+		return
+	var arg_log := str(arguments)
+	if arg_log.length() > 300:
+		arg_log = arg_log.left(300) + ("…(已截断, 共 %d 字符)" % arg_log.length())
+	LogTool.log("MCP", "工具调用(%s): %s, 参数: %s" % [_mode, tool_name, arg_log])
+
+
+## 工具不在当前启用的工具集里时的提示: 说清怎么开, 而不是只说 Unknown tool。
+func _toolset_hint(tool_name: String) -> String:
+	if _enabled_toolsets.is_empty():
+		return ""
+	var set_name := MCPToolMeta.toolset_of(tool_name)
+	if set_name.is_empty() or _enabled_toolsets.has(set_name):
+		return ""
+	return "该工具属于未启用的工具集 '%s'; 先调 enable_toolset(toolset=\"%s\")。" % [set_name, set_name]
+
+
+# ======= 人机确认(Multi Round-Trip Requests) =======
+## 2026-07-28 取消了服务端主动发起的 elicitation, 改成: 服务端回 resultType=input_required,
+## 客户端带着 inputResponses + requestState 重试原请求。这里只做一件事 —— 判断这条请求
+## "还需要人说什么"或"人已经说了什么", 不维护任何跨请求状态。
+
+const SETTING_CONFIRM := "dev_framework/mcp/confirm_destructive"
+## requestState 有效期: 确认是"临门一脚", 过期就该重新问。
+const REQUEST_STATE_TTL_MS := 300000
+
+func _resolve_interaction(tool: String, args: Dictionary, params: Dictionary, ctx: Dictionary) -> Dictionary:
+	if not MCPToolMeta.needs_confirm(tool):
+		return {}
+	if not bool(ProjectSettings.get_setting(SETTING_CONFIRM, true)):
+		return {}
+	var verdict := _read_approval(tool, args, params)
+	if verdict == "accepted":
+		return {}
+	if verdict == "declined":
+		return {"declined": true}
+	# 客户端不支持 elicitation 时不做无意义的往返: 问不出人, 只会多一轮失败。
+	if not _client_supports_elicitation(ctx):
+		return {}
+	return {"input_required": {
+		"resultType": "input_required",
+		"inputRequests": {"confirm": {
+			"method": "elicitation/create",
+			"params": {
+				"mode": "form",
+				"message": "确认执行 %s？\n参数: %s\n该操作不可撤销或影响运行中的进程。" % [tool, JSON.stringify(args).left(500)],
+				"requestedSchema": {
+					"type": "object",
+					"properties": {"approve": {"type": "boolean", "title": "确认执行", "default": false}},
+					"required": ["approve"],
+				},
+			},
+		}},
+		"requestState": _make_request_state(tool, args),
+	}}
+
+
+static func _client_supports_elicitation(ctx: Dictionary) -> bool:
+	var caps: Dictionary = ctx.get("client_caps", {})
+	return caps.has("elicitation")
+
+
+## 校验重试请求里的确认结果: accept → accepted, decline/cancel → declined, 其余返回空(继续问)。
+func _read_approval(tool: String, args: Dictionary, params: Dictionary) -> String:
+	var responses: Variant = params.get("inputResponses", null)
+	if not (responses is Dictionary):
+		return ""
+	if not _verify_request_state(tool, args, str(params.get("requestState", ""))):
+		# 状态串过期或被改动: 不采信, 重新问一次(规范允许重复回 input_required)。
+		return ""
+	var entry: Variant = (responses as Dictionary).get("confirm", null)
+	if not (entry is Dictionary):
+		return ""
+	var action := str((entry as Dictionary).get("action", ""))
+	if action == "decline" or action == "cancel":
+		return "declined"
+	if action != "accept":
+		return ""
+	var content: Variant = (entry as Dictionary).get("content", {})
+	return "accepted" if content is Dictionary and bool((content as Dictionary).get("approve", false)) else "declined"
+
+
+## requestState: 只证明"这次确认对应这条请求、且没过期"。用 HMAC 保护, 防客户端改写参数。
+func _make_request_state(tool: String, args: Dictionary) -> String:
+	var payload := {
+		"tool": tool,
+		"digest": _args_digest(tool, args),
+		"exp": Time.get_unix_time_from_system() + REQUEST_STATE_TTL_MS / 1000.0,
+	}
+	var body := Marshalls.utf8_to_base64(JSON.stringify(payload))
+	return "%s.%s" % [body, _sign(body)]
+
+
+func _verify_request_state(tool: String, args: Dictionary, state: String) -> bool:
+	var parts := state.split(".", false, 1)
+	if parts.size() != 2 or parts[1] != _sign(parts[0]):
+		return false
+	var parsed: Variant = JSON.parse_string(Marshalls.base64_to_utf8(parts[0]))
+	if not (parsed is Dictionary):
+		return false
+	var p: Dictionary = parsed
+	if str(p.get("tool", "")) != tool or str(p.get("digest", "")) != _args_digest(tool, args):
+		return false
+	return float(p.get("exp", 0)) >= Time.get_unix_time_from_system()
+
+
+func _sign(body: String) -> String:
+	var key := str(ProjectSettings.get_setting(SETTING_TOKEN, "devframework"))
+	if key.is_empty():
+		key = "devframework"
+	var crypto := Crypto.new()
+	return crypto.hmac_digest(HashingContext.HASH_SHA256, key.to_utf8_buffer(), body.to_utf8_buffer()).hex_encode()
+
+
+func _args_digest(tool: String, args: Dictionary) -> String:
+	var ctx := HashingContext.new()
+	ctx.start(HashingContext.HASH_SHA256)
+	ctx.update((tool + JSON.stringify(args, "", true)).to_utf8_buffer())
+	return ctx.finish().hex_encode()
+
+
+# ======= 编辑器忙碌闸门 =======
+## 编辑器重扫资源/导入期间改场景会得到"改了但没生效"的假成功, 也可能让命令排队到超时。
+## 在派发**之前**就拒绝, 并给出一条可执行的恢复路径。
+func _busy_gate(tool_name: String) -> Dictionary:
+	if _mode != MODE_EDITOR or MCPToolMeta.is_read_only(tool_name):
+		return {}
+	# 编辑器引用只在 MCPEditorEnv 里(它不进导出包解析图), 这里只取判定结果。
+	var env: Variant = _mod("MCPEditorEnv")
+	if env == null or not (env is GDScript) or not (env as GDScript).has_script_method("busy_reason"):
+		return {}
+	var why := str(env.busy_reason())
+	if why.is_empty():
+		return {}
+	return MCPResult.err_transient(
+		"%s, 此刻执行 %s 可能改到一半或排队到超时(EDITOR_BUSY)。" % [why, tool_name],
+		"等重扫结束再重试; 只读工具现在仍可用。")
+
+
+# ======= resources: 静态文档 + 活资源(模板展开) =======
+
+func _rpc_resources_read(req_id: Variant, params: Dictionary) -> Dictionary:
+	var uri := str(params.get("uri", ""))
+	var contents: Array = await _read_resource(uri)
+	if contents.is_empty():
+		# SEP-2164: 资源不存在用 -32602(不再自造 -32002)。
+		return _jsonrpc_error(req_id, ERR_INVALID_PARAMS, "Resource not found: %s" % uri)
+	return {"jsonrpc": "2.0", "id": req_id, "result": _cacheable({"contents": contents})}
+
+
+## 资源读取的唯一入口: godot:// 走活数据(转调对应工具), 其余交给文档域(含 skill://)。
+func _read_resource(uri: String) -> Array:
+	if uri.begins_with("godot://"):
+		var text: String = await _read_live_resource(uri)
+		return [] if text.is_empty() else [{"uri": uri, "mimeType": "text/plain", "text": text}]
+	var docs: Variant = _docs_domain()
+	if docs == null:
+		return []
+	var res: Variant = docs.read(uri)
+	if not (res is Dictionary):
+		return []
+	var out: Variant = (res as Dictionary).get("contents", [])
+	return out if out is Array else []
+
+
+## 活资源表: 每条都是"某个已有工具的一次调用"。不复制业务逻辑, 只声明 URI 形状。
+const LIVE_RESOURCES := [
+	{"prefix": "godot://project/info", "tool": "get_project_info", "arg": "", "convert": "none"},
+	{"prefix": "godot://editor/activity", "tool": "get_editor_activity", "arg": "", "convert": "none"},
+	{"prefix": "godot://scene/tree/", "tool": "get_scene_tree", "arg": "max_depth", "convert": "int"},
+	{"prefix": "godot://node/", "tool": "get_node_info", "arg": "path", "convert": "text"},
+	{"prefix": "godot://script/", "tool": "read_file", "arg": "path", "convert": "res"},
+	{"prefix": "godot://log/errors", "tool": "get_logs", "arg": "", "convert": "none", "extra": {"process": "editor", "kind": "error", "max": 50}},
+]
+
+
+func _read_live_resource(uri: String) -> String:
+	for row in LIVE_RESOURCES:
+		var prefix := str(row["prefix"])
+		if not uri.begins_with(prefix):
+			continue
+		var tail := uri.substr(prefix.length()).uri_decode()
+		var args: Dictionary = (row.get("extra", {}) as Dictionary).duplicate()
+		var arg := str(row["arg"])
+		if not arg.is_empty():
+			match str(row["convert"]):
+				"int":
+					args[arg] = tail.to_int()
+				"res":
+					args[arg] = "res://" + tail
+				_:
+					args[arg] = tail
+		var tool := str(row["tool"])
+		if not _tool_handlers.has(tool):
+			return ""
+		var result: Dictionary = await _safe_call_handler(_tool_handlers[tool], args)
+		return str(result.get("text", ""))
+	return ""
+
+
+# ======= prompts / completion / skills =======
+
+func _prompts_domain() -> Variant:
+	return _mod("MCPPrompts")
+
+
+func _rpc_prompts_get(req_id: Variant, params: Dictionary) -> Dictionary:
+	var name := str(params.get("name", ""))
+	var args: Variant = params.get("arguments", {})
+	var got: Variant = _prompts_domain().prompt(name, args if args is Dictionary else {})
+	if not (got is Dictionary) or (got as Dictionary).is_empty():
+		return _jsonrpc_error(req_id, ERR_INVALID_PARAMS, "Unknown prompt: %s" % name)
+	return {"jsonrpc": "2.0", "id": req_id, "result": _complete_result(got)}
+
+
+## completion/complete: 参数补全。prompt 参数走 prompts 模块, 资源 URI 走文档清单。
+func _rpc_complete(req_id: Variant, params: Dictionary) -> Dictionary:
+	var refobj: Dictionary = params.get("ref", {}) if params.get("ref") is Dictionary else {}
+	var argument: Dictionary = params.get("argument", {}) if params.get("argument") is Dictionary else {}
+	var arg_name := str(argument.get("name", ""))
+	var value := str(argument.get("value", ""))
+	var values: Array = []
+	match str(refobj.get("type", "")):
+		"ref/prompt":
+			values = _prompts_domain().complete(arg_name, value)
+		"ref/resource":
+			var docs: Variant = _docs_domain()
+			var uris: Array = [] if docs == null else docs.uris()
+			for u in uris:
+				if value.is_empty() or str(u).contains(value):
+					values.append(u)
+	var out := {"completion": {"values": values.slice(0, 100), "total": values.size(), "hasMore": values.size() > 100}}
+	return {"jsonrpc": "2.0", "id": req_id, "result": _complete_result(out)}
+
+
+func _rpc_skills_get(req_id: Variant, params: Dictionary) -> Dictionary:
+	var docs: Variant = _docs_domain()
+	var entry: Variant = null if docs == null else docs.skill_entry(str(params.get("uri", "")))
+	if not (entry is Dictionary) or (entry as Dictionary).is_empty():
+		return _jsonrpc_error(req_id, ERR_INVALID_PARAMS, "Unknown skill: %s" % str(params.get("uri", "")))
+	return {"jsonrpc": "2.0", "id": req_id, "result": _cacheable({"skill": entry})}
+
+
+# ======= tasks 扩展(长任务的标准入口, 底层仍是 job_*) =======
+
+## tasks/get|update|cancel → 直接转调 job_* 工具, 不另建一套任务存储。
+## 客户端没声明 tasks 扩展时这些方法照样可用(只是没人会调), 不会退化成第二条长任务路径。
+func _rpc_tasks(req_id: Variant, params: Dictionary, tool: String) -> Dictionary:
+	var task_id := str(params.get("taskId", params.get("task_id", ""))).strip_edges()
+	if task_id.is_empty():
+		return _jsonrpc_error(req_id, ERR_INVALID_PARAMS, "Invalid params: taskId 必填")
+	if not _tool_handlers.has(tool):
+		return _jsonrpc_error(req_id, ERR_METHOD_NOT_FOUND, "%s 不可用: 当前进程没有 job 支持" % tool)
+	var args := {"job_id": task_id}
+	if tool == "job_wait":
+		args["wait_sec"] = 0
+	var raw: Dictionary = await _call_tool_inline(tool, args)
+	var snap: Dictionary = raw.get("structuredContent", {}) if raw.get("structuredContent") is Dictionary else {}
+	# 取消是即时语义: job_cancel 只表示"已请求取消", 任务可能在下一个检查点才停, 故独立映射。
+	if tool == "job_cancel" and not bool(raw.get("is_error", false)):
+		return {"jsonrpc": "2.0", "id": req_id, "result": _complete_result({
+			"taskId": task_id, "status": "cancelled", "ttlMs": LIST_TTL_MS,
+			"pollIntervalMs": 2000, "statusMessage": str(raw.get("text", "")).left(2000)})}
+	var status := "working"
+	if bool(raw.get("is_error", false)):
+		status = "failed"
+	elif not bool(snap.get("running", true)):
+		status = "completed"
+	var task := {
+		"taskId": task_id,
+		"status": status,
+		"ttlMs": LIST_TTL_MS,
+		"pollIntervalMs": 2000,
+		"statusMessage": str(raw.get("text", "")).left(2000),
+	}
+	if status == "completed":
+		task["result"] = {"content": raw.get("content", []), "structuredContent": snap}
+	elif status == "failed":
+		task["error"] = {"code": -32603, "message": str(raw.get("text", "")).left(2000)}
+	return {"jsonrpc": "2.0", "id": req_id, "result": _complete_result(task)}
+
+
+## 进程内转调一次工具(不经 HTTP/路由), 供 tasks 与资源模板共用。
+func _call_tool_inline(tool: String, args: Dictionary) -> Dictionary:
+	if not _tool_handlers.has(tool):
+		return {}
+	var result: Dictionary = await _safe_call_handler(_tool_handlers[tool], args)
+	return MCPFormat.enforce_output_cap(tool, result, _output_cap())
 
 
 ## ======= 多实例: tools/list 整形与路由 =======
@@ -1631,8 +2088,8 @@ func _resolve_route(tool_name: String, args: Dictionary) -> Dictionary:
 
 
 ## 转发一条 tools/call 到目标实例，返回可直接回给客户端的 JSON-RPC 响应。
-func _forward_call(req: Dictionary, req_id: Variant, tool_name: String, route: Dictionary, proto: String) -> Dictionary:
-	return await _router().forward(req, req_id, tool_name, route, proto, _PROXY_RESPONSE_MARGIN_MS)
+func _forward_call(req: Dictionary, req_id: Variant, tool_name: String, route: Dictionary) -> Dictionary:
+	return await _router().forward(req, req_id, tool_name, route, _PROXY_RESPONSE_MARGIN_MS)
 
 
 ## ======= 多实例: /hub/* 内部端点 =======
@@ -1672,40 +2129,6 @@ func _send_rpc_error(stream, status: int, req_headers: Dictionary, req_id: Varia
 	_http.send_response(stream, status, hdrs, MCPFormat.json_safe(JSON.stringify({
 		"jsonrpc": "2.0", "id": req_id, "error": err_obj,
 	})))
-
-
-## 服务端能力声明。initialize 与 server/discover 共用 —— 同一份事实写两处。
-func _server_capabilities() -> Dictionary:
-	return {
-		# 工具清单在进程生命周期内静态(_tool_defs 只在初始化时填), 且本服务器发不出 listChanged 通知。
-		"tools": {"listChanged": false},
-		# resources 只读静态文档, 无订阅能力(短连接发不出推送), 清单也是静态的。
-		"resources": {"subscribe": false, "listChanged": false},
-		# 旧日志级别机制: 2026-07-28 起通知侧已废弃(SEP-2577), 级别改由每请求声明。
-		"logging": {"supportedLevels": ["debug", "info", "warning", "error"]},
-	}
-
-
-## 服务器级 instructions(BASE + 项目 provider 追加)。initialize / server:discover 都发它。
-func _server_instructions() -> String:
-	var parts: Array[String] = []
-	if not BASE_INSTRUCTIONS.is_empty():
-		parts.append(BASE_INSTRUCTIONS)
-	parts.append_array(_provider_instructions)
-	return "\n".join(parts)
-
-
-## 按协商到的协议版本给 result 补新版必需字段。
-## 2026-07-28 起 Result 必须带 resultType(客户端见到缺省会当 "complete" 处理, 但那是
-## 兼容旧服务端的兜底, 不该由新服务端依赖); 可缓存结果还必须带 ttlMs + cacheScope。
-func _decorate_result(result: Dictionary, proto: String, cacheable := false) -> Dictionary:
-	if proto != SUPPORTED_PROTOCOL_VERSIONS[0]:
-		return result
-	result["resultType"] = "complete"
-	if cacheable:
-		result["ttlMs"] = LIST_TTL_MS
-		result["cacheScope"] = "public"
-	return result
 
 
 ## 给 tools/call 的结果盖上"本次在哪个项目执行"的章。

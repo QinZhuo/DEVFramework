@@ -43,6 +43,9 @@ func _enter_tree() -> void:
 	# 调试分支名(英文逗号分隔多个; 命中即视为 debug 环境, 空=正式分支)
 	_register("dev_framework/debug/branch_names", TYPE_STRING, "")
 	_register("dev_framework/mcp/log_tool_results", TYPE_BOOL, false)
+	# 破坏性工具(delete/move/remove_node/eval_code/restart…)执行前是否要人在客户端确认。
+	# 只有客户端声明支持 elicitation 时才会真的问人, 否则按直接执行处理。
+	_register("dev_framework/mcp/confirm_destructive", TYPE_BOOL, true)
 	# 游戏调用单次等待上限: 编辑器等游戏经调试线回包, 以及 run_tests(process=game) 的单次阻塞
 	_register("dev_framework/mcp/game_call_timeout_ms", TYPE_INT, MCPDevServer.DEFAULT_GAME_CALL_TIMEOUT_MS)
 	# 运行时服务器: 勾选后**导出包/独立运行**进程复用同一端口(mcp/port), 自动注册运行时

@@ -191,11 +191,14 @@ const BUILTIN_MULTI := """# 多个调用方同时操作一个项目
 
 ## 身份: 默认是 shared(多代理必读)
 
-实测(2026-11, dsh-mcp-connector v1.0): **真实客户端不发 `Mcp-Session-Id` 请求头**, 于是所有调用方在服务器眼里
-都是 `shared`; 而"空/shared = 未知身份, 不参与判定"的规则意味着 `job_cancel` / `game_control(stop)` 的
-归属校验**默认等于没开** —— 任何调用方都能掐掉别人的任务, 而且不报错。
+身份有两条来源, 都不需要会话(2026-07-28 已取消 `Mcp-Session-Id`):
 
-三种收紧办法, 可靠性从高到低:
+- **自动**: 客户端在每条请求的 `_meta["io.modelcontextprotocol/clientInfo"]` 里自报 `name`/`version`,
+  服务器据此得到 `name@version` 的 actor。现代 SDK 都会发; 没发的客户端仍落到 `shared`。
+- **显式**: 工具参数 `actor=(你的名字)`, 优先级高于自动身份。
+
+`shared` 的语义是"未知身份, 不参与判定": 此时 `job_cancel` / `game_control(stop)` 的归属校验
+**等于没开** —— 任何调用方都能掐掉别人的任务, 而且不报错。多代理场景请用下面三种办法之一:
 
 1. **job_token / game_token(推荐)**: 启动长任务或游戏时, 结果里带一次性凭据。取消/停止时带上它,
    服务器比对的是凭据本身, 与客户端发不发会话头无关。别把它当秘密存到别人看得到的地方, 它等于所有权。
@@ -254,8 +257,9 @@ const BUILTIN_MULTI := """# 多个调用方同时操作一个项目
   这条就还是证明不了冲突 —— 真要把这种情况也护住, 只能走独立副本(见下方 user:// 隔离)。
 - **没有跨进程租约**: 不提供"抢占某个文件/场景"的租约。需要强隔离请用独立副本或独立实例
   (见 docs/instances)。
-- **转发会带身份, 但只带得出"你传了什么"**: hub 转发到成员实例时会带 `Mcp-Session-Id: <actor>`;
-  actor 是 shared 时**不带**(带了等于伪造)。所以跨实例时, 显式 `actor` 或 token 仍然是最可靠的。
+- **转发会带身份, 但只带得出"你传了什么"**: hub 转发到成员实例时会把 actor 写进请求的
+  `_meta["devframework/actor"]`; actor 是 shared 时**不带**(带了等于伪造)。所以跨实例时,
+  显式 `actor` 或 token 仍然是最可靠的。
 - **token 不会出现在 `job_list`/`job_wait` 里**: 服务器只在启动那一刻回给你。丢了就只能靠 `force` 或等它跑完。
 """
 const BUILTIN_CONV := """# 本 MCP 服务器的工具契约约定
@@ -338,8 +342,8 @@ const BUILTIN_CONV := """# 本 MCP 服务器的工具契约约定
   具名 owner 的任务认领无效, 那种情况下才需要 `force=true`。
 - 显式传了 token 却不匹配 → 直接拒绝(不会退化成 force 兜底): 那说明拿错了凭据。
 - `game_control(action=stop)` 同一套: 停别人的调试游戏(及其 start 时的自动重启)要 `game_token` 或 `force=true`。
-- 身份默认取 MCP 会话(`Mcp-Session-Id`); 实测真实客户端(dsh-mcp-connector)不发这个头, 所以**默认全是 shared**
-  —— 这就是为什么 token 是主渠道, actor 只是辅助。
+- 身份默认由客户端在 `_meta` 里自报的 clientInfo 推导(`name@version`); 没自报的客户端
+  落到 `shared` —— 这就是为什么 token 是主渠道, actor 只是辅助。
 
 ## 多实例路由
 
@@ -400,6 +404,56 @@ const BUILTIN_INSTANCES := """# 多实例路由: instance 参数到底怎么填
 """
 
 
+const BUILTIN_PROTOCOL := """# 本服务器对外暴露的 MCP 能力面
+
+协议版本 **2026-07-28**(无握手、无会话、无 GET 流)。每条请求自带版本与客户端能力。
+
+## 四种"取信息"的方式, 按成本从低到高
+
+| 方式 | 成本 | 用途 |
+| --- | --- | --- |
+| resources/read 固定 uri | 一次往返, 无工具调用 | 内置长文(本文这类) |
+| resources/templates/list + 读模板 uri | 同上 | godot:// 活数据, 等价于一次只读工具调用 |
+| prompts/get | 同上 | 整段工作流(见 prompts/list), 人也能点选 |
+| tools/call | 有副作用时要确认 | 真正动手改东西 |
+
+## prompts
+
+prompts/list 里是**工作流入口**, 不是工具: 首次接入、诊断崩溃、加 System、跑测试、复查改动、
+多实例排障、性能定位、导入资源、加 Def。每个 prompt 带参数(可省略), 正文就是该场景的标准步骤。
+模型自己写步骤也能做, 但会漏掉"先取证再改"这类顺序约束 —— 这正是 prompt 存在的理由。
+
+## skills
+
+skills/list 把同一批内置文档以 skill 目录形式暴露(skill://<slug>/SKILL.md), 供声明了
+io.modelcontextprotocol/skills 扩展的宿主按需加载。内容与 resources 完全同源。
+
+## 工具集(渐进披露)
+
+默认**全部工具可用**。上下文太挤时 enable_toolset(toolset="core,runtime") 可收窄,
+服务器会立即发 notifications/tools/list_changed。注意: 客户端若不处理该通知也不会重拉清单,
+被关掉的工具会回 Unknown tool 并提示属于哪个集 —— 收窄前先确认客户端支持动态清单。
+
+## 订阅(subscriptions/listen)
+
+想被"清单变了"主动推醒就用它: 发一次 subscriptions/listen, 带 notifications 过滤表,
+响应本身是长连 SSE。服务端只在客户端声明过的类型上推送。
+
+## 长任务与 tasks 扩展
+
+run_tests / build_native 这类长任务返回 job_id, 用 job_wait 轮询、job_cancel 取消。
+声明了 io.modelcontextprotocol/tasks 扩展的客户端还可以走标准形状: tasks/get / tasks/cancel
+(底层就是同一批 job, 不是第二套任务系统)。
+
+## 破坏性操作的人机确认
+
+delete_file / move_file / remove_node / eval_code / restart_editor / launch_project / build_native
+在客户端声明支持 elicitation 时会先回 resultType="input_required", 由宿主问人; 人同意后客户端带
+inputResponses + requestState 重试原请求即可。不支持 elicitation 的客户端按直接执行处理
+(annotations 里的 destructiveHint 仍会提示宿主)。开关: dev_framework/mcp/confirm_destructive(默认 true)。
+"""
+
+
 ## 清空(每轮工具注册前由 MCPDevServer 调用, 与 _reset_tools 同节奏)。
 static func clear() -> void:
 	_docs = []
@@ -433,22 +487,110 @@ static func list_all() -> Array:
 	return out
 
 
-## resources/read 的 result 体。成功 {contents:[...]}; uri 未知返回 MCPResult 的 validation
+## resources/read 的 result 体。成功 {contents:[...]}; uri 未知返回空字典(由服务器回 -32602)。
 static func read(uri: String) -> Dictionary:
-	var i := _index_of(uri)
-	if i < 0:
-		return MCPResult.err_validation("未登记的资源 uri: %s" % uri,
-			"先调 resources/list 取可用 uri(共 %d 份)" % _docs.size())
-	var d: Dictionary = _docs[i]
+	var d := _doc_for(uri)
+	if d.is_empty():
+		return {}
 	return {
 		"contents": [{
 			"uri": uri,
-			"name": str(d.get("name", uri)),
-			"description": str(d.get("description", "")),
 			"mimeType": str(d.get("mimeType", "text/markdown")),
 			"text": str(d.get("content", "")),
 		}],
 	}
+
+
+## uri → 文档: 支持固定 uri 与 skill://<slug>/SKILL.md 两种形态。
+static func _doc_for(uri: String) -> Dictionary:
+	if uri.begins_with(SKILL_SCHEME):
+		return _skill_doc(uri)
+	var i := _index_of(uri)
+	return {} if i < 0 else _docs[i]
+
+
+## ======= 资源模板 =======
+## 只列**带变量**的 URI: 固定 URI 已经在 resources/list 里, 再列一遍是重复。
+## godot:// 的模板由服务器展开成活数据(转调对应工具), 这里只声明形状。
+static func templates() -> Array:
+	return [
+		{"uriTemplate": "devframework://docs/{slug}", "name": "框架约定文档",
+			"description": "按 slug 直取一份内置长文, 免去先 list 再 read", "mimeType": "text/markdown"},
+		{"uriTemplate": "godot://scene/tree/{max_depth}", "name": "当前场景树",
+			"description": "只读: 按深度取当前编辑场景的节点树(等价于一次 get_scene_tree)", "mimeType": "text/plain"},
+		{"uriTemplate": "godot://node/{path}", "name": "节点详情",
+			"description": "只读: 单个节点的属性快照(等价于一次 get_node_info)", "mimeType": "text/plain"},
+		{"uriTemplate": "godot://script/{path}", "name": "脚本内容",
+			"description": "只读: res:// 下脚本正文(等价于一次 read_file)", "mimeType": "text/plain"},
+	]
+
+
+## 所有可读 URI(补全候选)。
+static func uris() -> Array:
+	var out: Array = []
+	for d in _docs:
+		out.append(str(d["uri"]))
+	for t in templates():
+		out.append(str(t["uriTemplate"]))
+	return out
+
+
+## ======= skills(同一份文档的第二种视图) =======
+## 不另存一份内容: skill 目录就是内置文档本身, SKILL.md 的正文 = 文档正文, 清单里只有它一个文件。
+## 这样"给人看的文档"和"给 agent 加载的 skill"不会漂移。
+
+const SKILL_SCHEME := "skill://"
+const SKILL_FILE := "SKILL.md"
+
+static func skills_list() -> Array:
+	var out: Array = []
+	for d in _docs:
+		var entry := _skill_entry_of(d)
+		if not entry.is_empty():
+			out.append(entry)
+	return out
+
+
+static func skill_entry(uri: String) -> Dictionary:
+	var d := _skill_doc(uri)
+	return {} if d.is_empty() else _skill_entry_of(d)
+
+
+static func _skill_entry_of(doc: Dictionary) -> Dictionary:
+	var slug := str(doc.get("uri", "")).get_file()
+	if slug.is_empty():
+		return {}
+	var content := str(doc.get("content", ""))
+	var skill_uri := "%s%s/%s" % [SKILL_SCHEME, slug, SKILL_FILE]
+	return {
+		"uri": skill_uri,
+		"frontmatter": {"name": slug, "description": str(doc.get("description", doc.get("name", "")))},
+		"resources": [{
+			"uri": skill_uri,
+			"digest": _digest(content),
+			"size": content.to_utf8_buffer().size(),
+		}],
+	}
+
+
+## skill://<slug>/SKILL.md → 对应文档; 其余形态返回空。
+static func _skill_doc(uri: String) -> Dictionary:
+	if not uri.begins_with(SKILL_SCHEME):
+		return {}
+	var parts := uri.substr(SKILL_SCHEME.length()).split("/", false)
+	if parts.size() != 2 or parts[1] != SKILL_FILE:
+		return {}
+	for d in _docs:
+		if str((d as Dictionary).get("uri", "")).get_file() == parts[0]:
+			return d
+	return {}
+
+
+static func _digest(content: String) -> String:
+	var ctx := HashingContext.new()
+	ctx.start(HashingContext.HASH_SHA256)
+	ctx.update(content.to_utf8_buffer())
+	return "sha256:" + ctx.finish().hex_encode()
 
 
 ## ======= 内置文档(本框架自带的"长文档在此, 别塞进工具描述") =======
@@ -499,6 +641,12 @@ static func register_builtin() -> void:
 			"name": "多实例: instance 参数怎么填、省略时打给谁、离线为何报错",
 			"description": "实例 id / 前缀 / 端口三选一, 默认目标与歧义判定",
 			"content": BUILTIN_INSTANCES,
+		},
+		{
+			"uri": "devframework://docs/protocol",
+			"name": "本服务器对外暴露的 MCP 能力面",
+			"description": "协议版本、prompts、skills、资源模板、工具集、订阅、tasks 扩展 —— 各自是什么、什么时候用",
+			"content": BUILTIN_PROTOCOL,
 		},
 	])
 

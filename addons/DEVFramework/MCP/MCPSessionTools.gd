@@ -57,7 +57,7 @@ static func tools() -> Array:
 		},
 		{
 			"name": "job_cancel",
-			"desc": "请求取消长任务(在任务的下一个检查点生效; 正在 await 的协程无法中途掐断, 所以可能还要等当前用例跑完)。**只能取消自己的 job**: 归属靠 job_token(启动时返回的一次性凭据, 最可靠) 或 actor(客户端没发会话头时全是 shared, 判不出来)。两者都证明不了、且不是自己的任务时会拒绝(回 error_category=conflict + 它的 owner), 确认要打断别人的任务才带 force=true。",
+			"desc": "请求取消长任务(在任务的下一个检查点生效; 正在 await 的协程无法中途掐断, 所以可能还要等当前用例跑完)。**只能取消自己的 job**: 归属靠 job_token(启动时返回的一次性凭据, 最可靠)   actor(客户端没发会话头时全是 shared, 判不出来)。两者都证明不了、且不是自己的任务时会拒绝(回 error_category=conflict + 它的 owner), 确认要打断别人的任务才带 force=true。",
 			"schema": {"type": "object", "properties": {
 				"job_id": {"type": "string", "description": "要取消的 job_id。"},
 				"job_token": MCPToolContract.token_arg("启动这个 job"),
@@ -84,6 +84,20 @@ static func tools() -> Array:
 			"desc": "我是谁 + 本进程工具表健康: 调用方标识(actor)、还连着哪些调用方、编辑器还是游戏进程、工具数/世代/坏域/需重启文件。多子代理共用一个实例时, 先用它确认自己的身份(actor 是否 shared)与工具表是否完整, 再把 job_cancel/job_list 的 actor 校验对上; 排查「谁在动我的场景/谁占着长任务」也看这里。",
 			"schema": {"type": "object", "properties": {"actor": MCPToolContract.actor_arg()}},
 			"handler": _handle_whoami,
+		},
+		{
+			"name": "list_toolsets",
+			"desc": "列出工具集与当前启用状态。默认全开(工具一个不少); 只有在上下文太挤、想按需收窄时才用 enable_toolset。返回每个集里的工具名, 便于判断关掉某个集会不会把要用的工具一起关掉。",
+			"schema": MCPToolContract.no_arg(),
+			"handler": _handle_list_toolsets,
+		},
+		{
+			"name": "enable_toolset",
+			"desc": "把工具集收窄到指定集合(逗号分隔, 如 'core,runtime')。收窄后 tools/list 只回启用的集, 并立即发 notifications/tools/list_changed; 传 all=全部恢复。**确定性风险**: 客户端若不处理 list_changed 也不会重拉清单, 它仍会拿着旧表调用 —— 被关掉的工具会回 Unknown tool 并提示属于哪个集。",
+			"schema": {"type": "object", "properties": {
+				"toolset": {"type": "string", "description": "工具集名, 逗号分隔多个; all=全部启用(恢复默认)。可用值见 list_toolsets。"},
+			}, "required": ["toolset"]},
+			"handler": _handle_enable_toolset,
 		},
 		{
 			"name": "get_logs",
@@ -118,6 +132,27 @@ static func _handle_job_wait(args: Dictionary) -> Dictionary:
 		return await rt.call_job_wait_routed(args)
 	return await rt.call_job_wait_local(args)
 
+## 工具集: 查询 / 收窄。真正的状态在宿主上(server.toolsets_report / enable_toolset),
+## 这里只做转发 —— 工具集过滤同时影响 tools/list 与调用校验, 不能由域脚本各存一份。
+static func _handle_list_toolsets(_args: Dictionary) -> Dictionary:
+	var srv: Variant = _server()
+	if srv == null:
+		return MCPResult.err_internal("会话域未绑定运行时", "调用 refresh_tools 重建注册表; 仍失败说明宿主注册后没走 _bind_domains")
+	return MCPResult.ok_json(srv.toolsets_report())
+
+
+static func _handle_enable_toolset(args: Dictionary) -> Dictionary:
+	var srv: Variant = _server()
+	if srv == null:
+		return MCPResult.err_internal("会话域未绑定运行时", "调用 refresh_tools 重建注册表; 仍失败说明宿主注册后没走 _bind_domains")
+	return srv.enable_toolset(str(args.get("toolset", "")))
+
+
+static func _server() -> Variant:
+	var rt: Variant = _rt()
+	return null if rt == null else rt.server
+
+
 ## 身份自检: 归属校验(job_cancel/game_control)都基于这个 actor, 对不上时最先查这里。
 static func _handle_whoami(args: Dictionary) -> Dictionary:
 	var rt: Variant = _rt()
@@ -130,11 +165,11 @@ static func _handle_whoami(args: Dictionary) -> Dictionary:
 		"explicit": not str(args.get("actor", "")).strip_edges().is_empty(),
 		"process": "editor" if Engine.is_editor_hint() else "game",
 		"sessions": srv.sessions_snapshot(),
-		"scope": "actor 默认取 MCP 会话头(Mcp-Session-Id); 不发该头的客户端会落到 shared, 那种情况下归属校验退化成'人人可取消' —— 这时只有启动任务返回的 job_token / game_token 能证明归属。",
+		"scope": "actor 取自请求 _meta 里客户端自报的 clientInfo(name@version); 没自报的客户端落到 shared, 那种情况下归属校验退化成'人人可取消' —— 这时只有启动任务返回的 job_token / game_token 能证明归属。",
 		"registry": srv.registry_health(),
 	}
 	if me.is_empty() or me == "shared":
-		payload["identity_warning"] = "你是 shared: 客户端没发 Mcp-Session-Id, 也没显式传 actor。多子代理共用一个实例时请每次调用都传 actor=(你的名字), 或保存长任务返回的 job_token; 否则 job_cancel/game_control 的归属校验形同虚设。"
+		payload["identity_warning"] = "你是 shared: 客户端没在 _meta 里自报 clientInfo, 也没显式传 actor。多子代理共用一个实例时请每次调用都传 actor=(你的名字), 或保存长任务返回的 job_token; 否则 job_cancel/game_control 的归属校验形同虚设。"
 	return MCPResult.ok_json(payload)
 
 

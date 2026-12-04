@@ -694,7 +694,7 @@ func call_job_list_local(args: Dictionary) -> Dictionary:
 		item["owner_verified"] = not (owner.is_empty() or owner == "shared")
 	listed["actor"] = me
 	if me.is_empty() or me == "shared":
-		listed["identity_warning"] = "你的 actor 是 shared(客户端没发 Mcp-Session-Id, 也没显式传 actor): 此时 mine 全为 true、job_cancel 对人不对人 —— 要让归属真正生效, 启动长任务后保存返回的 job_token, 或每次调用都传 actor。"
+		listed["identity_warning"] = "你的 actor 是 shared(请求 _meta 里没有 clientInfo, 也没显式传 actor): 此时 mine 全为 true、job_cancel 分不清人 —— 要让归属真正生效, 启动长任务后保存返回的 job_token, 或每次调用都传 actor。"
 	return server._ok_json(listed)
 
 

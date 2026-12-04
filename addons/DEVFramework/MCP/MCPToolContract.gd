@@ -71,10 +71,10 @@ static func write_content() -> Dictionary:
 		"dry_run": dry_run_arg(),
 	}, "required": ["path", "content"]}
 
-## 调用方标识(可选)。默认由服务器从 MCP 会话头推导, 老客户端没有会话头时统一为 shared;
+## 调用方标识(可选)。默认由服务器从 _meta 里的 clientInfo 推导, 客户端没自报时统一为 shared;
 ## 那种情况下显式传它才能让"谁的 job / 谁能取消"成立。
 static func actor_arg() -> Dictionary:
-	return {"type": "string", "description": "可选: 你的调用方标识。默认取 MCP 会话标识(客户端不发会话头时为 shared)。多子代理共用一个实例时强烈建议每个代理传自己的名字 —— 长任务的归属与取消校验都靠它。"}
+	return {"type": "string", "description": "可选: 你的调用方标识。默认取请求 _meta 里的 clientInfo(未自报时为 shared)。多子代理共用一个实例时强烈建议每个代理传自己的名字 —— 长任务的归属与取消校验都靠它。"}
 
 
 ## eval_code 的完整 schema: 唯一一个"不在契约里"的内联 schema —— 它曾直接写死在 MCPDevServer 的
@@ -90,7 +90,7 @@ static func eval_code_schema() -> Dictionary:
 
 
 ## 一次性凭据(启动任务/游戏时返回)。身份不可验证(shared)时, 它是"这东西是我起的"的唯一证明。
-## 比 actor 更可信: 它不依赖客户端是否发会话头, 也不依赖调用方自觉报名字。
+## 比 actor 更可信: 它不依赖客户端是否自报 clientInfo, 也不依赖调用方自觉报名字。
 static func token_arg(what: String) -> Dictionary:
 	return {"type": "string", "description": "可选但建议: %s 时返回的一次性凭据。带上它就能在不依赖 actor 的情况下证明归属; 传错会被直接拒绝。"}
 

@@ -9,7 +9,7 @@ const MCPResult := preload("res://addons/DEVFramework/MCP/MCPResult.gd")
 
 ## 实例管理工具名。它们**不**注入 `instance` 参数, 也不参与转发 ——
 ## 它们本身就在操作"实例"这个维度, 必须在收到请求的进程上执行。
-const HUB_TOOLS := ["list_instances", "use_instance"]
+const HUB_TOOLS := ["list_instances", "use_instance", "list_toolsets", "enable_toolset"]
 
 ## 注入进每个工具 schema 的 `instance` 参数说明。
 ## **这段文字会在每个工具里各存一份**, 故只留"怎么填"一行;
@@ -85,7 +85,7 @@ func _route_of(entry: Dictionary, via: String) -> Dictionary:
 
 
 ## 转发一条 tools/call 到目标实例, 返回**已经可以回给客户端的** JSON-RPC 响应。
-func forward(req: Dictionary, req_id: Variant, _tool_name: String, route: Dictionary, proto: String, margin_ms: int) -> Dictionary:
+func forward(req: Dictionary, req_id: Variant, _tool_name: String, route: Dictionary, margin_ms: int) -> Dictionary:
 	var hub = server._hub
 	var fwd: Dictionary = req.duplicate(true)
 	var fparams: Variant = fwd.get("params", null)
@@ -95,13 +95,13 @@ func forward(req: Dictionary, req_id: Variant, _tool_name: String, route: Dictio
 			(fargs as Dictionary).erase("instance")
 	# id 必须原样带过去: 客户端只认自己发的那个 id。
 	var timeout_ms := int(server._game_call_timeout_ms()) + margin_ms
-	# 身份也必须带过去: 目标实例会用它判"这是谁发起的 job/游戏"。参数里的显式 actor 优先于会话头。
+	# 身份也必须带过去: 目标实例会用它判"这是谁发起的 job/游戏"。参数里的显式 actor 优先于 clientInfo。
 	var fwho := {}
 	if fparams is Dictionary:
 		var fa: Variant = (fparams as Dictionary).get("arguments", null)
 		if fa is Dictionary:
 			fwho = fa
-	var resp: Dictionary = await hub.forward(int(route["port"]), fwd, timeout_ms, proto, server.actor(fwho))
+	var resp: Dictionary = await hub.forward(int(route["port"]), fwd, timeout_ms, server.actor(fwho))
 	if resp.is_empty() or resp.has("__http_status"):
 		# 先探注册表里它还活着吗: 心跳过期与"TCP 拒绝"是两种不同诊断。
 		var still: Dictionary = hub.find_by_uid(str(route.get("uid", "")))

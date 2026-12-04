@@ -25,6 +25,8 @@ const READ_ONLY := [
 	"crash_report",
 	# -- 身份自检: 只读会话表 --
 	"whoami",
+	# -- 工具集: 只读清单 --
+	"list_toolsets",
 	# -- job 轮询/列举: 只是看一个已在跑的任务 --
 	"job_wait", "job_list", "wait_for",
 ]
@@ -39,6 +41,8 @@ const NON_DESTRUCTIVE := [
 	"save",
 	# -- 编辑器/进程内状态(不影响工程文件) --
 	"open_scene", "use_instance", "clear_logs", "refresh_tools", "perf", "job_cancel",
+	# -- 工具集开关: 只改本进程的可见工具表 --
+	"enable_toolset",
 	# -- 运行中输入注入: 只驱动运行时状态, 不动工程; 重放会重复触发业务逻辑, 故不进幂等名单。
 	"simulate_click", "simulate_drag", "simulate_key", "simulate_text", "simulate_scroll",
 	# -- 起游戏进程跑测试: 进程可停、结果可重跑 --
@@ -83,15 +87,60 @@ const IDEMPOTENT := [
 	"build_native",
 	# use_instance: 只改"默认目标编辑器"这一项设置(会落盘, 但同参数重放结果相同, 不碰工程文件)。
 	"use_instance",
+	# enable_toolset: 同参数重放得到同一张可见工具表。
+	"enable_toolset",
 	# -- 刻意不列 --
 ]
 
 ## 未列入任何名单的工具 = **破坏性**(保守兜底): 漏标的代价是多弹一次确认, 而不是
 const KINDS := ["read_only", "non_destructive", "destructive"]
 
+## ------------------------------------------------ 需要人确认才执行的工具
+## 判据不是"有副作用", 而是"**不可逆**或会打断别人正在跑的东西":
+## 有副作用但可撤(场景编辑走 UndoRedo、写文件有 if_match)不进这里, 否则确认会变成噪音。
+## 客户端声明支持 elicitation 时, 这些工具会先回 resultType=input_required(见 MRTR)。
+const NEEDS_CONFIRM := [
+	"delete_file",       # 不可撤销
+	"move_file",         # 源路径消失, 全工程引用解析随之改变
+	"remove_node",       # 不走 UndoRedo
+	"eval_code",         # 任意代码执行
+	"restart_editor",    # 掐掉编辑器进程(未保存的改动会丢)
+	"launch_project",    # 起新进程(可能与现有实例抢端口)
+	"build_native",      # 覆盖部署原生库
+]
+
+## ------------------------------------------------ 工具集(渐进披露)
+## 全部工具默认可用; 这条表只服务"上下文太挤时按需缩小"的场景:
+## enable_toolset 之后 tools/list 只回启用的集, 并主动发 notifications/tools/list_changed。
+## 未列入任何集的工具归 core —— core 是兜底集, 永远包含"不知道该放哪"的工具。
+const TOOLSETS := {
+	"core": [
+		"get_scene_tree", "get_node_info", "set_node_property", "add_node", "apply_scene_edits",
+		"remove_node", "save", "read_file", "write_file", "list_dir",
+		"get_logs", "search_symbols", "get_project_info", "get_editor_activity", "whoami",
+		"list_instances", "use_instance", "list_toolsets", "enable_toolset",
+		"job_wait", "job_list", "job_cancel", "wait_for", "get_interactables", "take_screenshot",
+	],
+	"runtime": [
+		"game_control", "launch_project", "crash_report", "clear_logs", "call_node_method",
+		"undo_redo", "open_scene", "script_status", "perf", "simulate_click", "simulate_drag",
+		"simulate_key", "simulate_text", "simulate_scroll", "eval_code",
+	],
+	"authoring": [
+		"delete_file", "move_file", "reimport", "set_main_scene", "project_setting",
+		"create_resource", "refresh_tools", "build_native", "run_tests", "validate",
+		"classdb_query", "resource_inspect", "find_resource_users", "restart_editor",
+	],
+}
+
+## 工具集名(诊断为用)
+const TOOLSET_NAMES := ["core", "runtime", "authoring"]
+
 ## ======= 入口: 供 MCPDevServer._add_tool 统一调用 =======
 
-## 为单个工具生成完整 MCP 工具定义(含 annotations / outputSchema)。
+## 为单个工具生成完整 MCP 工具定义(annotations)。
+## 刻意不声明 outputSchema: 各工具 structuredContent 形状差异极大(日志是数组、classdb 是成员树…),
+## 声明一个笼统的 {"type":"object"} 会让客户端按它校验却在失败/截断时对不上, 反而制造假告警。
 static func build(name: String, desc: String, input_schema: Dictionary, kind := "") -> Dictionary:
 	var k := str(kind)
 	# 显式自报的分类优先; 没自报就查内置名单(框架自带工具全走这条路)。
@@ -99,7 +148,7 @@ static func build(name: String, desc: String, input_schema: Dictionary, kind := 
 	var non_destructive := k == "non_destructive" or (k.is_empty() and NON_DESTRUCTIVE.has(name))
 	# 三张名单之外 = **破坏性**: 漏标只多弹一次确认, 不会静默当安全操作执行。
 	var destructive := not read_only and not non_destructive
-	var def := {
+	return {
 		"name": name,
 		"description": desc,
 		"inputSchema": input_schema,
@@ -111,10 +160,25 @@ static func build(name: String, desc: String, input_schema: Dictionary, kind := 
 			# 显式标 false 表示无外部影响。
 			"openWorldHint": false,
 		},
-		# 只声明 type: 各工具 structuredContent 形状差异极大(日志是数组、classdb 是成员树…)。
-		"outputSchema": {"type": "object"},
 	}
-	return def
+
+
+## 工具是否只读(编辑器忙碌闸门据此放行读操作)。
+static func is_read_only(name: String) -> bool:
+	return READ_ONLY.has(name)
+
+
+## 是否必须先拿到人的确认(MRTR)。
+static func needs_confirm(name: String) -> bool:
+	return NEEDS_CONFIRM.has(name)
+
+
+## 工具所属工具集; 未登记 = core。
+static func toolset_of(name: String) -> String:
+	for set_name in TOOLSETS:
+		if (TOOLSETS[set_name] as Array).has(name):
+			return set_name
+	return "core"
 
 ## ======= 不生成 title =======
 
@@ -140,6 +204,15 @@ static func audit_against(registered: Dictionary, kinds: Dictionary = {}) -> Arr
 			issues.append("工具 '%s' 只写进了 IDEMPOTENT, 未归入 READ_ONLY/NON_DESTRUCTIVE/DESTRUCTIVE —— 它会被 build() 判成破坏性并每次弹确认" % tool_name)
 		else:
 			issues.append("工具 '%s' 未归入任何分类名单 —— 已按破坏性兜底, 请显式登记进 READ_ONLY / NON_DESTRUCTIVE / DESTRUCTIVE" % tool_name)
+	# 需要人确认的工具必须是破坏性: 不然确认框与 annotations 讲的是两件事。
+	for n in NEEDS_CONFIRM:
+		if READ_ONLY.has(n) or NON_DESTRUCTIVE.has(n):
+			issues.append("工具 '%s' 在 NEEDS_CONFIRM 里却登记成只读/非破坏性 —— 确认与 annotations 必须一致" % n)
+	# 工具集里的名字必须真实存在, 否则 toolset_of 的兜底会把"拼错的名字"藏起来。
+	for set_name in TOOLSETS:
+		for n in TOOLSETS[set_name]:
+			if not registered.has(n):
+				issues.append("工具集 %s 含未注册的工具名 '%s'" % [set_name, n])
 	return issues
 
 ## 校验四张名单的一致性。

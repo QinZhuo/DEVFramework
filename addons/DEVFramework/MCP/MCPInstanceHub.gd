@@ -9,6 +9,8 @@ extends RefCounted
 
 ## 心跳周期: 成员每隔这么久向中枢登记一次(登记即续约, 不另设 ping)。
 const HEARTBEAT_MS := 4000
+## 转发时带的协议版本头: 与 MCP 端点共用同一个常量, 不各写一份。
+const MCPTransport := preload("res://addons/DEVFramework/MCP/MCPTransport.gd")
 ## 成员存活上限: 心跳停止超过这个时长即从表中剔除。
 ## 它只用于"手动关掉一个编辑器"后的清理 —— 崩溃/强杀同样走这条路径, 故不能太长(否则
 ## 会对着已死的实例报错); 也不能太短(否则一次 GC 卡顿就被误判为退出)。
@@ -743,15 +745,19 @@ func register_to(hub_port: int, payload: Dictionary) -> Dictionary:
 ## 把一条 JSON-RPC 请求原样转发给目标实例的 MCP 端点, 返回它解析后的 JSON-RPC 响应。
 ## proto 经 HTTP 头带过去: 目标实例要按同一协议版本整形结果(2026-07-28 起 result 必须带
 ## structuredContent)。
-## actor 非空时以 Mcp-Session-Id 头带过去: 目标实例的 _actor_key 只认这个头, 不带就等于"身份不可验证"
-## (mcp-session-id: shared)。转发不传身份时, 目标侧的 job/游戏归属校验会静默退化成人人可取消。
-func forward(port: int, rpc: Dictionary, timeout_ms: int, proto: String = "", actor := "") -> Dictionary:
-	var extra := PackedStringArray()
-	if not proto.is_empty():
-		extra.append("mcp-protocol-version: " + proto)
+## actor 非空时写进转发的 _meta(devframework/actor): 目标实例据此判定"这是谁发起的 job/游戏"。
+## 不带就没有身份, 目标侧的归属校验会静默退化成人人可取消。
+func forward(port: int, rpc: Dictionary, timeout_ms: int, actor := "") -> Dictionary:
+	# 归属随请求体走(_meta): 会话头已随 2026-07-28 取消, 副本实例靠这个判断"谁发起的 job/游戏"。
 	var who := str(actor).strip_edges()
 	if not who.is_empty() and who != "shared":
-		extra.append("mcp-session-id: " + who)
+		var params: Variant = rpc.get("params", null)
+		if params is Dictionary:
+			var meta: Variant = (params as Dictionary).get("_meta", {})
+			var m: Dictionary = meta if meta is Dictionary else {}
+			m["devframework/actor"] = who
+			(params as Dictionary)["_meta"] = m
+	var extra := PackedStringArray(["mcp-protocol-version: " + MCPTransport.PROTOCOL_VERSION])
 	return await post_json(port, "/mcp", rpc, timeout_ms, extra)
 
 

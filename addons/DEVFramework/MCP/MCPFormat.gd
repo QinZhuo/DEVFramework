@@ -69,8 +69,28 @@ static func enforce_output_cap(tool_name: String, result: Dictionary, cap: int) 
 		merged["truncated"] = true
 		merged["omitted_chars"] = original_len - head.length()
 		_shrink_payload(merged, cap / 2)
+		var follow := follow_up(tool_name, out)
+		if not follow.is_empty():
+			merged["next_call"] = follow
 		out["structuredContent"] = merged
 	return out
+
+
+## 续读建议的**结构化**形式: {tool, arguments}。
+## 自然语言提示模型要自己翻译成参数, 而这一步正是最容易翻错的地方(参数名/单位/上限)。
+## 只认那些"结果里已经带游标"的工具, 其余不给建议 —— 指向不存在的参数比不给指引更糟。
+static func follow_up(tool_name: String, result: Dictionary) -> Dictionary:
+	var sc: Variant = result.get("structuredContent", null)
+	if not (sc is Dictionary):
+		return {}
+	var d: Dictionary = sc
+	# 字符游标: read_file 的下一段
+	if d.has("next_char_offset") and int(d["next_char_offset"]) >= 0:
+		return {"tool": tool_name, "arguments": {"offset": int(d["next_char_offset"])}}
+	# 日志游标: get_logs 的增量
+	if d.has("next") and int(d["next"]) > 0:
+		return {"tool": tool_name, "arguments": {"since": int(d["next"])}}
+	return {}
 
 
 ## 递归把 payload 里超过 limit 的长字符串换成占位说明。阈值取 cap/2, 给多字段叠加留余量。

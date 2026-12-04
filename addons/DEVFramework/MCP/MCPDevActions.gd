@@ -130,7 +130,7 @@ static func _handle_refresh_tools(args: Dictionary) -> Dictionary:
 		"audit": "pass" if issues.is_empty() else "fail",
 		"stale_leaves": stale,
 		"requires_restart": restart,
-		"message": "%s%s服务器侧工具注册表%s: %d 个工具, %s, 指纹 %s。判定'是否真的生效'以本指纹跨次对比为准(指纹不变即注册表没变)。【客户端不一定同步】本服务器是短连接 HTTP, 发不出 notifications/tools/list_changed(capabilities 已如实报 listChanged:false), 因此客户端若缓存了旧的 tools/list, 它手上的 schema 仍是旧的 —— 需在 IDE 侧重连 MCP 才会刷新; 在此之前, 以 tools/list 直查服务器为准, 不要拿会话开始时的快照当权威。" % [stale_note, restart_note, did, count, audit_text, fp],
+		"message": "%s%s服务器侧工具注册表%s: %d 个工具, %s, 指纹 %s。判定'是否真的生效'以本指纹跨次对比为准(指纹不变即注册表没变)。【客户端同步】服务器已向 subscriptions/listen 的订阅者发 notifications/tools/list_changed; 没订阅的客户端仍会拿旧 schema, 需在 IDE 侧重连 MCP 或等 ttlMs 过期后重拉。在此之前, 以 tools/list 直查为准。" % [stale_note, restart_note, did, count, audit_text, fp],
 	}
 	if not issues.is_empty():
 		payload["issues"] = issues

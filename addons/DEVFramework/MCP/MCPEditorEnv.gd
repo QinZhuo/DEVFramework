@@ -9,6 +9,15 @@ const MCPResult := preload("res://addons/DEVFramework/MCP/MCPResult.gd")
 ## 重建时归零, 而且与 const preload 的那份互不相通(详见 MCPProcessState.gd 的说明)。
 const ProcessState := preload("res://addons/DEVFramework/MCP/MCPProcessState.gd")
 
+## 编辑器是否处在"暂时不适合改工程"的状态。返回非空即理由(直接进错误文案), 空 = 可以改。
+## 只在编辑器进程里被调用: 这里有 EditorInterface 引用, 故整份脚本只经 _mod() 取用。
+static func busy_reason() -> String:
+	var fs := EditorInterface.get_resource_filesystem()
+	if fs != null and fs.is_scanning():
+		return "编辑器正在重扫/导入资源"
+	return ""
+
+
 ## 当前正在编辑的场景根节点(编辑器模式)或运行中场景(运行时模式)。
 ## 编辑器侧域只需编辑器分支; 运行期分支是给同一段代码在游戏进程里复用。
 static func edited_root() -> Node:

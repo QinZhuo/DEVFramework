@@ -294,12 +294,36 @@ static func _handle_set_node_property(args: Dictionary) -> Dictionary:
 		undo.commit_action()
 	# 回显必须是"读得回来"的形式: 资源属性经 Resource 对象时 str() 只给 <Object#null> /…
 	var shown: Variant = _read_property_value(node, property)
-	return MCPResult.ok_json({
+	var payload := {
 		"path": _scene_relative_path(node),
 		"property": property,
 		"value": shown,
 		"message": "已设置 %s.%s = %s" % [path, property, JSON.stringify(shown) if shown != null else "null"],
-	})
+	}
+	payload.merge(_persist_verdict(node), true)
+	return MCPResult.ok_json(payload)
+
+
+## 持久化裁决: 这次改动**能不能被保存下来**。
+## Godot 只把 owner == 当前编辑场景根 的节点写进 .tscn; 实例化子场景内部的节点、以及
+## owner 为空的运行时节点, 改了也不会落盘。调用方看到的"已设置"是真的, 保存后却原样消失 ——
+## 这是 AI 改场景最难查的一类失败, 所以每条改节点的结果都必须带这个裁决。
+static func _persist_verdict(node: Node) -> Dictionary:
+	var root: Node = MCPEditorEnv.edited_root()
+	if root == null:
+		return {"persisted": false, "persist_reason": "no_edited_scene",
+			"persist_hint": "当前没有打开的编辑场景, 改动只存在于内存"}
+	if node == root or node.owner == root:
+		return {"persisted": true, "persist_reason": "owned_by_edited_scene"}
+	if node.owner == null:
+		return {"persisted": false, "persist_reason": "owner_is_null",
+			"persist_hint": "该节点没有 owner(运行时创建), 保存场景时会丢失; 要持久化请用 add_node 添加, 或在编辑器里给它设 owner"}
+	var owner_scene := str(node.owner.scene_file_path)
+	var root_scene := str(root.scene_file_path)
+	if not owner_scene.is_empty() and owner_scene != root_scene:
+		return {"persisted": false, "persist_reason": "instanced_child_not_editable",
+			"persist_hint": "该节点属于实例化子场景 %s 的内部, 改动不会写回 .tscn; 要改就去改子场景本身, 或在父场景里覆盖属性" % owner_scene}
+	return {"persisted": true, "persist_reason": "owned_by_scene_root"}
 
 static func _handle_call_node_method(args: Dictionary) -> Dictionary:
 	var drift := MCPEditorEnv.scene_guard(VariantTool.get_string(args, "scene", ""))
@@ -386,7 +410,13 @@ static func _handle_add_node(args: Dictionary) -> Dictionary:
 	_apply_add_node(parent, new_node, root, undo, true)
 	if undo:
 		undo.commit_action()
-	return MCPResult.ok("已添加节点 %s [%s] 到 %s" % [new_node.name, new_node.get_class(), parent.name])
+	var payload := {
+		"path": _scene_relative_path(new_node),
+		"node_type": new_node.get_class(),
+		"message": "已添加节点 %s [%s] 到 %s" % [new_node.name, new_node.get_class(), parent.name],
+	}
+	payload.merge(_persist_verdict(new_node), true)
+	return MCPResult.ok_json(payload)
 
 ## 递归把节点及其子树 owner 设为场景根, 保证新增节点可随场景保存
 static func _assign_owner_recursive(node: Node, root: Node) -> void:
@@ -468,11 +498,12 @@ static func _handle_apply_scene_edits(args: Dictionary) -> Dictionary:
 	var recorded := 0
 	var irreversible := false
 	var report: Array = []
+	var touched: Array = []
 	for i in ops.size():
 		var op: Variant = ops[i]
 		if not (op is Dictionary):
 			return _abort_edits(undo, recorded, "第 %d 条操作不是对象(要 {action:..., ...})" % (i + 1), report, irreversible)
-		var err := _apply_one_edit(op as Dictionary, root, undo)
+		var err := _apply_one_edit(op as Dictionary, root, undo, touched)
 		if not err.is_empty():
 			return _abort_edits(undo, recorded, "第 %d 条操作失败: %s" % [i + 1, err], report, irreversible)
 		executed += 1
@@ -482,10 +513,10 @@ static func _handle_apply_scene_edits(args: Dictionary) -> Dictionary:
 		else:
 			recorded += 1
 		report.append({"index": i + 1, "action": act})
-	return _finish_edits(undo, recorded, executed, report, irreversible)
+	return _finish_edits(undo, recorded, executed, report, irreversible, touched)
 
-## 执行一条 op。
-static func _apply_one_edit(op: Dictionary, root: Node, undo: EditorUndoRedoManager) -> String:
+## 执行一条 op。touched: 执行成功的落点节点(供调用方算"能不能保存下来")。
+static func _apply_one_edit(op: Dictionary, root: Node, undo: EditorUndoRedoManager, touched: Array = []) -> String:
 	var act := VariantTool.get_string(op, "action").strip_edges()
 	var path := VariantTool.get_string(op, "path")
 	match act:
@@ -504,6 +535,7 @@ static func _apply_one_edit(op: Dictionary, root: Node, undo: EditorUndoRedoMana
 			if new_node == null:
 				return str(errs[0]) if not errs.is_empty() else "节点实例化失败: %s" % node_type
 			_apply_add_node(parent, new_node, root, undo, true, true)
+			touched.append(new_node)
 			return ""
 		"remove_node":
 			var victim := _resolve_node(path)
@@ -517,6 +549,7 @@ static func _apply_one_edit(op: Dictionary, root: Node, undo: EditorUndoRedoMana
 			var property := VariantTool.get_string(op, "property")
 			if property.is_empty():
 				return "set_property 缺少 property"
+			touched.append(node)
 			return _apply_set_property(node, property, op.get("value", null), undo, true, true)
 		"duplicate_node":
 			var src := _resolve_node(path)
@@ -529,6 +562,7 @@ static func _apply_one_edit(op: Dictionary, root: Node, undo: EditorUndoRedoMana
 			if dup == null:
 				return str(dups[0])
 			_apply_add_node(src.get_parent(), dup, root, undo, true, true)
+			touched.append(dup)
 			return ""
 		"connect_signal":
 			var source := _resolve_node(VariantTool.get_string(op, "source_path"))
@@ -540,6 +574,7 @@ static func _apply_one_edit(op: Dictionary, root: Node, undo: EditorUndoRedoMana
 				target = _resolve_node(target_path)
 				if target == null:
 					return "找不到目标节点: %s" % target_path
+			touched.append(source)
 			return _apply_connect_signal(source, VariantTool.get_string(op, "signal"),
 				target, VariantTool.get_string(op, "method"), undo, true, true)
 		"rename":
@@ -549,12 +584,13 @@ static func _apply_one_edit(op: Dictionary, root: Node, undo: EditorUndoRedoMana
 			var new_name2 := VariantTool.get_string(op, "name")
 			if new_name2.is_empty():
 				return "rename 缺少 name"
+			touched.append(target_node)
 			return _apply_set_property(target_node, "name", new_name2, undo, true, true)
 		_:
 			return "未知的 action: '%s'(可用: add_node/remove_node/set_property/duplicate_node/connect_signal/rename)" % act
 
 ## 收尾: 有 undo 就提交(不重复执行, 因为 op 已经边执行边记了)。
-static func _finish_edits(undo: EditorUndoRedoManager, recorded: int, executed: int, report: Array, irreversible: bool) -> Dictionary:
+static func _finish_edits(undo: EditorUndoRedoManager, recorded: int, executed: int, report: Array, irreversible: bool, touched: Array = []) -> Dictionary:
 	if undo and recorded > 0:
 		undo.commit_action(false)
 	var out := {
@@ -566,6 +602,23 @@ static func _finish_edits(undo: EditorUndoRedoManager, recorded: int, executed: 
 	}
 	if irreversible:
 		out["message"] = "已执行 %d 条操作; 本次含删除节点 —— 删除不可撤销(见 remove_node 注释)" % executed
+	# 批量改动的持久化裁决: 只要有一个落点存不进 .tscn, 就必须说清是哪一个。
+	var blocked: Array = []
+	for n in touched:
+		if not is_instance_valid(n):
+			continue
+		var verdict := _persist_verdict(n)
+		if bool(verdict.get("persisted", true)):
+			continue
+		blocked.append({
+			"path": _scene_relative_path(n),
+			"reason": str(verdict.get("persist_reason", "")),
+			"hint": str(verdict.get("persist_hint", "")),
+		})
+	out["persisted"] = blocked.is_empty()
+	if not blocked.is_empty():
+		out["persist_issues"] = blocked
+		out["message"] = str(out["message"]) + "; 其中 %d 个节点改完不会落盘(见 persist_issues)" % blocked.size()
 	return MCPResult.ok_json(out)
 
 ## 失败即整体回滚。
