@@ -8,9 +8,32 @@ const TestParallel = preload("res://addons/DEVFramework/Test/ParallelPlan.gd")
 
 var _logger = null
 
+## 在跑的并行子进程 pid。父进程被关/提前退出时 Windows 不级联杀子进程, 它们会继续跑
+## 并往 MCP 中枢注册心跳 —— 必须自己收。登记与注销都走 _track_bin/_untrack_bin, 保证两处一致。
+var _alive_bins := {}
+
 ## 本入口起跑时刻: 引擎启动 + autoload + 首次资源加载是大头(Northbound 空启动就有 15s),
 ## 混进用例时间里会让人误判"用例慢"。
 var _process_started_at := 0
+
+func _track_bin(pid: int) -> void:
+	_alive_bins[pid] = true
+
+
+## 停掉一个子进程并注销登记 —— "杀"与"忘"必须成对, 否则退出回收时会去杀已复用的 pid。
+func _stop_bin(pid: int) -> void:
+	if OS.is_process_running(pid):
+		OS.kill(pid)
+	_alive_bins.erase(pid)
+
+
+## 退出前回收本进程派生的并行程: 不这么做, 父进程一关它们就成孤儿(还在注册心跳)。
+func _reap_bins() -> void:
+	for pid in _alive_bins.keys():
+		if OS.is_process_running(int(pid)):
+			OS.kill(int(pid))
+	_alive_bins.clear()
+
 
 func _initialize() -> void:
 	_process_started_at = Time.get_ticks_msec()
@@ -192,7 +215,7 @@ func _has_case_for_mode(path: String, mode: String) -> bool:
 ## 同时最多 `_parallel_arg()` 个子进程, 一批结束就递上下一个
 func _run_bins(bins: Array) -> Array:
 	var out: Array = []
-	var running: Array = []      # Array[Dictionary]: {pid, report, selector}
+	var running: Array = []      # Array[Dictionary]: {pid, report, selector, started}
 	var next := 0
 	var limit := mini(_parallel_arg(), bins.size())
 	var tmp_dir := OS.get_cache_dir().path_join("dsh_test_par")
@@ -200,10 +223,20 @@ func _run_bins(bins: Array) -> Array:
 
 	while next < bins.size() or not running.is_empty():
 		var still: Array = []
+		var now := Time.get_ticks_msec()
 		for job in running:
-			if OS.is_process_running(int(job["pid"])):
+			var pid := int(job["pid"])
+			var alive := OS.is_process_running(pid)
+			# 超时兜底: 子进程卡住时父进程会无限等下去(以前就这样漏出过孤儿进程)。
+			var overtime := alive and now - int(job.get("started", now)) > TestParallel.PROCESS_TIMEOUT_MS
+			if alive and not overtime:
 				still.append(job)
+			elif overtime:
+				_stop_bin(pid)
+				printerr("[测试] 批次超时 %d 秒，已终止: %s" % [TestParallel.PROCESS_TIMEOUT_MS / 1000, str(job["selector"])])
+				out.append(_timeout_batch(str(job["selector"])))
 			else:
+				_alive_bins.erase(pid)   # 已自行退出, 只需忘掉
 				out.append(_read_batch_report(str(job["report"]), str(job["selector"])))
 		running = still
 
@@ -216,7 +249,8 @@ func _run_bins(bins: Array) -> Array:
 				printerr("[测试] 批次启动失败，该批改在主进程内跑：%s" % sel)
 				out.append(await TestRunner.run_all(sel, TestRunner.MODE_EDITOR, null))
 			else:
-				running.append({pid = pid, report = report, selector = sel})
+				_track_bin(pid)
+				running.append({pid = pid, report = report, selector = sel, started = Time.get_ticks_msec()})
 			next += 1
 
 		if not running.is_empty():
@@ -241,6 +275,14 @@ func _spawn_batch(selector: String, report_path: String) -> int:
 		"--report=" + report_path,
 	])
 	return OS.create_process(exe, args, false)
+
+
+## 超时批次: 明确报失败并说明原因, 不要混进"子进程崩溃"那条路径(诊断完全不同)。
+func _timeout_batch(selector: String) -> Dictionary:
+	return {
+		"total": 1, "passed": 0, "failed": 1, "skipped": [],
+		"failures": ["批次超时被终止: %s" % selector],
+	}
 
 
 ## 没有报告时按"这一批失败了"返回, 而不是静默算通过(子进程可能崩溃)
@@ -393,6 +435,7 @@ func _finish(summary: Dictionary) -> void:
 	else:
 		code = 0 if _as_int(summary.get("failed")) == 0 else 1
 	_write_report(summary, code)
+	_reap_bins()
 	quit(code)
 
 
@@ -477,12 +520,14 @@ func _run_game() -> void:
 	var main_scene := str(ProjectSettings.get_setting("application/run/main_scene", ""))
 	if main_scene.is_empty():
 		printerr("[测试] 项目未配置 application/run/main_scene, 无法以游戏进程模式运行")
+		_reap_bins()
 		quit(1)
 		return
 	print("[测试] 游戏进程模式: 先加载主场景 %s" % main_scene)
 	var err := change_scene_to_file(main_scene)
 	if err != OK:
 		printerr("[测试] 主场景加载失败: %s (err=%d)" % [main_scene, err])
+		_reap_bins()
 		quit(1)
 		return
 	await _await_scene_ready()

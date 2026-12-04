@@ -443,6 +443,10 @@ func _start_hub_mode(allow_hub := true) -> void:
 	## 角色与别名: 同项目多开时 instance_id 会撞, 用户需要能按名字点人 —— 编辑器固定叫 editor, 游戏进程从 --mcp-label=<name> 取。
 	_hub.own_role = "editor" if Engine.is_editor_hint() else "game"
 	_hub.own_label = _resolve_own_label()
+	# 可路由 = 能被当作工具调用的目标。headless 测试/导出运行时虽然也注册(便于调试线找到),
+	# 但把它们算进"多实例"会让正常调用因为"有歧义"被拒 —— 那是噪声, 不是真的多开。
+	_hub.own_routable = Engine.is_editor_hint()
+	_hub.sync_self_meta()
 
 	## 抢中枢端口。allow_hub=false 直接跳退让分支: 游戏进程一律只做成员, 否则它可能抢在编辑器前面成为中枢, 一关游戏编辑器就得等心跳超时才能接管。
 	var err := _start(_hub_port) if allow_hub else ERR_BUSY

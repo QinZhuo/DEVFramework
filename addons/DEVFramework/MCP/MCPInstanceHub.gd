@@ -42,6 +42,8 @@ var own_port := 0
 var own_label := ""
 ## 本实例角色: "editor" / "game" / ""(未知)。list_instances 用它区分编辑器与游戏进程。
 var own_role := ""
+## 能否作为工具调用目标: 只有编辑器为 true。测试/导出运行时注册只为被调试线发现。
+var own_routable := false
 
 ## 本进程是否持有固定端口(= 中枢)
 var hub_mode := false
@@ -115,7 +117,7 @@ func set_self(uid: String, instance_id: String, project_name: String, project_pa
 	own_name = project_name
 	# 存规范化后的路径: globalize_path("res://") 带尾斜杠, 原样存会让同一项目在不同会话里比对不上。
 	own_project_path = normalize_path(project_path)
-	members[uid] = _make_entry(uid, instance_id, project_name, own_project_path, own_port, true)
+	members[uid] = _make_entry(register_payload(), true)
 
 
 func set_self_port(port: int) -> void:
@@ -124,8 +126,27 @@ func set_self_port(port: int) -> void:
 		members[own_uid]["port"] = own_port
 
 
+## 该条目能否作为工具调用目标。测试/导出运行时进程也注册(便于调试线找到), 但不该被路由。
+## 缺字段视为可路由: 宁可多报一次歧义, 也不要把请求静默发到不可用的目标。
+static func is_routable(entry: Dictionary) -> bool:
+	return bool(entry.get("routable", true))
+
+
 func set_hub_mode(on: bool) -> void:
 	hub_mode = on
+
+
+## role/routable 在 set_self 之后才确定(要等 Engine.is_editor_hint() 与端口就绪), 这里整条重写,
+## 避免"逐字段补"造成自己与成员条目形状漂移。
+func sync_self_meta() -> void:
+	if own_uid.is_empty():
+		return
+	var prev: Dictionary = members.get(own_uid, {})
+	var fresh := _make_entry(register_payload(), true)
+	if not prev.is_empty():
+		fresh["first_seen"] = int(prev.get("first_seen", fresh["first_seen"]))
+		fresh["is_hub"] = prev.get("is_hub", hub_mode)
+	members[own_uid] = fresh
 
 
 ## 成员侧: 随心跳发给中枢的自身描述。
@@ -139,25 +160,30 @@ func register_payload() -> Dictionary:
 		"pid": OS.get_process_id(),
 		"label": own_label,
 		"role": own_role,
+		"routable": own_routable,
 	}
 
 
-func _make_entry(uid: String, instance_id: String, project_name: String, project_path: String, port: int, is_self: bool) -> Dictionary:
+## 条目形状的**唯一来源**。d 是"这个实例对自己的描述"(register_payload 的形状),
+## 自己与别人走同一条路径 —— 不再从本进程状态偷读 label/role/pid。
+func _make_entry(d: Dictionary, is_self: bool) -> Dictionary:
+	var now := Time.get_ticks_msec()
 	return {
-		"uid": uid,
-		"instance_id": instance_id,
-		"name": project_name,
-		"project_path": project_path,
-		"port": int(port),
+		"uid": str(d.get("uid", "")),
+		"instance_id": str(d.get("instance_id", "")),
+		"name": str(d.get("name", "")),
+		"project_path": normalize_path(str(d.get("project_path", ""))),
+		"port": int(d.get("port", 0)),
 		"is_self": is_self,
 		# 同一项目多开(联机调试)时 instance_id 会重复, 光靠它选不中目标; label 是用户可读且可为空的别名。
-		"label": own_label,
-		"role": own_role,
+		"label": str(d.get("label", "")),
+		"role": str(d.get("role", "")),
+		"routable": is_routable(d),
 		# pid 也进条目: uid 尾巴上那个只是字符串, 要手动清理时得自己切出来。
-		"pid": OS.get_process_id(),
-		"last_seen": Time.get_ticks_msec(),
+		"pid": int(d.get("pid", 0)),
+		"last_seen": now,
 		# 首次登记时间: 崩溃时用它算 uptime —— "启动 3 秒就崩"和"跑了 9 小时才崩"是两类问题
-		"first_seen": Time.get_ticks_msec(),
+		"first_seen": now,
 	}
 
 
@@ -170,18 +196,9 @@ func upsert(data: Dictionary) -> void:
 	if port <= 0 or port > 65535:
 		return
 	var prev: Dictionary = members.get(uid, {})
-	var e := _make_entry(
-		uid,
-		str(data.get("instance_id", "")).strip_edges(),
-		str(data.get("name", "")).strip_edges(),
-		str(data.get("project_path", "")).strip_edges(),
-		port,
-		false)
+	var e := _make_entry(data, false)
 	if not prev.is_empty():
 		e["first_seen"] = int(prev.get("first_seen", e["first_seen"]))   # 保留首次登记时间
-	e["label"] = str(data.get("label", "")).strip_edges()
-	e["role"] = str(data.get("role", "")).strip_edges()
-	e["pid"] = int(data.get("pid", 0))
 	members[uid] = e
 
 
@@ -200,7 +217,21 @@ func prune(now: int = -1) -> void:
 		if t - int(e.get("last_seen", 0)) > MEMBER_TTL_MS:
 			# 心跳超时 = 该实例**没有走正常注销**(崩溃/被强杀/断电) —— 这正是"怎么知道项目崩了"的判据。
 			_note_exit(e, false, "heartbeat_timeout")
+			_reap_orphan(e)
 			members.erase(uid)
+
+
+## 心跳超时的实例若进程仍在, 就是孤儿(父进程先死, Windows 不级联杀子进程)。
+## 只回收**本框架 spawn 的** headless 测试进程: 用户自己的编辑器/游戏不能碰。
+func _reap_orphan(entry: Dictionary) -> void:
+	if is_routable(entry):
+		return          # 可路由 = 用户在用的编辑器, 心跳抖动不该被杀
+	var pid := int(entry.get("pid", 0))
+	if pid <= 0 or pid == OS.get_process_id():
+		return
+	if OS.is_process_running(pid):
+		OS.kill(pid)
+		print("[MCP] 已回收心跳超时的测试进程 pid=%d (%s)" % [pid, str(entry.get("uid", ""))])
 
 
 ## 记录一次实例离开(供 list_instances / launch_project 回溯"上次是不是崩的")。
