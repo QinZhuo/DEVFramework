@@ -47,9 +47,6 @@ func _init(owner) -> void:
 ## 加一个方法只改这张表 + 一个分支, 不再有"支持多版本所以每条都要判"的分支链。
 const RPC_METHODS := [
 	"server/discover",
-	## 单行别名: 老 SDK 仍会先握手。只回一份与 discover 同源的载荷, 不留任何状态。
-	"initialize",
-	"notifications/initialized",
 	"tools/list",
 	"tools/call",
 	"prompts/list",
@@ -83,20 +80,14 @@ func handle(req: Dictionary, ctx: Dictionary = {}) -> Dictionary:
 	match method:
 		"server/discover":
 			return {"jsonrpc": "2.0", "id": req_id, "result": _discover_result()}
-		"initialize":
-			# 老 SDK 的握手: 它只认自己提出过的版本号, 回别的一律判"服务端版本不支持"并断开。
-			# 这里只**回显**它提出的版本(请求处理不因此分叉), 让它能继续用新形状的响应。
-			return {"jsonrpc": "2.0", "id": req_id, "result": _discover_result(str(params.get("protocolVersion", "")))}
-		"notifications/initialized":
-			return {}
 		"tools/list":
 			return _rpc_list(req_id, "tools", _enabled_tool_defs(), params)
 		"prompts/list":
 			return _rpc_list(req_id, "prompts", _prompts_domain().list_all(), params)
 		"resources/list":
-			return _rpc_list(req_id, "resources", _docs_items("list_all"), params)
+			return _docs_list(req_id, "resources", "list_all", params)
 		"resources/templates/list":
-			return _rpc_list(req_id, "resourceTemplates", _docs_items("templates"), params)
+			return _docs_list(req_id, "resourceTemplates", "templates", params)
 		"resources/read":
 			return await _rpc_resources_read(req_id, params)
 		"prompts/get":
@@ -104,7 +95,7 @@ func handle(req: Dictionary, ctx: Dictionary = {}) -> Dictionary:
 		"completion/complete":
 			return _rpc_complete(req_id, params)
 		"skills/list":
-			return _rpc_list(req_id, "skills", _docs_items("skills_list"), params)
+			return _docs_list(req_id, "skills", "skills_list", params)
 		"skills/get":
 			return _rpc_skills_get(req_id, params)
 		"tools/call":
@@ -160,13 +151,15 @@ func _params(req: Dictionary) -> Dictionary:
 	return p if p is Dictionary else {}
 
 
-## 文档域的某个列表(域脚本可能是坏脚本: 降级成空表, 别让一个请求打断整条 JSON-RPC 路径)。
-func _docs_items(method: String) -> Array:
+## 文档域的列表出口: 域不可用要如实报错, 不能回空表 —— 空表会让调用方以为真的没有资源。
+func _docs_list(req_id: Variant, key: String, method: String, params: Dictionary) -> Dictionary:
 	var docs: Variant = server._docs_domain()
 	if docs == null:
-		return []
-	var out: Variant = docs.call(method)
-	return out if out is Array else []
+		return _jsonrpc_error(req_id, ERR_INTERNAL, "资源文档域不可用(MCPResourceDocs.gd 编译失败或缺少入口); 修好后 refresh_tools 重试")
+	var items: Variant = docs.call(method)
+	if not (items is Array):
+		return _jsonrpc_error(req_id, ERR_INTERNAL, "资源文档域缺少 %s() 或返回值不是数组" % method)
+	return _rpc_list(req_id, key, items, params)
 
 
 ## 当前启用的工具定义。工具集为空 = 全开(默认); 关闭的集在 tools/list 里不出现,
@@ -200,11 +193,10 @@ func toolsets_report() -> Dictionary:
 	}
 
 
-## enable_toolset 的实现: 改启用集 → 立刻推 list_changed(客户端据此重拉, 不靠 TTL 过期)。
-## 返回体里额外带上**这次新可见**的工具定义: 订阅之外的客户端若从不重拉 tools/list,
-## 也能从这一次调用里拿到它们的 schema(这是"推不动就推回去"的兜底, 不是第二份清单)。
+## enable_toolset 的实现: 改启用集 → 立刻推 list_changed。
+## 不回传被放开工具的 schema —— 那是给"不处理 list_changed"的客户端做的兜底;
+## 本服务器只对齐 2026-07-28: 要新清单就按通知重拉 tools/list。
 func enable_toolset(spec: String) -> Dictionary:
-	var before := _visible_names()
 	var raw := spec.strip_edges()
 	if raw.is_empty() or raw.to_lower() == "all":
 		_enabled_toolsets = []
@@ -218,28 +210,8 @@ func enable_toolset(spec: String) -> Dictionary:
 			want.append(name)
 		_enabled_toolsets = want
 	var report := toolsets_report()
-	var added: Array = []
-	var removed: Array = []
-	for d in _enabled_tool_defs():
-		if d is Dictionary and not before.has(str((d as Dictionary).get("name", ""))):
-			added.append(d)
-	var after := _visible_names()
-	for n in before:
-		if not after.has(n):
-			removed.append(n)
-	report["added_tools"] = added
-	report["removed_tool_names"] = removed
 	notify_tools_changed()
 	return MCPResult.ok_json(report)
-
-
-## 当前可见工具名(判断"这次开关多了/少了哪些")。
-func _visible_names() -> Dictionary:
-	var out := {}
-	for d in _enabled_tool_defs():
-		if d is Dictionary:
-			out[str((d as Dictionary).get("name", ""))] = true
-	return out
 
 
 ## 工具清单变了(工具集开关 / refresh_tools 重建): 通知所有订阅者立即重拉。
@@ -248,15 +220,12 @@ func notify_tools_changed() -> void:
 	server._notifications().publish("notifications/tools/list_changed")
 
 
-## server/discover 的载荷。同时带新旧两套字段名: 新版字段名(supportedVersions / _meta.serverInfo)
-## 是规范要求的, protocolVersion / 顶层 serverInfo 只给尚未跟进的老 SDK 读, 不构成第二套实现。
-## echo_version: 老 SDK 走 initialize 时回显它自报的版本(否则它会判"版本不支持"直接断开)。
-func _discover_result(echo_version := "") -> Dictionary:
+## server/discover 的载荷: 规范形状(supportedVersions + _meta.serverInfo + 缓存提示)。
+## 不额外回填旧字段名 —— 本服务器只服务 2026-07-28 的客户端。
+func _discover_result() -> Dictionary:
 	var result := {
 		"supportedVersions": SUPPORTED_PROTOCOL_VERSIONS,
-		"protocolVersion": echo_version if not echo_version.is_empty() else PROTOCOL_VERSION,
 		"capabilities": _server_capabilities(),
-		"serverInfo": _server_info(),
 		"instructions": _server_instructions(),
 	}
 	return _cacheable(result)
@@ -330,6 +299,10 @@ func _rpc_tools_call(req_id: Variant, req: Dictionary, params: Dictionary, ctx: 
 		return _jsonrpc_error(req_id, ERR_INVALID_PARAMS,
 			"Unknown tool: %s\n%s" % [tool_name, _toolset_hint(tool_name)])
 	var gate := _resolve_interaction(tool_name, arguments, params, ctx)
+	if gate.has("refused"):
+		return {"jsonrpc": "2.0", "id": req_id, "result": _complete_result(MCPResult.for_protocol(MCPResult.err_validation(
+			str(gate["refused"]),
+			"两条正当出口: ① 在每条请求的 _meta.clientCapabilities 里声明 elicitation(宿主会弹确认后重试); ② 明确放弃人机确认 —— 把 dev_framework/mcp/confirm_destructive 设为 false。")))}
 	if gate.has("declined"):
 		return {"jsonrpc": "2.0", "id": req_id, "result": _complete_result(MCPResult.for_protocol(MCPResult.err_validation(
 			"用户拒绝执行 %s, 未做任何改动。" % tool_name, "换一种做法或先说明为什么需要这一步, 再让用户确认。")))}
@@ -406,9 +379,11 @@ func _resolve_interaction(tool: String, args: Dictionary, params: Dictionary, ct
 		return {}
 	if verdict == "declined":
 		return {"declined": true}
-	# 客户端不支持 elicitation 时不做无意义的往返: 问不出人, 只会多一轮失败。
+	# 客户端没声明 elicitation: 不问人, 也不放行。
+	# 规范禁止服务端对未声明能力的客户端下发 elicitation; 而"问不出来就直接执行"是拿掉了闸门的兜底,
+	# 破坏性工具不该走这条路 —— 直接拒绝, 并把两条正当出口写清楚。
 	if not _client_supports_elicitation(ctx):
-		return {}
+		return {"refused": "客户端未声明 elicitation 能力, %s 需要人确认才能执行。" % tool}
 	return {"input_required": {
 		"resultType": "input_required",
 		"inputRequests": {"confirm": {

@@ -431,8 +431,8 @@ io.modelcontextprotocol/skills 扩展的宿主按需加载。内容与 resources
 ## 工具集(渐进披露)
 
 默认**全部工具可用**。上下文太挤时 enable_toolset(toolset="core,runtime") 可收窄,
-服务器会立即发 notifications/tools/list_changed, 并在返回体里带 added_tools(这次新可见工具的完整定义)。
-后者是给"从不重拉 tools/list"的客户端的兜底: 收窄可以只靠通知, 放开则建议直接用返回的 schema。
+服务器会立即发 notifications/tools/list_changed。清单变了就要按通知重拉 tools/list ——
+本服务器不做"把 schema 塞进返回体"的兜底。
 
 ## 订阅(subscriptions/listen)
 
@@ -449,9 +449,10 @@ tools/call 直接回 CreateTaskResult 形状, 与 job_* 并存等于两套长任
 ## 破坏性操作的人机确认
 
 delete_file / move_file / remove_node / eval_code / restart_editor / launch_project / build_native
-在客户端声明支持 elicitation 时会先回 resultType="input_required", 由宿主问人; 人同意后客户端带
-inputResponses + requestState 重试原请求即可。不支持 elicitation 的客户端按直接执行处理
-(annotations 里的 destructiveHint 仍会提示宿主)。开关: dev_framework/mcp/confirm_destructive(默认 true)。
+在客户端声明支持 elicitation 时先回 resultType="input_required", 由宿主问人; 人同意后客户端带
+inputResponses + requestState 重试原请求即可。
+**客户端没声明 elicitation 时直接拒绝**, 不是"问不出来就照做" —— 拿掉闸门不算降级, 算绕过。
+两条正当出口: 声明 elicitation, 或把 dev_framework/mcp/confirm_destructive 设为 false 明确放弃确认。
 """
 
 

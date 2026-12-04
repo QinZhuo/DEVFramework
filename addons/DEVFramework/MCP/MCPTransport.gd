@@ -101,47 +101,56 @@ func on_request(method: String, path: String, query: String, headers: Dictionary
 
 
 ## 校验并提取每条请求自带的协议元信息(2026-07-28: 无握手, 版本与客户端能力逐请求声明)。
-## 头与 _meta 的一致性检查也在这里收口 —— 两处各判一次会让"头说 A 体说 B"漏一边。
+## 这里**只接受** 2026-07-28 的完整形状: 缺头、缺 _meta、版本不一致一律拒绝。
+## 不做"缺了就按当前版本猜"的兜底 —— 猜出来的语义与客户端真实意图无关, 只会把错误推迟到工具执行。
 func _context(req: Dictionary, headers: Dictionary) -> Dictionary:
+	var method := str(req.get("method", ""))
+	var header_version := str(headers.get(HEADER_VERSION, "")).strip_edges()
+	if header_version.is_empty():
+		return {"error": "缺少 %s 请求头(协议 %s 要求每条请求都带)" % [HEADER_VERSION, PROTOCOL_VERSION],
+			"code": ERR_HEADER_MISMATCH, "data": {"required": HEADER_VERSION, "supported": SUPPORTED_PROTOCOL_VERSIONS}}
+	if header_version != PROTOCOL_VERSION:
+		return {"error": "Unsupported protocol version: %s" % header_version, "code": ERR_UNSUPPORTED_VERSION,
+			"data": {"supported": SUPPORTED_PROTOCOL_VERSIONS, "requested": header_version}}
 	var rparams: Variant = req.get("params", null)
 	var meta: Dictionary = {}
 	if rparams is Dictionary:
 		var raw_meta: Variant = (rparams as Dictionary).get("_meta", null)
 		if raw_meta is Dictionary:
 			meta = raw_meta
-	var header_version := str(headers.get(HEADER_VERSION, "")).strip_edges()
+	if meta.is_empty():
+		return {"error": "缺少 params._meta: 每条请求必须带 %s 与 %s" % [META_VERSION_KEY, META_CLIENT_CAPS_KEY],
+			"code": ERR_INVALID_PARAMS, "data": {"required": [META_VERSION_KEY, META_CLIENT_CAPS_KEY]}}
 	var meta_version := str(meta.get(META_VERSION_KEY, "")).strip_edges()
-	# 版本来源二选一: 头优先(网关可据此路由), 缺失时用体内声明, 都没有就按当前版本。
-	var version := header_version if not header_version.is_empty() else meta_version
-	# 旧版本: 响应形状不随版本分叉(新字段对旧客户端是无害的额外字段), 因此**接受并记一次日志**。
-	# 新于本服务器的版本: 不知道它的形状, 必须拒绝, 否则会按错的语义解析。
-	if not version.is_empty() and version > PROTOCOL_VERSION:
-		return {"error": "Unsupported protocol version: %s" % version, "code": ERR_UNSUPPORTED_VERSION,
-			"data": {"supported": SUPPORTED_PROTOCOL_VERSIONS, "requested": version}}
-	if not version.is_empty() and version != PROTOCOL_VERSION:
-		_note_old_version(version)
-	if not header_version.is_empty() and not meta_version.is_empty() and header_version != meta_version:
-		return {"error": "Header mismatch: %s 与 %s 声明的版本不一致" % [HEADER_VERSION, META_VERSION_KEY],
+	if meta_version != header_version:
+		return {"error": "Header mismatch: %s 与 %s 不一致" % [HEADER_VERSION, META_VERSION_KEY],
 			"code": ERR_HEADER_MISMATCH, "data": {"header": header_version, "meta": meta_version}}
-	# Mcp-Method / Mcp-Name: 规范要求必须带, 且必须与请求体一致。
-	# 缺失时放行(部分客户端尚未跟上), 但带上时一定校验 —— 网关卡在头上、服务器按体执行是不一致的根源。
+	if not meta.has(META_CLIENT_CAPS_KEY):
+		return {"error": "缺少 %s: 客户端能力必须逐请求声明" % META_CLIENT_CAPS_KEY,
+			"code": ERR_INVALID_PARAMS, "data": {"required": META_CLIENT_CAPS_KEY}}
+	# Mcp-Method 必须存在且与请求体一致; Mcp-Name 在带名字的方法上必须存在且一致。
 	var header_method := str(headers.get(HEADER_METHOD, "")).strip_edges()
-	var method := str(req.get("method", ""))
-	if not header_method.is_empty() and header_method != method:
+	if header_method.is_empty():
+		return {"error": "缺少 %s 请求头" % HEADER_METHOD, "code": ERR_HEADER_MISMATCH,
+			"data": {"required": HEADER_METHOD, "method": method}}
+	if header_method != method:
 		return {"error": "Header mismatch: %s='%s' 与请求体 method='%s' 不一致" % [HEADER_METHOD, header_method, method],
 			"code": ERR_HEADER_MISMATCH, "data": {"header": header_method, "body": method}}
-	var header_name := _decode_name_header(str(headers.get(HEADER_NAME, "")))
 	var body_name := _rpc_name(req)
-	if not header_name.is_empty() and not body_name.is_empty() and header_name != body_name:
+	var header_name := _decode_name_header(str(headers.get(HEADER_NAME, "")))
+	if not body_name.is_empty() and header_name.is_empty():
+		return {"error": "缺少 %s 请求头(该方法必须带)" % HEADER_NAME,
+			"code": ERR_HEADER_MISMATCH, "data": {"required": HEADER_NAME, "name": body_name}}
+	if not header_name.is_empty() and header_name != body_name:
 		return {"error": "Header mismatch: %s='%s' 与请求体 '%s' 不一致" % [HEADER_NAME, header_name, body_name],
 			"code": ERR_HEADER_MISMATCH, "data": {"header": header_name, "body": body_name}}
-	var caps: Variant = meta.get(META_CLIENT_CAPS_KEY, {})
-	var info: Variant = meta.get(META_CLIENT_INFO_KEY, {})
+	var caps: Dictionary = meta[META_CLIENT_CAPS_KEY] if meta[META_CLIENT_CAPS_KEY] is Dictionary else {}
+	var info: Dictionary = meta[META_CLIENT_INFO_KEY] if meta.get(META_CLIENT_INFO_KEY) is Dictionary else {}
 	return {
-		"method": str(req.get("method", "")),
-		"version": version if not version.is_empty() else PROTOCOL_VERSION,
-		"client_caps": caps if caps is Dictionary else {},
-		"client_info": info if info is Dictionary else {},
+		"method": method,
+		"version": header_version,
+		"client_caps": caps,
+		"client_info": info,
 		"meta": meta,
 	}
 
@@ -154,16 +163,6 @@ static func _rpc_name(req: Dictionary) -> String:
 	var d: Dictionary = params
 	var n := str(d.get("name", ""))
 	return n if not n.is_empty() else str(d.get("uri", ""))
-
-
-## 旧客户端提示只打一次: 每条请求都打会把日志刷满, 而这条信息只需要看到一次。
-static var _old_version_seen := ""
-
-static func _note_old_version(version: String) -> void:
-	if _old_version_seen == version:
-		return
-	_old_version_seen = version
-	LogTool.log("MCP", "客户端声明协议 %s(低于 %s): 按当前形状应答并继续工作; 升级客户端后会自动走上新形状。" % [version, PROTOCOL_VERSION])
 
 
 ## Mcp-Name 可能是 Base64 哨兵编码(`=?base64?...?=`, 值含非 ASCII 时客户端必须这么发)。
