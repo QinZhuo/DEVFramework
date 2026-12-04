@@ -187,6 +187,11 @@ func _ready() -> void:
 	# 非编辑器进程(开发期游戏进程 / 独立运行 / 导出包)。
 	if not _enabled:
 		return
+	# headless 测试运行器: 不是可操作目标。开端点会污染 list_instances, 父进程死后还留孤儿实例。
+	# 放在一切初始化之前 —— 它连 logger/看门狗都不需要。
+	if _is_test_runner_process():
+		LogTool.log("MCP", "测试运行器进程, 已跳过 MCP 端点(不作为实例注册)")
+		return
 	# 新鲜度基准(见 MCPScriptSync.guard_eval): 游戏进程内自记一份, 取 autoload 就绪时刻。
 	_game_started_at = int(Time.get_unix_time_from_system())
 	_logger = LogCaptureTool.new()
@@ -206,7 +211,6 @@ func _ready() -> void:
 		if EngineDebugger.is_active():
 			EngineDebugger.send_message(DEBUGGER_PREFIX + ":ready", [])
 		## 联机调试: 本游戏进程额外开自己的端口并注册到中枢, 成为可被 instance 参数单独寻址的实例; 调试线(1 对 1)保持原样。
-		_start_game_endpoint()
 	# (2) 导出包/独立运行: 注册共享域 + 游戏操作工具(不含 eval), 勾选时复用同一端口开服。
 	elif bool(ProjectSettings.get_setting(SETTING_RUNTIME_ENABLED, false)):
 		_register_runtime_domains()
@@ -445,7 +449,6 @@ func _start_hub_mode(allow_hub := true) -> void:
 	_hub.own_label = _resolve_own_label()
 	# 可路由 = 能被当作工具调用的目标。headless 测试/导出运行时虽然也注册(便于调试线找到),
 	# 但把它们算进"多实例"会让正常调用因为"有歧义"被拒 —— 那是噪声, 不是真的多开。
-	_hub.own_routable = Engine.is_editor_hint()
 	_hub.sync_self_meta()
 
 	## 抢中枢端口。allow_hub=false 直接跳退让分支: 游戏进程一律只做成员, 否则它可能抢在编辑器前面成为中枢, 一关游戏编辑器就得等心跳超时才能接管。
@@ -993,6 +996,17 @@ func _start(port: int = -1) -> Error:
 ## 联机调试: 让**开发期的游戏进程**也能被单独寻址 —— 用内核分配的空闲端口开自己的 HTTP 端点,
 ## 并把自己注册进中枢, 于是 list_instances 能看到它、instance 参数能精确打到它。
 ## 之所以绕开编辑器: 调试线是与编辑器 1 对 1 绑定的, 而 EditorInterface 只有单实例 API(play_custom_scene 等); 调试线转发的工具不受影响, 两条路并存。
+## 本进程是不是"测试运行器"(headless + 跑 run_headless.gd)。
+## 只看 --headless 会误伤手动调试; 加上脚本路径才准确。
+func _is_test_runner_process() -> bool:
+	if DisplayServer.get_name() != "headless":
+		return false
+	for a in OS.get_cmdline_args():
+		if str(a).ends_with("run_headless.gd"):
+			return true
+	return false
+
+
 func _start_game_endpoint() -> void:
 	## 中枢注册是"成为 MCP 实例"的前提: 没有中枢就没有 list_instances 条目, 127.0.0.1:<随机端口> 也没法被 instance 参数解析出来。
 	if not bool(ProjectSettings.get_setting(SETTING_HUB, true)):

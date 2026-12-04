@@ -62,8 +62,6 @@ func resolve_route(tool_name: String, args: Dictionary) -> Dictionary:
 	for item in hub.snapshot():
 		if str(item.get("uid", "")) == str(hub.own_uid):
 			continue
-		if not hub.is_routable(item):
-			continue
 		others.append(item)
 	if others.is_empty():
 		return {"port": 0}

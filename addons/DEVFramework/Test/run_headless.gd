@@ -12,6 +12,7 @@ var _logger = null
 ## 并往 MCP 中枢注册心跳 —— 必须自己收。登记与注销都走 _track_bin/_untrack_bin, 保证两处一致。
 var _alive_bins := {}
 
+
 ## 本入口起跑时刻: 引擎启动 + autoload + 首次资源加载是大头(Northbound 空启动就有 15s),
 ## 混进用例时间里会让人误判"用例慢"。
 var _process_started_at := 0
