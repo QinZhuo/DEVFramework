@@ -27,14 +27,15 @@ static func set_session_facts_provider(provider: Callable) -> void:
 ## ======= 域注册入口 =======
 static func register(add_tool: Callable) -> void:
 	add_tool.call("get_project_info",
-		"项目信息统一入口。section=basic: 名称/版本/当前编辑场景/主场景/运行模式; section=settings: 关键配置(主场景/autoload/输入映射/图层命名); section=classes: 已注册全局类清单(类名/路径/基类, 确认新 class_name 是否生效)。",
+		"项目信息。section=basic 概览/settings 关键配置/classes 全局类清单。",
 		{"type": "object", "properties": {
-			"section": {"type": "string", "enum": ["basic", "settings", "classes"], "description": "信息分区, 默认 basic"}
+			"section": {"type": "string", "enum": ["basic", "settings", "classes"], "description": "信息分区, 默认 basic"},
+			"filter": {"type": "string", "description": "settings 段: 只回名字含该子串的 input/autoload(如 'ui_')"},
 		}},
 		_handle_get_project_info)
 
 	add_tool.call("get_editor_activity",
-		"编辑器状态(打开场景/选中节点/运行游戏/文件系统选中项), 感知用户在编辑器做了什么避免踩踏。",
+		"编辑器状态: 打开场景/选中节点/正在运行的游戏。",
 		MCPToolContract.no_arg(),
 		_handle_get_editor_activity)
 
@@ -44,7 +45,7 @@ static func register(add_tool: Callable) -> void:
 static func _handle_get_project_info(args: Dictionary) -> Dictionary:
 	var section := VariantTool.get_string(args, "section", "basic")
 	if section == "settings":
-		return _project_settings_info()
+		return _project_settings_info(args)
 	if section == "classes":
 		return MCPSearchTools.global_classes_info()
 	if section != "basic":
@@ -86,32 +87,53 @@ static func _handle_get_editor_activity(_args: Dictionary) -> Dictionary:
 	return MCPResult.ok_json(out)
 
 
-static func _project_settings_info() -> Dictionary:
+## input/ 动作名可能有几十上百条, 全量列出来只是把项目设置抄进上下文: 默认只给前 40 条, 要更多用 filter 收窄。
+const MAX_INPUT_ACTIONS := 40
+
+
+static func _project_settings_info(args: Dictionary = {}) -> Dictionary:
 	var root := MCPEditorEnv.edited_root()
+	var filter := VariantTool.get_string(args, "filter").strip_edges().to_lower()
+	var all_actions := _input_actions()
+	var actions: Array = all_actions
+	if not filter.is_empty():
+		actions = all_actions.filter(func(n: Variant) -> bool: return str(n).to_lower().contains(filter))
+	elif all_actions.size() > MAX_INPUT_ACTIONS:
+		actions = all_actions.slice(0, MAX_INPUT_ACTIONS)
 	var info := {
 		"main_scene": ProjectSettings.get_setting("application/run/main_scene", ""),
 		"project_name": ProjectSettings.get_setting("application/config/name", ""),
-		"autoloads": _autoloads(),
-		"input_actions": _input_actions(),
-		"layers_2d": _named_layers("layer_names/2d_physics"),
-		"layers_2d_render": _named_layers("layer_names/2d_render"),
-		"layers_3d": _named_layers("layer_names/3d_physics"),
-		"layers_3d_render": _named_layers("layer_names/3d_render"),
+		"autoloads": _autoloads(filter),
+		"input_actions": actions,
+		"input_action_count": all_actions.size(),
 		"current_scene": root.get_scene_file_path() if root else null,
 	}
+	# 只回真正命名过的层: 空映射占位置却没信息。
+	for entry in [["layers_2d", "layer_names/2d_physics"], ["layers_2d_render", "layer_names/2d_render"],
+			["layers_3d", "layer_names/3d_physics"], ["layers_3d_render", "layer_names/3d_render"]]:
+		var named := _named_layers(str(entry[1]))
+		if not named.is_empty():
+			info[str(entry[0])] = named
+	if actions.size() < all_actions.size():
+		info["input_actions_truncated"] = true
+		info["hint"] = "input_actions 只回了 %d/%d 条; 传 filter(如 \"ui_\") 收窄" % [actions.size(), all_actions.size()]
 	return MCPResult.ok_json(info)
 
 
-## 收集 autoload 单例(名字 -> 路径)
-static func _autoloads() -> Dictionary:
+## 收集 autoload 单例(名字 -> 路径); filter 非空时只留名字含该子串的。
+## project.godot 里单例写成 "*res://..." —— 前缀是"启用为单例"的标记, 不是路径的一部分, 必须剥掉
+## (旧实现把它当条件排除了, 于是真正的 autoload 一个都列不出来)。
+static func _autoloads(filter := "") -> Dictionary:
 	var out := {}
 	for key in ProjectSettings.get_property_list():
 		var name: String = str(key.get("name", ""))
 		if name.begins_with("autoload/") and name.count("/") == 1:
 			var keyname := name.trim_prefix("autoload/")
+			if not filter.is_empty() and not keyname.to_lower().contains(filter):
+				continue
 			var val = ProjectSettings.get_setting(name)
-			if val is String and not (val.begins_with("*") or val.begins_with("&")):
-				out[keyname] = val
+			if val is String and not val.is_empty():
+				out[keyname] = val.trim_prefix("*").trim_prefix("&")
 	return out
 
 

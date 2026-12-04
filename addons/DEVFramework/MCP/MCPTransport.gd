@@ -206,14 +206,18 @@ func _legacy_context(req: Dictionary, headers: Dictionary) -> Dictionary:
 		"meta": {},
 	}
 
-## 请求体里"名字"的来源: tools/call 与 prompts/get 看 params.name, 资源类看 params.uri。
+## 请求体里"名字"的来源: tools/call 与 prompts/get 看 params.name, 资源类看 params.uri, tasks/* 看 params.taskId。
+## tasks 也要认: 客户端按规范把 taskId 填进 Mcp-Name 让负载均衡能路由, 不认就会被判成 header 不一致。
 static func _rpc_name(req: Dictionary) -> String:
 	var params: Variant = req.get("params", null)
 	if not (params is Dictionary):
 		return ""
 	var d: Dictionary = params
 	var n := str(d.get("name", ""))
-	return n if not n.is_empty() else str(d.get("uri", ""))
+	if not n.is_empty():
+		return n
+	var uri := str(d.get("uri", ""))
+	return uri if not uri.is_empty() else str(d.get("taskId", ""))
 
 
 ## Mcp-Name 可能是 Base64 哨兵编码(`=?base64?...?=`, 值含非 ASCII 时客户端必须这么发)。

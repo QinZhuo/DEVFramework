@@ -23,28 +23,28 @@ static func tools() -> Array:
 	return [
 		{
 			"name": "list_instances",
-			"desc": "列出本机所有装了本框架的 Godot 实例(含本进程): instance_id/label/role/pid/project_path/port/age_ms(毫秒级心跳, 远大于 4000 即可能已关闭)/is_self/is_hub。多实例并存时每次调用都要在参数里传 instance; 只有一个实例时可省略。同一项目多开时 instance_id 会重复, 改用 label 或带 #pid 的 uid。",
+			"desc": "列出本机所有框架实例(含本进程)。多实例并存时必须传 instance; id 可能重复, 用 label。",
 			"schema": MCPToolContract.no_arg(),
 			"handler": _handle_list_instances,
 		},
 		{
 			# restart_editor 只能在**目标还活着**时用(它调的是该进程的 EditorInterface.restart_editor), 崩溃/被强杀后没有实例能响应它; launch_project 由当前活着的实例直接 spawn 新进程。
 			"name": "launch_project",
-			"desc": "启动(或重启)某个项目的 Godot 编辑器 —— **即使那个项目的实例已经崩溃/被关闭**也能用: 由当前活着的实例直接 spawn 新进程。返回 pid、是否已注册、上次离开记录(previous_exit.clean=false 即上次是崩溃/强杀)。默认不阻塞(wait_ms=0), 之后用 list_instances 轮询它上线; 传 wait_ms>0 会在本实例里阻塞等待(最长该值), 期间本编辑器无响应。",
+			"desc": "启动某项目的编辑器(即使该实例已崩溃)。wait_ms>0 会阻塞本编辑器。",
 			"schema": {"type": "object", "properties": {
-				"project_path": {"type": "string", "description": "项目根目录绝对路径(含 project.godot), 如 D:/Work/GodotProject/DEV Framework"},
-				"wait_ms": {"type": "integer", "description": "阻塞等待实例上线的毫秒数; 0(默认)=立即返回, 由调用方轮询 list_instances"},
-				"force": {"type": "boolean", "description": "崩溃环保护: 10 分钟内非正常退出 >=3 次时默认拒绝拉起(避免刷屏); 确认要强拉就传 true"},
+				"project_path": {"type": "string", "description": "项目根绝对路径(含 project.godot)"},
+				"wait_ms": {"type": "integer", "description": "阻塞等待毫秒数; 0=立即返回"},
+				"force": {"type": "boolean", "description": "10 分钟内崩 3 次时强制拉起"},
 			}, "required": ["project_path"]},
 			"handler": _handle_launch_project,
 		},
 		{
 			"name": "crash_report",
-			"desc": "崩溃取证: 汇总某项目最近的非正常退出记录(含存活时长)、editor 日志尾部、以及 Windows 事件日志里的**故障模块@偏移**。若连续两次的 模块+偏移 相同, 会直接标 same_fault=true —— 那说明上一个修复没生效。崩溃后先看它, 再决定改代码还是拉起。scope=exits 只取退出记录(最快), scope=full(默认) 才追加日志尾部与 Windows 事件日志。详见 resources: devframework://docs/instance_recovery",
+			"desc": "崩溃取证: 非正常退出记录 + 日志尾部 + Windows 故障模块@偏移; same_fault 说明修复未生效。",
 			"schema": {"type": "object", "properties": {
-				"project_path": {"type": "string", "description": "项目根目录绝对路径; 省略则用当前实例所属项目"},
-				"scope": {"type": "string", "enum": ["exits", "full"], "description": "exits=只返回实例退出记录(不读日志/事件日志, 最快); full=默认, 追加 editor 日志尾部与 Windows 故障模块@偏移"},
-				"log_lines": {"type": "integer", "description": "scope=full 时附带多少行 editor 日志尾部(默认 80)"},
+				"project_path": {"type": "string", "description": "项目根绝对路径; 省略=当前项目"},
+				"scope": {"type": "string", "enum": ["exits", "full"], "description": "exits=只列退出记录(最快); full=含日志"},
+				"log_lines": {"type": "integer", "description": "full 时日志尾部行数, 默认 80"},
 			}},
 			"handler": _handle_crash_report,
 		},

@@ -20,13 +20,14 @@ static func register(add_tool: Callable) -> void:
 		_handle_list_dir)
 
 	add_tool.call("search_symbols",
-		"跨脚本与场景/资源配置搜索符号。.gd 支持函数/变量/类定义与引用; .tscn/.tres 支持节点定义(node)、资源关联(ext_resource)、引用。改签名/改节点名/查某资源在哪些场景被用, 或找某功能实现位置。结果为列式表: definitions/references 各含 columns + rows(按列取值) + const(整列同值时的公共值, 行里不再重复)。",
+		"跨脚本与场景/资源配置搜符号(定义/引用), 返回列式表(columns/rows); snippet 默认 0 不带源码行。",
 		{"type": "object", "properties": {
 			"query": {"type": "string", "description": "要搜索的标识符(如 _generate / player_pos / Player 节点名 / MyClass / 资源路径)"},
 			"kind": {"type": "string", "enum": MCPToolContract.SEARCH_KIND, "description": "过滤: function/variable/class(仅.gd)/node(节点名)/resource(ext_resource)/ref(引用)/all(默认)"},
 			"path": MCPToolContract.str_arg("限定搜索目录(res://子路径), 默认 res:// 全项目"),
 			"include_resources": {"type": "boolean", "description": "是否搜索 .tscn/.tres 文件, 默认 true"},
-			"max_results": {"type": "integer", "minimum": 1, "description": "最多返回条数, 默认 100"}
+			"max_results": {"type": "integer", "minimum": 1, "description": "每类最多返回条数, 默认 50"},
+			"snippet": {"type": "integer", "minimum": 0, "maximum": 3, "description": "命中行附带的源码文本量, 默认 0=不出 text 列; 需要看代码时传 1~3, 取行首前 N 段(按空白切分、去行首缩进, 单行上限 40*N 字符)"}
 		}, "required": ["query"]},
 		_handle_search_symbols)
 
@@ -34,7 +35,7 @@ static func register(add_tool: Callable) -> void:
 		"查任意资源的双向依赖: users=谁引用该资源(反向), deps=该资源依赖谁(正向依赖链, 含脚本/配置/场景/资产类型标签)。兼容 Godot4 的 res://路径 与 uid://xxx 两种引用形式。目标为带全局类名的脚本时, 额外扫描其它 .gd 中类名的词边界使用点(类型注解/extends/静态调用等, kind=class_ref)。改名/删除/移动资源前查完整影响面。",
 		{"type": "object", "properties": {
 			"path": MCPToolContract.str_arg("目标资源路径(如 res://Scenes/<场景>.tscn, 也可省略 res://)"),
-			"max_results": {"type": "integer", "description": "最多返回引用文件数, 默认 100"},
+			"max_results": {"type": "integer", "description": "最多返回引用文件数, 默认 50"},
 			"include_script_refs": {"type": "boolean", "description": "是否包含 .gd 脚本里的 preload/load 引用, 默认 true"},
 			"include_class_refs": {"type": "boolean", "description": "是否包含全局类名在 .gd 中的词边界引用扫描(仅目标是带 class_name 的脚本时生效), 默认 true"}
 		}, "required": ["path"]},
@@ -133,7 +134,8 @@ static func _handle_search_symbols(args: Dictionary) -> Dictionary:
 	var kind := VariantTool.get_string(args, "kind", "all")
 	var search_path := VariantTool.get_string(args, "path")
 	var include_resources := VariantTool.get_bool(args, "include_resources", true)
-	var max_results := VariantTool.get_int(args, "max_results", 100)
+	var max_results := VariantTool.get_int(args, "max_results", 50)
+	var snippet := clampi(VariantTool.get_int(args, "snippet", 0), 0, 3)
 	if query.is_empty():
 		return MCPResult.fail("必须提供 query")
 	var base_dir := "res://"
@@ -173,16 +175,18 @@ static func _handle_search_symbols(args: Dictionary) -> Dictionary:
 			if m == null:
 				return null
 			m["line"] = line_num
-			m["text"] = line.strip_edges()
+			if snippet > 0:
+				m["text"] = _snippet_text(line, snippet)
 			return m
 		for hit in _scan_file_lines(fpath, matcher):
 			var entry := {
 				"file": fpath,
 				"line": hit.get("line", 0),
-				"text": hit.get("text", ""),
 				"type": hit.get("type", "ref"),
 				"symbol": hit.get("symbol", query),
 			}
+			if snippet > 0:
+				entry["text"] = hit.get("text", "")
 			if kind != "all" and String(entry.get("type")) != kind:
 				continue
 			if entry.get("type") == "ref":
@@ -195,7 +199,10 @@ static func _handle_search_symbols(args: Dictionary) -> Dictionary:
 		if defs.size() + refs.size() >= max_results * 2:
 			break
 	# 列式编码: 键名只说一次, 行只放值 —— 同一批结果通常省 40-60% 字符。
-	var cols := ["file", "line", "type", "symbol", "text"]
+	# snippet=0 时 text 连列都不能出现: to_table 会给缺键补 null, 留着列就变成每行一个空值。
+	var cols := ["file", "line", "type", "symbol"]
+	if snippet > 0:
+		cols.append("text")
 	return MCPResult.ok_json({
 		"query": query,
 		"columns": cols,
@@ -205,6 +212,17 @@ static func _handle_search_symbols(args: Dictionary) -> Dictionary:
 		"reference_count": refs.size(),
 		"files_scanned": code_files.size(),
 	})
+
+
+## 只留行首前 N 段: 整行源码是命中记录里最大的 token 开销, 而定位阶段通常只需要看出"这行是什么形态"。
+static func _snippet_text(line: String, segments: int) -> String:
+	var parts := line.strip_edges().replace("\t", " ").split(" ", false)
+	var out := ""
+	for i in mini(segments, parts.size()):
+		if i > 0:
+			out += " "
+		out += String(parts[i])
+	return out.substr(0, segments * 40)
 
 
 ## 递归收集 res:// 下匹配扩展名的文件(如 .gd/.tscn/.tres)
@@ -321,7 +339,7 @@ static func _handle_search_resource_users(args: Dictionary) -> Dictionary:
 		return MCPResult.fail("资源不存在: %s" % path)
 	var include_script_refs := VariantTool.get_bool(args, "include_script_refs", true)
 	var include_class_refs := VariantTool.get_bool(args, "include_class_refs", true)
-	var max_results := VariantTool.get_int(args, "max_results", 100)
+	var max_results := VariantTool.get_int(args, "max_results", 50)
 	var target_uid := ResourceLoader.get_resource_uid(path)
 	var needles: Array = [ResourceUID.ensure_path(path)]
 	if target_uid >= 0:

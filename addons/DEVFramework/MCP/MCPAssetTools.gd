@@ -29,59 +29,59 @@ static func register(add_tool: Callable) -> void:
 		_handle_open_scene)
 
 	add_tool.call("set_main_scene",
-		"设置项目主场景并保存project.godot。**project.godot 是整份写**: 磁盘在你上次写入后被别的进程改过时拒绝写入(见 error_category=conflict), 避免静默覆盖别人的设置。",
+		"设置主场景并保存 project.godot; 磁盘被外部改过则拒写(conflict)。",
 		{"type": "object", "properties": {
 			"path": MCPToolContract.str_arg("主场景 res:// 路径"),
 			"if_match": MCPToolContract.if_match_arg("res://project.godot"),
-			"force": MCPToolContract.force_arg("确认要覆盖别人刚写进 project.godot 的设置"),
+			"force": MCPToolContract.force_arg("覆盖别人的 project.godot"),
 		}, "required": ["path"]},
 		_handle_set_main_scene)
 
 	add_tool.call("set_project_setting",
-		"读写任意项目设置项(如 application/config/name)。value 缺省=读取; 提供 value=写入并保存。数组/对象值会自动还原为真正的 Variant。",
+		"读写项目设置项。value 缺省=读, 提供=写入并保存 project.godot。",
 		{"type": "object", "properties": {
 			"name": {"type": "string", "description": "设置项名称"},
 			"value": {"description": "可选: 新值; 缺省则只读"},
 			"if_match": MCPToolContract.if_match_arg("res://project.godot"),
-			"force": MCPToolContract.force_arg("确认要覆盖别人刚写进 project.godot 的设置"),
+			"force": MCPToolContract.force_arg("覆盖别人的 project.godot"),
 		}, "required": ["name"]},
 		_handle_set_project_setting)
 
 	add_tool.call("save_scene",
-		"保存当前场景或全部已打开场景 + 项目设置。scope=scene(默认)只存当前编辑场景; scope=all 存全部场景并写 project.godot。'只存当前场景'与'存全部'是同一个问题的两个取值, 分成两个工具会让人赌'没有别的场景是脏的'。**存的是编辑器当前的场景** —— 多调用方共用一个编辑器时, 别人一次 open_scene 就会把它换掉, 故建议带 path 做前置校验。**保存前会校验磁盘**: 若场景文件在你(编辑器)加载后被别人改过(例如另一个调用方 write_file 过它), 本次保存被拒绝并回 error_category=conflict + 两边 hash; 确认要覆盖才带 force=true。scope=all 时任一场景冲突就整体不存。",
+		"保存当前或全部打开场景(+项目设置)。scope=all 时任一冲突整体不存, 磁盘被外部改过则拒存。",
 		{"type": "object", "properties": {
-			"scope": {"type": "string", "enum": ["scene", "all"], "description": "保存范围, 默认 scene=当前编辑场景; all=全部已打开场景 + 项目设置"},
-			"path": {"type": "string", "description": "scope=scene 的可选前置条件: 你以为当前编辑的是哪个场景(res://)。与编辑器实际场景不一致时**不做任何保存**并返回 error_category=conflict(带 scene_current), 避免把别人的场景当成自己的存下去。"},
-			"force": MCPToolContract.force_arg("确认要用编辑器内存覆盖磁盘上别人刚改过的场景/项目设置"),
+			"scope": {"type": "string", "enum": ["scene", "all"], "description": "范围, 默认 scene; all=全部+项目设置"},
+			"path": {"type": "string", "description": "scene 时: 期望的当前场景, 不一致则拒存"},
+			"force": MCPToolContract.force_arg("覆盖别人刚改的场景/设置"),
 		}},
 		_handle_save)
 
 	add_tool.call("reimport",
-		"重新导入资源(重建.godot/imported缓存), 资源显示异常/导入配置变更后使用。仅对有同名 .import 的资源有效(图片/音频/模型等); .gd/.tres/.json 等纯文本资源无需导入。",
+		"重新导入资源(重建导入缓存)。仅对有同名 .import 的资源有效。",
 		{"type": "object", "properties": {"path": MCPToolContract.str_arg("要重新导入的资源 res:// 路径")}, "required": ["path"]},
 		_handle_reimport)
 
 	add_tool.call("create_resource",
-		"创建 .tres 资源配置: 指定脚本(class_name 或 res://脚本路径)与属性字典, 写入 res:// 或 user:// 路径。配置驱动开发时创建 Def 资源用。注意: 新建脚本 class_name 需先 restart_editor 才能被引擎识别, 若创建失败请先 reload。",
+		"创建 .tres 资源并回读校验; 新建的 class_name 需先 restart_editor。",
 		{"type": "object", "properties": {
-			"path": MCPToolContract.str_arg("要创建的 .tres 完整路径(如 res://Assets/Def/MyDef.tres)"),
-			"script": {"type": "string", "description": "脚本 class_name 或 res:// 脚本路径(如 ChangelogDef 或 res://addons/.../ChangelogDef.gd)"},
-			"properties": {"type": "object", "description": "属性字典(键=导出属性名, 值=属性值), 可嵌套资源/数组"}
+			"path": MCPToolContract.str_arg(".tres 完整路径(含文件名)"),
+			"script": {"type": "string", "description": "class_name 或 res:// 脚本路径"},
+			"properties": {"type": "object", "description": "属性字典(键=导出属性名, 值=值)"}
 		}, "required": ["path", "script"]},
 		_handle_create_resource)
 
 	add_tool.call("inspect_resource",
-		"检视一个资源, mode 决定看什么。tree(默认)=读 .tres/.tscn 的完整属性树(递归): 返回类型/导出属性/嵌套子资源/引用的脚本, **对 .tscn 还给出节点结构(root/各节点 path+type+script), 无需先在编辑器打开**; 但要读运行时属性值仍需 open_scene 后用 get_scene_tree / get_node_info。thumbnail=取编辑器为它生成的**预览缩略图**(视角固定、尺寸由编辑器缩略图设置决定), path 传**源文件**(如 .vox, 需已导入)。render=离屏渲染, **相机可调**(yaw/pitch/dist/size/bg/transparent), 用于逐角度放大核对造型。thumbnail/render 产出只是落盘 PNG, 删掉即回退。",
+		"检视资源。tree=属性树(.tscn 含节点结构); thumbnail=编辑器缩略图; render=离屏渲染(相机可调)。",
 		{"type": "object", "properties": {
-			"path": MCPToolContract.str_arg("资源路径: tree 传 .tres/.tscn; thumbnail 传已导入的源文件(如 .vox); render 传 Mesh/.mesh/含 Mesh 的 .tscn"),
-			"mode": {"type": "string", "enum": ["tree", "thumbnail", "render"], "description": "检视方式, 默认 tree=属性树; thumbnail=编辑器缩略图(视角固定); render=离屏渲染(相机可调)"},
-			"max_depth": {"type": "integer", "description": "mode=tree: 嵌套资源最大展开深度, 默认 5"},
-			"yaw": {"type": "number", "description": "mode=render: 水平角(度), 默认 35"},
-			"pitch": {"type": "number", "description": "mode=render: 俯仰角(度), 默认 20, 范围 -85..85"},
-			"dist": {"type": "number", "description": "mode=render: 相机距离 = dist × 模型包围球半径, 越小越放大, 默认 2.7"},
-			"size": {"type": "integer", "description": "mode=render: 输出边长(像素), 默认 512, 范围 64..2048"},
-			"bg": {"type": "string", "description": "mode=render: 背景色 #rrggbb, 默认 #2a2d33"},
-			"transparent": {"type": "boolean", "description": "mode=render: 透明背景, 默认 false"}
+			"path": MCPToolContract.str_arg("tree 传资源; thumbnail 传源文件"),
+			"mode": {"type": "string", "enum": ["tree", "thumbnail", "render"], "description": "tree=属性树(默认); 其余两个出 PNG"},
+			"max_depth": {"type": "integer", "description": "tree 时最大展开深度, 默认 5"},
+			"yaw": {"type": "number", "description": "render 时水平角(度), 默认 35"},
+			"pitch": {"type": "number", "description": "render 时俯仰角(度), 默认 20, 范围 ±85"},
+			"dist": {"type": "number", "description": "render 时距离=半径倍数, 默认 2.7"},
+			"size": {"type": "integer", "description": "render 时输出边长(px), 默认 512"},
+			"bg": {"type": "string", "description": "render 时背景色 #rrggbb"},
+			"transparent": {"type": "boolean", "description": "render 时透明背景"}
 		}, "required": ["path"]},
 		_handle_inspect_resource)
 

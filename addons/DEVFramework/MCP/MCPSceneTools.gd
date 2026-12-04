@@ -22,26 +22,26 @@ static func scene_tree_depth() -> int:
 static func register(add_tool: Callable) -> void:
 	## -- 场景树 / 节点 --
 	add_tool.call("get_scene_tree",
-		"获取当前编辑场景的节点树结构(路径/名称/类型)。理解场景结构用。返回 node_count(本次列出行数)/pruned_nodes(因深度上限未展开的节点数), 后者>0 表示还有子树没给, 需深挖请用 get_node_info(path)。",
-		{"type": "object", "properties": {"max_depth": {"type": "integer", "description": "最大展开深度, 默认取项目设置 dev_framework/mcp/scene_tree_depth"}, "include_properties": {"type": "boolean", "description": "是否附带每个节点的关键属性, 默认 false"}}},
+		"获取当前编辑场景的节点树。pruned_nodes>0 表示有子树未展开, 用 get_node_info 深挖。",
+		{"type": "object", "properties": {"max_depth": {"type": "integer", "description": "最大深度, 默认取项目设置"}, "include_properties": {"type": "boolean", "description": "是否附带每个节点的关键属性, 默认 false"}}},
 		_handle_get_scene_tree)
 
 	## 【必填参数一律声明 required】handler 里手写 _fail("必须提供 path") 说得清, 但模型在调用前
 	add_tool.call("get_node_info",
-		"获取编辑场景中指定节点的属性及当前值。path传节点名或路径(如Main/Player)。默认只回核心属性(位置/可见性/文本等)与脚本导出变量, 嵌套的 Object/Resource 值不回; 要看**其它**属性(如自定义控件的某个属性, 或 Object 引用到底指向谁)就传 properties 指定属性名。",
+		"取节点属性。默认只回核心属性与导出变量; properties 可指定其它属性名(含 Object 引用)。",
 		{"type": "object", "properties": {
 			"path": MCPToolContract.node_path(),
-			"properties": {"type": "array", "items": {"type": "string"}, "description": "可选: 只取这些属性名(按名字直读, 含 Object/Resource 值会被转成路径字符串)。省略则回核心属性白名单"},
+			"properties": {"type": "array", "items": {"type": "string"}, "description": "只取这些属性名; 省略=核心白名单"},
 		}, "required": ["path"]},
 		_handle_get_node_info)
 
 	add_tool.call("set_node_property",
-		"修改编辑场景中节点属性(调试用), UndoRedo提交可按Ctrl+Z撤。仅改内存, 需 save(scope=\"scene\") 写回.tscn。支持任意属性含 Node2D/Node3D 的 position/rotation/scale(Vector 可传 '1,2'/'1,2,3' 字符串)。",
-		{"type": "object", "properties": {"path": MCPToolContract.node_path(), "property": {"type": "string", "description": "属性名"}, "value": {"description": "新值(支持数字/字符串/布尔; Vector2 等可传 '1,2' 字符串)"}, "scene": MCPToolContract.scene_expect()}, "required": ["path", "property"]},
+		"改节点属性(仅内存, 需 save_scene 落盘); 经 UndoRedo, 可 Ctrl+Z。",
+		{"type": "object", "properties": {"path": MCPToolContract.node_path(), "property": {"type": "string", "description": "属性名"}, "value": {"description": "新值; 向量可传 '1,2'"}, "scene": MCPToolContract.scene_expect()}, "required": ["path", "property"]},
 		_handle_set_node_property)
 
 	add_tool.call("call_node_method",
-		"调用编辑场景中节点的方法(调试触发逻辑, 如播放动画/切换状态)。args以数组传参。【副作用】这是**真执行而非观测**: 方法体会真的跑起来, 可能改节点状态、触发信号, 或走进游戏业务逻辑(扣血/切状态/存档), 故重复调用会叠加出额外副作用, 只想看状态请用 get_node_info。",
+		"调用节点方法(调试触发逻辑)。是真执行, 可能改状态/发信号, 重复调用会叠加副作用。",
 		{"type": "object", "properties": {"path": MCPToolContract.node_path(), "method": {"type": "string", "description": "方法名"}, "args": {"type": "array", "description": "参数数组"}, "scene": MCPToolContract.scene_expect()}, "required": ["path", "method"]},
 		_handle_call_node_method)
 
@@ -52,25 +52,25 @@ static func register(add_tool: Callable) -> void:
 		_handle_add_node)
 
 	add_tool.call("remove_node",
-		"从当前编辑场景删除指定节点(含子树)。**【不可撤销】** 不走 UndoRedo(节点删除的撤销会保留已删节点引用, 保存场景时触发 'Trying to assign invalid previously freed instance'), 故 Ctrl+Z 不能把它变回来。要删多个节点请用 apply_scene_edits 一次提交; 若拿不准, 先 get_node_info 确认再删。",
+		"从编辑场景删除节点(含子树), 不可撤销: 不走 UndoRedo, Ctrl+Z 无法恢复。",
 		{"type": "object", "properties": {"path": MCPToolContract.node_path(), "scene": MCPToolContract.scene_expect()}, "required": ["path"]},
 		_handle_remove_node)
 
 	## duplicate_node / connect_signal 的入参是 apply_scene_edits 里同名 op 的真子集(少了…
 	add_tool.call("apply_scene_edits",
-		"批量执行场景编辑(一次事务): 建控件树、批量设属性、批量删/复制。ops 按顺序执行, 任一失败即整体回滚并指出第几条; dry_run=true 只校验不落改动。**除 remove_node 外都可一次 Ctrl+Z 整体撤销**(含 remove_node 时结果带 irreversible=true)。op.action: add_node / remove_node / set_property / duplicate_node / connect_signal / rename。改一处时用对应的单条工具更省。",
+		"批量执行场景编辑(一次事务): 任一 op 失败整体回滚; 除 remove_node 外可一次 Ctrl+Z。",
 		{"type": "object", "properties": {
-			"ops": {"type": "array", "description": "操作数组, 按顺序执行。每项都含 action 字段, 其余字段随 action 而定", "items": {
+			"ops": {"type": "array", "description": "按顺序执行的 op 数组", "items": {
 				"type": "object",
 				"properties": {
 					"action": {"type": "string", "enum": ["add_node", "remove_node", "set_property", "duplicate_node", "connect_signal", "rename"]},
-					"path": {"type": "string", "description": "目标节点路径(remove_node/set_property/duplicate_node/rename 用)"},
+					"path": {"type": "string", "description": "目标节点路径"},
 					"parent": {"type": "string", "description": "add_node: 父节点路径, 缺省为场景根"},
 					"node_type": {"type": "string", "description": "add_node: 节点类名或子场景 res:// 路径"},
 					"name": {"type": "string", "description": "add_node/rename: 新名称"},
 					"property": {"type": "string", "description": "set_property: 属性名"},
-					"value": {"description": "set_property: 新值(支持 '1,2' 这类向量字符串)"},
-					"new_name": {"type": "string", "description": "duplicate_node: 副本名称, 缺省原名+_copy"},
+					"value": {"description": "set_property: 新值('1,2' 表向量)"},
+					"new_name": {"type": "string", "description": "副本名, 缺省原名+_copy"},
 					"source_path": {"type": "string", "description": "connect_signal: 发出信号的节点路径"},
 					"signal": {"type": "string", "description": "connect_signal: 信号名"},
 					"method": {"type": "string", "description": "connect_signal: 目标方法名"},
@@ -85,7 +85,7 @@ static func register(add_tool: Callable) -> void:
 
 	## 【撤销】apply_scene_edits 的另一半: 它以"一次 Ctrl+Z 整体撤销"为卖点, 却没把撤销动作交给
 	add_tool.call("undo",
-		"撤销/重做当前编辑场景的改动(与编辑器 Ctrl+Z / Ctrl+Shift+Z 同一条撤销栈, 会让用户的撤销历史一起前进)。apply_scene_edits 等场景编辑之后用它自我回退。steps 可一次连撤多步; 撤到底或无可重做时返回实际执行了几步。",
+		"撤销/重做当前编辑场景(与编辑器同一条撤销栈, 会带动用户的撤销历史)。",
 		{"type": "object", "properties": {
 			"action": {"type": "string", "enum": ["undo", "redo"], "description": "undo=撤销, redo=重做, 默认 undo"},
 			"steps": {"type": "integer", "minimum": 1, "description": "连续执行几步, 默认 1"},

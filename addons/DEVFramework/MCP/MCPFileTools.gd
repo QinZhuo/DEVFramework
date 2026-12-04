@@ -16,26 +16,26 @@ const MCPEditorEnv := preload("res://addons/DEVFramework/MCP/MCPEditorEnv.gd")
 ## -- 文件操作 --
 static func register(add_tool: Callable) -> void:
 	add_tool.call("read_file",
-		"读取文件内容(UTF-8)。返回内容与大小。大文件分段读: offset=起始字符下标(单位是**字符**不是字节), limit=本次最多返回字符数(默认0=不限); 返回的 next_char_offset=-1 表示已读完, 否则把它作为下次 offset 传入即可续读(同 get_logs 的 since/next 约定)。只想探存在性/大小而不读内容时传 probe=true(文件或目录都行)。同时返回整文件 content_hash(sha256)与 modified_time —— 写入时把它当 if_match 传回即可发现「我读之后别人改过」; 同一份文件重复读时传 if_match=上次的 hash, 没变就只回 {unchanged:true}。",
+		"读文件(UTF-8)。分段读按字符: 用 next_char_offset 续读; probe=true 只探存在性。",
 		MCPToolContract.read_file(),
 		_handle_read_file)
 
 	add_tool.call("write_file",
-		"写入内容到文件(不存在则创建, 含目录)。mode=overwrite(默认)整份覆盖、不可撤销; mode=append 追加到末尾。**并发安全**: if_match 传上次读到的 content_hash 时仅在内容未被别人改过时写入, 不匹配返回 error_category=conflict 且不写任何字节; if_match=\"absent\" 安全新建, \"*\" 要求文件已存在。落盘是\"临时文件+rename\"的整份替换, 不会留下被清空或写一半的文件。建议先 dry_run=true 预演。",
+		"写文件(不存在则建, 含目录)。mode=overwrite/append; if_match 不满足则一个字节都不写(conflict)。",
 		MCPToolContract.write_content(),
 		_handle_write_file)
 
 	add_tool.call("delete_file",
-		"删除文件或空目录(**不可撤销**)。强烈建议先传 dry_run=true 预演(返回目标大小), 确认后再删。目录只能删空目录。",
-		MCPToolContract.file_path("文件或目录路径(res:// 或 user://)", true),
+		"删除文件或空目录, 不可撤销; 可先 dry_run=true 预演。",
+		MCPToolContract.file_path("文件/目录路径", true),
 		_handle_delete_file)
 
 	add_tool.call("move_file",
-		"移动/重命名文件(改路径同时改名字, 覆盖两件事)。跨目录、跨 res:// 与 user:// 都行; 目标已存在时默认报错不覆盖(overwrite=true 才覆盖)。移动脚本/场景/资源后会触发一次文件系统扫描, 让编辑器立刻认得新路径。",
+		"移动或重命名文件(可跨目录)。目标已存在默认报错, overwrite 才覆盖; 之后自动扫盘。",
 		{"type": "object", "properties": {
 			"from": {"type": "string", "description": "源路径(res:// 或 user://)"},
-			"to": {"type": "string", "description": "目标路径(含文件名)。只给目录会被当成语法错误, 必须写全"},
-			"overwrite": {"type": "boolean", "description": "目标已存在时是否覆盖, 默认 false(报错)"},
+			"to": {"type": "string", "description": "目标路径(含文件名)"},
+			"overwrite": {"type": "boolean", "description": "true=覆盖已存在的目标"},
 		}, "required": ["from", "to"]},
 		_handle_move_file)
 

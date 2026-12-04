@@ -32,6 +32,9 @@ static var _jobs: Dictionary = {}
 static var _seq := 0
 ## 当前正在跑的 job(同一时刻只允许一个: 长任务通常改共享状态, 并发会互相污染)
 static var _active := ""
+## job 落终态时回调(job_id)。挂了 MCP 的 notifications/tasks 推送 —— 省掉客户端轮询;
+## 无人订阅时是空操作, 故 Core 层不需要知道有没有人听。
+static var finish_hook: Callable = Callable()
 
 ## 一次性凭据: 启动时返回, 取消时凭它证明"这是我的任务"。真实 MCP 客户端不发 Mcp-Session-Id,
 ## 归属校验默认形同虚设; token 与身份无关, 谁拿到谁能取消, 所以只回给启动者(不进 status/job_list)。
@@ -107,6 +110,8 @@ static func _launch(key: String, work: Callable, owner := "") -> Dictionary:
 		"job_id": id, "key": key, "owner": owner, "status": "running",
 		"progress": 0, "total": 0, "current": "", "message": "",
 		"started_at": Time.get_ticks_msec(), "started_us": Time.get_ticks_usec(), "finished_at": 0,
+		# 墙上时钟单独记: MCP Tasks 协议要 ISO8601 时间戳, 而 _at 系列是单调时钟(不可跨会话换算)。
+		"started_wall": _now_wall(), "updated_wall": _now_wall(), "finished_wall": 0.0,
 		# reported = 是否上报过进度: 从没上报过的任务(构建/导出)不走无进展判死, 只受总时长约束。
 		"last_activity_at": Time.get_ticks_msec(), "reported": false,
 		"result": {}, "cancel_requested": false, "samples": [],
@@ -211,6 +216,7 @@ static func report(progress: int, total := -1, current := "", message := "") -> 
 	job["progress"] = maxi(before, progress)
 	# 上报即"还活着": 无进展判死看这个时刻, 而不是进度有没有变化。
 	job["last_activity_at"] = Time.get_ticks_msec()
+	job["updated_wall"] = _now_wall()
 	job["reported"] = true
 	# 只在实际推进时记采样点: 速率外推靠这些点。
 	if int(job["progress"]) != before:
@@ -269,8 +275,11 @@ static func _run(id: String, work: Callable) -> void:
 	if out is Dictionary:
 		failed = int((out as Dictionary).get("failed", 0)) > 0 or bool((out as Dictionary).get("aborted", false))
 	job["status"] = "failed" if failed else "done"
+	job["finished_wall"] = _now_wall()
+	job["updated_wall"] = job["finished_wall"]
 	if _active == id:
 		_active = ""
+	_notify_finished(id)
 
 ## 协程挂死时无法从外部掐断, 但必须给调用方一个确定结论。
 static func _watchdog(id: String) -> void:
@@ -283,9 +292,12 @@ static func _watchdog(id: String) -> void:
 		if reason != "":
 			job["status"] = "timeout"
 			job["finished_at"] = Time.get_ticks_msec()
+			job["finished_wall"] = _now_wall()
+			job["updated_wall"] = job["finished_wall"]
 			job["result"] = {"error": reason}
 			if _active == id:
 				_active = ""
+			_notify_finished(id)
 			return
 
 
@@ -365,6 +377,31 @@ static func _note_progress(job: Dictionary) -> void:
 	while samples.size() > MAX_SAMPLES:
 		samples.pop_front()
 	job["samples"] = samples
+
+## MCP Tasks 视图: 快照 + 墙上时钟。**不塞进 _snapshot**: job_list 每项都带三个时间戳是纯浪费。
+static func task_view(job_id: String) -> Dictionary:
+	var id := job_id if job_id != "" else _pick()
+	if id.is_empty():
+		return {"error": "没有可用的 job(还没启动过任务?)"}
+	var job: Dictionary = _jobs.get(id, {})
+	if job.is_empty():
+		return {"error": "未知 job_id: '%s'" % job_id}
+	var snap := status(id)
+	snap["started_wall"] = float(job.get("started_wall", 0.0))
+	snap["updated_wall"] = float(job.get("updated_wall", snap.get("started_wall", 0.0)))
+	snap["finished_wall"] = float(job.get("finished_wall", 0.0))
+	return snap
+
+
+static func _now_wall() -> float:
+	return Time.get_unix_time_from_system()
+
+
+## 有人订阅才推: 回调未绑定时是空操作, 故 Core 层不判断"有没有监听者"。
+static func _notify_finished(id: String) -> void:
+	if finish_hook.is_valid():
+		finish_hook.call(id)
+
 
 ## job id 的进程前缀: 编辑器 e / 游戏 g
 static func _proc_tag() -> String:

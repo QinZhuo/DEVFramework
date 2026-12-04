@@ -68,16 +68,17 @@ const TOOLSET_NAMES := ["core", "scene", "live", "verify", "assets", "project"]
 static func build(name: String, desc: String, input_schema: Dictionary, kind := "") -> Dictionary:
 	var read_only := kind == "read_only" or (kind.is_empty() and READ_ONLY.has(name))
 	var mutating := kind == "mutating" or (kind.is_empty() and MUTATING.has(name))
+	# 只发"有信息量"的那一位: readOnlyHint 恒有; destructiveHint 只在真破坏时出现。
+	# idempotentHint 与 read_only 完全重合、openWorldHint 恒 false —— 发出去只是四个布尔占位(约 90 字符/工具),
+	# 协议里缺省即为未知, 宿主按 destructive 决定是否弹确认, 不需要它们。
+	var annotations := {"readOnlyHint": read_only}
+	if not read_only:
+		annotations["destructiveHint"] = not mutating
 	return {
 		"name": name,
 		"description": desc,
 		"inputSchema": input_schema,
-		"annotations": {
-			"readOnlyHint": read_only,
-			"destructiveHint": not read_only and not mutating,
-			"idempotentHint": read_only,
-			"openWorldHint": false,
-		},
+		"annotations": annotations,
 	}
 
 

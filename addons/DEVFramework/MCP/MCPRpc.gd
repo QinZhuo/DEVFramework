@@ -28,10 +28,14 @@ const META_SERVER_INFO_KEY := "io.modelcontextprotocol/serverInfo"
 const LIST_TTL_MS := 600000
 ## 列表每页条数; 0 = 不分页。
 const LIST_PAGE_SIZE := 100
-## 扩展标识: 只声明**真实现了**的(skills: list/get, 与文档同源)。
+## 扩展标识: 只声明**真实现了**的(skills: list/get, 与文档同源; tasks: tasks/get|cancel + notifications/tasks)。
 const EXT_SKILLS := "io.modelcontextprotocol/skills"
+const EXT_TASKS := "io.modelcontextprotocol/tasks"
+## 任务轮询建议间隔与结果保留时长: 与 JobTool.KEEP_FINISHED_MS 对齐, 否则客户端按 ttlMs 来取时会扑空。
+const TASK_POLL_INTERVAL_MS := 1200
+const TASK_TTL_MS := 1800000
 ## 服务器级使用说明(discover 的 instructions 字段), 面向模型。
-const BASE_INSTRUCTIONS := "Godot 开发调试 MCP 服务器(编辑器/游戏双模式): 改场景节点前先 get_scene_tree/get_node_info; 不确定 Godot 原生 API 先 query_classdb; get_logs / clear_logs / eval_code 用**必填** process 参数选进程(editor|game; 游戏进程工具需游戏在跑、导出运行时=本进程); simulate_*/take_screenshot(game) 作用于游戏进程(编辑器里调用经调试线转发)。长任务(run_tests/build_native)用 job_wait 轮询; 工作流入口见 prompts/list。工程纪律(改契约同步文档、删除即删段、注释只写为什么)见 resources/read devframework://docs/discipline。"
+const BASE_INSTRUCTIONS := "Godot 开发调试 MCP 服务器(编辑器/游戏双模式)。改场景前先 get_scene_tree/get_node_info; 不确定 Godot API 先 query_classdb; get_logs/clear_logs/eval_code 的 process 参数必填(editor|game)。长任务(run_tests/build_native/export_build)超窗后返回 job_id: 支持 Tasks 扩展的客户端自动收到 task 并自行轮询, 其余用 job_wait(job_id)。未列出的工具用 search_tools 发现。工程纪律见 devframework://docs/discipline。"
 
 ## MCPDevServer（Variant：跨编译代次不信任类型标注）
 var server = null
@@ -60,6 +64,9 @@ const RPC_METHODS := [
 	"skills/list",
 	"skills/get",
 	"subscriptions/listen",
+	## Tasks 扩展(2026-07-28): 长任务不再靠客户端反复调工具轮询, 由宿主按 taskId 拉状态。
+	"tasks/get",
+	"tasks/cancel",
 ]
 
 
@@ -120,7 +127,11 @@ func handle(req: Dictionary, ctx: Dictionary = {}) -> Dictionary:
 		"skills/get":
 			return _rpc_skills_get(req_id, params)
 		"tools/call":
-			return await _rpc_tools_call(req_id, req, params)
+			return await _rpc_tools_call(req_id, req, params, ctx)
+		"tasks/get":
+			return _rpc_tasks_get(req_id, params)
+		"tasks/cancel":
+			return _rpc_tasks_cancel(req_id, params)
 		_:
 			return _jsonrpc_error(req_id, ERR_METHOD_NOT_FOUND, "Method not found: %s" % method)
 
@@ -144,10 +155,12 @@ func _cacheable(result: Dictionary) -> Dictionary:
 	return result
 
 
-## 普通结果(不可缓存): resultType + 服务端身份。可缓存结果见 _cacheable(它建在这之上)。
+## 普通结果(不可缓存): resultType。**不发 _meta.serverInfo**: 身份已在 discover/initialize 给过,
+## 每次调用再带一份 115 字节是纯税; 且 _meta 要留给调用链上更具体的标记(_meta.target), 不能覆盖掉它。
 func _complete_result(result: Dictionary) -> Dictionary:
 	result["resultType"] = "complete"
-	result["_meta"] = {META_SERVER_INFO_KEY: _server_info()}
+	if not (result.get("_meta") is Dictionary):
+		result["_meta"] = {}
 	return result
 
 
@@ -224,12 +237,16 @@ func search_tools(query: String, detail := "brief", limit := 8) -> Dictionary:
 			"full":
 				out.append(def)
 			_:
-				out.append({
+				var item := {
 					"name": name,
 					"toolset": _meta().toolset_of(name),
 					"read_only": bool((def.get("annotations", {}) as Dictionary).get("readOnlyHint", false)),
-					"description": str(def.get("description", "")).left(120),
-				})
+					"description": str(def.get("description", "")).left(90),
+				}
+				var sig := _arg_signature(def)
+				if not sig.is_empty():
+					item["args"] = sig
+				out.append(item)
 	return MCPResult.ok_json({
 		"query": query,
 		"matched": hits.size(),
@@ -237,6 +254,42 @@ func search_tools(query: String, detail := "brief", limit := 8) -> Dictionary:
 		"tools": out,
 		"note": "隐藏的工具可以直接调用; 要让它出现在 tools/list 里用 set_toolsets(域)。",
 	})
+
+
+## brief 里带参数签名(* = 必填), 让"搜一次就能直接调", 省掉再取一次 full 的往返(整份 schema 约 700~1500 字符)。
+static func _arg_signature(def: Dictionary) -> String:
+	var schema: Variant = def.get("inputSchema", null)
+	if not (schema is Dictionary):
+		return ""
+	var props: Variant = (schema as Dictionary).get("properties", null)
+	if not (props is Dictionary) or (props as Dictionary).is_empty():
+		return ""
+	var req: Variant = (schema as Dictionary).get("required", [])
+	var required: Array = req if req is Array else []
+	var parts := PackedStringArray()
+	for key in (props as Dictionary).keys():
+		parts.append("%s%s:%s" % [str(key), "*" if required.has(key) else "", _type_letter((props as Dictionary)[key])])
+	return " ".join(parts).left(200)
+
+
+static func _type_letter(spec: Variant) -> String:
+	if not (spec is Dictionary):
+		return "any"
+	match str((spec as Dictionary).get("type", "")):
+		"string":
+			return "str"
+		"integer":
+			return "int"
+		"number":
+			return "num"
+		"boolean":
+			return "bool"
+		"array":
+			return "arr"
+		"object":
+			return "obj"
+		_:
+			return "any"
 
 
 static func _match_score(name: String, desc: String, terms: Array) -> int:
@@ -308,6 +361,7 @@ func _discover_result() -> Dictionary:
 		"supportedVersions": SUPPORTED_PROTOCOL_VERSIONS,
 		"capabilities": _server_capabilities(),
 		"instructions": _server_instructions(),
+		"_meta": {META_SERVER_INFO_KEY: _server_info()},
 	}
 	return _cacheable(result)
 
@@ -323,6 +377,8 @@ func _server_capabilities() -> Dictionary:
 		"extensions": {
 			# 约定文档同时以 skill 目录形式暴露(见 MCPDocs.skills_list)。
 			EXT_SKILLS: {"directoryRead": false},
+			# 长任务由 JobTool 承载: taskId 即 job_id, tasks/get 读状态, tasks/cancel 发协作式取消。
+			EXT_TASKS: {},
 		},
 	}
 
@@ -368,7 +424,7 @@ func _jsonrpc_error(req_id: Variant, code: int, message: String) -> Dictionary:
 
 ## tools/call: 忙碌闸门 → 路由 → 校验 → 执行 → 整形。
 ## 不做人机确认: 是否拦截/确认由宿主决定(annotations.destructiveHint 就是给宿主看的信号), 服务器不替宿主再问一遍。
-func _rpc_tools_call(req_id: Variant, req: Dictionary, params: Dictionary) -> Dictionary:
+func _rpc_tools_call(req_id: Variant, req: Dictionary, params: Dictionary, ctx: Dictionary = {}) -> Dictionary:
 	var tool_name := str(params.get("name", ""))
 	var raw_args: Variant = params.get("arguments", {})
 	if not (raw_args is Dictionary):
@@ -417,7 +473,136 @@ func _rpc_tools_call(req_id: Variant, req: Dictionary, params: Dictionary) -> Di
 	# 盖章: 带上"本次在哪个项目执行"(多实例下最难查的是执行在了别的项目)。
 	result = server._stamp_target(result)
 	# 出协议边界: 剥掉仅供进程内使用的 text / is_error —— 它们与 content[0].text 重复。
-	return {"jsonrpc": "2.0", "id": req_id, "result": _complete_result(MCPResult.for_protocol(result))}
+	var shaped := MCPResult.for_protocol(result)
+	# 长任务: 客户端声明了 Tasks 扩展就直接给 task, 由宿主自己 tasks/get —— 不必让模型为每次轮询付一轮上下文。
+	if client_supports_tasks(ctx) and _is_running_job(shaped):
+		# 任务视图要墙上时钟(createdAt/updatedAt 是 ISO8601), 工具结果里那份快照没有。
+		var view: Dictionary = JobTool.task_view(str(shaped.get("job_id", "")))
+		return {"jsonrpc": "2.0", "id": req_id, "result": task_from_snapshot(view if not view.has("error") else shaped)}
+	return {"jsonrpc": "2.0", "id": req_id, "result": _complete_result(shaped)}
+
+
+# ======= Tasks 扩展(SEP-2663) =======
+## 客户端是否声明了 Tasks 扩展: 能力逐请求携带(2026-07-28 无会话状态), 不能缓存成连接级开关。
+static func client_supports_tasks(ctx: Dictionary) -> bool:
+	var meta: Variant = ctx.get("meta", null)
+	if not (meta is Dictionary):
+		return false
+	var caps: Variant = (meta as Dictionary).get(MCPTransport.META_CLIENT_CAPS_KEY, null)
+	if not (caps is Dictionary):
+		return false
+	var exts: Variant = (caps as Dictionary).get("extensions", null)
+	return exts is Dictionary and (exts as Dictionary).has(EXT_TASKS)
+
+
+## 长任务快照的判据: job 三件套齐全且仍在跑(completed 的 job 直接回结果, 不必再给 task)。
+## 快照住在 structuredContent 里(ok_json 的形状), 顶层只有 text/content —— 只看顶层会永远判 false。
+static func _is_running_job(result: Dictionary) -> bool:
+	var snap: Variant = result.get("structuredContent", null)
+	if not (snap is Dictionary):
+		snap = result
+	var d: Dictionary = snap
+	return bool(d.get("running", false)) and d.has("job_id") and d.has("status")
+
+
+## job 快照 → task 对象。status 只取协议允许的值: 用例断言失败仍算 completed —— 协议把 failed 留给 JSON-RPC 级错误。
+static func task_from_snapshot(snap: Dictionary) -> Dictionary:
+	var state := _task_status(str(snap.get("status", "")))
+	var task := {
+		"resultType": "task",
+		"taskId": str(snap.get("job_id", "")),
+		"status": state,
+		"createdAt": _iso_time(float(snap.get("started_wall", 0.0))),
+		"lastUpdatedAt": _iso_time(float(snap.get("updated_wall", snap.get("started_wall", 0.0)))),
+		"ttlMs": TASK_TTL_MS,
+		"pollIntervalMs": TASK_POLL_INTERVAL_MS,
+	}
+	var msg := _task_message(snap)
+	if not msg.is_empty():
+		task["statusMessage"] = msg
+	if state == "failed":
+		task["error"] = {"code": ERR_INTERNAL, "message": str(snap.get("error", msg))}
+	if state == "completed":
+		task["result"] = _task_tool_result(snap)
+	return task
+
+
+static func _task_status(job_status: String) -> String:
+	match job_status:
+		"running":
+			return "working"
+		"timeout":
+			return "failed"
+		_:
+			return "completed"
+
+
+## 一行进度: 宿主据此显示"跑到哪了", 也省掉为看进度而多调一次工具。
+static func _task_message(snap: Dictionary) -> String:
+	var parts := PackedStringArray()
+	var total := int(snap.get("total", 0))
+	if total > 0:
+		parts.append("%d/%d" % [int(snap.get("progress", 0)), total])
+	for key in ["current", "message"]:
+		var text := str(snap.get(key, ""))
+		if not text.is_empty():
+			parts.append(text)
+	if bool(snap.get("cancel_requested", false)):
+		parts.append("已请求取消")
+	if parts.is_empty() and str(snap.get("status", "")) == "running":
+		# job key 可能很长(内联测试的源码就在里面)且带换行: 只取首行并截断, 状态行塞源码没有意义。
+		parts.append(str(snap.get("key", "")).get_slice("\n", 0).left(48))
+	return " · ".join(parts)
+
+
+## task.result 必须与 tools/call 的结果同形: job 落终态时 JobTool.status 已把工具结果并进快照。
+static func _task_tool_result(snap: Dictionary) -> Dictionary:
+	if snap.get("content") is Array:
+		var out := {"content": snap["content"], "isError": bool(snap.get("isError", snap.get("is_error", false)))}
+		if snap.get("structuredContent") is Dictionary:
+			out["structuredContent"] = snap["structuredContent"]
+		return out
+	# 看门狗裁决/无工具结果的情形: 用快照兜一个可读结果, 不能回空 content。
+	return {"content": [{"type": "text", "text": JSON.stringify(_task_public(snap))}], "isError": true}
+
+
+static func _task_public(snap: Dictionary) -> Dictionary:
+	var out := {}
+	for key in ["job_id", "key", "status", "elapsed_text", "progress", "total", "eta_text", "cancel_requested", "error"]:
+		if snap.has(key):
+			out[key] = snap[key]
+	return out
+
+
+static func _iso_time(unix_seconds: float) -> String:
+	if unix_seconds <= 0.0:
+		return "1970-01-01T00:00:00Z"
+	# 第二参是 use_space(而非 utc): 传 true 会得到"YYYY-MM-DD HH:MM:SS", 不是 ISO8601。
+	return Time.get_datetime_string_from_unix_time(int(unix_seconds)) + "Z"
+
+
+## tasks/get: 读状态; 终态时把工具结果一并带回(客户端一次拿到, 不必再调工具)。
+func _rpc_tasks_get(req_id: Variant, params: Dictionary) -> Dictionary:
+	var snap: Dictionary = JobTool.task_view(str(params.get("taskId", "")).strip_edges())
+	if snap.has("error"):
+		# 未知/已过期的 taskId 按规范用 -32602, 不复用 Method not found。
+		return _jsonrpc_error(req_id, ERR_INVALID_PARAMS, "Failed to retrieve task: %s" % str(snap["error"]))
+	return {"jsonrpc": "2.0", "id": req_id, "result": _complete_result(task_from_snapshot(snap))}
+
+
+## tasks/cancel: 协作式取消。归属规则与 job_cancel 一致(别人的长任务不能被一句话掐掉), 但不要 job_token ——
+## 这条由宿主的用户交互驱动, 显式带凭据的路径留在 job_cancel。
+func _rpc_tasks_cancel(req_id: Variant, params: Dictionary) -> Dictionary:
+	var id := str(params.get("taskId", "")).strip_edges()
+	var st := JobTool.status(id)
+	if st.has("error"):
+		return _jsonrpc_error(req_id, ERR_INVALID_PARAMS, "Failed to retrieve task: %s" % str(st["error"]))
+	var me: String = str(server.actor({}))
+	var owner := str(st.get("owner", ""))
+	if JobTool.owners_differ(owner, me):
+		return _jsonrpc_error(req_id, ERR_INVALID_PARAMS, "拒绝取消: 该任务属于 %s, 你是 %s" % [owner, me])
+	JobTool.cancel(id)
+	return {"jsonrpc": "2.0", "id": req_id, "result": _complete_result({})}
 
 
 ## 变更流水的"目标": 取参数里第一个像路径/名字的字段, 没有就留空。

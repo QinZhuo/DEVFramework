@@ -19,19 +19,21 @@ static func _compile_error_log() -> LogCaptureTool:
 ## ======= 域注册入口 =======
 static func register(add_tool: Callable) -> void:
 	add_tool.call("validate_script",
-		"统一验证入口。kind=script: 验证GDScript语法/可编译性(传path读磁盘或传code源码), 返回是否有效与错误明细; kind=resource: 验证资源/场景能否被引擎加载(排查.tres/.tscn损坏或依赖缺失)。",
+		"验证脚本或资源能否编译/加载。kind=script 传 path 或 code, kind=resource 传 path。",
 		{"type": "object", "properties": {
 			"kind": {"type": "string", "enum": ["script", "resource"], "description": "验证类型, 默认 script"},
-			"path": MCPToolContract.str_arg("目标 res:// 路径(script 与 code 二选一)"),
-			"code": MCPToolContract.str_arg("kind=script 时可直接传源码文本")
+			"path": MCPToolContract.str_arg("目标 res:// 路径; 与 code 二选一"),
+			"code": MCPToolContract.str_arg("kind=script 时可直接传源码")
 		}},
 		_handle_validate_script)
 
 	add_tool.call("query_classdb",
-		"查询Godot类API(方法/属性/信号/枚举)。search模糊搜类名, class_name查指定类成员。写脚本前确认API签名用。返回JSON。",
+		"查 Godot 类 API(方法/属性/信号/枚举)。search 模糊搜类名, class_name 查成员。",
 		{"type": "object", "properties": {
-			"class_name": {"type": "string", "description": "要查询的类名(如 CharacterBody2D/Button), 提供后返回该类的成员清单"},
-			"search": {"type": "string", "description": "按关键字模糊搜索类名(如 'body' 匹配 CharacterBody2D/RigidBody2D 等)"},
+			"class_name": {"type": "string", "description": "类名, 如 CharacterBody2D"},
+			"search": {"type": "string", "description": "类名关键字, 如 body"},
+			"filter": {"type": "string", "description": "只留成员名含该子串(如 focus)"},
+			"limit": {"type": "integer", "description": "每个清单最多条数, 默认 60, 上限 200"},
 			"methods": {"type": "boolean", "description": "是否返回方法清单, 默认 true"},
 			"properties": {"type": "boolean", "description": "是否返回属性清单, 默认 true"},
 			"signals": {"type": "boolean", "description": "是否返回信号清单, 默认 true"}
@@ -192,6 +194,8 @@ static func _handle_validate_resource(args: Dictionary) -> Dictionary:
 static func _handle_query_classdb(args: Dictionary) -> Dictionary:
 	var query_class: String = VariantTool.get_string(args, "class_name")
 	var search: String = VariantTool.get_string(args, "search")
+	var filter: String = VariantTool.get_string(args, "filter").strip_edges().to_lower()
+	var limit: int = clampi(VariantTool.get_int(args, "limit", 60), 1, 200)
 	var want_methods: bool = VariantTool.get_bool(args, "methods", true)
 	var want_props: bool = VariantTool.get_bool(args, "properties", true)
 	var want_signals: bool = VariantTool.get_bool(args, "signals", true)
@@ -248,9 +252,29 @@ static func _handle_query_classdb(args: Dictionary) -> Dictionary:
 				arg_sig = "()"
 			signals.append("%s%s" % [s.get("name", "?"), arg_sig])
 		out["signals"] = signals
-	return MCPResult.ok_json(out)
+	return MCPResult.ok_json(_trim_members(out, filter, limit))
 
-## 获取类的信号列表: ClassDB.class_get_signal_list 对内置类返回空。
+## 成员清单瘦身: 先按名字过滤, 再按上限截断, 并回 *_count/truncated —— 一个 Control 的成员全量约 2.4 万字符,
+## 每次问"有没有 focus 相关方法"都拖这么一大坨进上下文没有意义。
+static func _trim_members(out: Dictionary, filter: String, limit: int) -> Dictionary:
+	var any_truncated := false
+	for key in ["methods", "properties", "signals"]:
+		if not (out.get(key) is Array):
+			continue
+		var all: Array = out[key]
+		var kept: Array = all
+		if not filter.is_empty():
+			kept = all.filter(func(s: Variant) -> bool: return str(s).to_lower().contains(filter))
+		var total := kept.size()
+		if kept.size() > limit:
+			kept = kept.slice(0, limit)
+			any_truncated = true
+		out[key] = kept
+		out[key + "_count"] = total
+	if any_truncated:
+		out["truncated"] = true
+		out["hint"] = "清单按 limit 截断; 传 filter(成员名子串) 或调大 limit"
+	return out
 static func _instance_signal_list(cname: String) -> Array:
 	if not ClassDB.can_instantiate(cname):
 		return []

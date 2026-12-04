@@ -105,6 +105,8 @@ var _tool_schemas := {}
 ## 工具名 -> 自报分类(只有项目侧 provider 会填)。框架自带工具的分类在 MCPToolMeta 三张名单里。
 var _registry_issues: Array[String] = []
 var _mode := MODE_EDITOR # editor / runtime
+## 本次请求的客户端是否声明了 Tasks 扩展(逐请求重置)。长任务据此选"立刻交 task"还是"阻塞等"。
+var _request_tasks := false
 
 ## 编辑器模式: 指向 MCPDebuggerPlugin(由 plugin.gd 注入)。
 var debugger_plugin: Object = null
@@ -338,7 +340,23 @@ func _bind_domains() -> void:
 	if _bind_domain("MCPInstanceTools", "tools"):
 		_mod("MCPInstanceTools").bind(_hub, _router())
 	if _bind_domain("MCPBatch", "tools"):
-		_mod("MCPBatch").bind(Callable(_mod("MCPEditorEnv"), "edited_root"), Callable(self, "call_tool_sync"))
+		# 优先绑异步调用器; 本实例仍是旧代(改了本文件还没重载)时退回同步版 —— 否则 Callable 直接无效, api.tool 全哑。
+		var batch_caller := Callable(self, "call_tool_async")
+		_mod("MCPBatch").bind(Callable(_mod("MCPEditorEnv"), "edited_root"),
+			batch_caller if batch_caller.is_valid() else Callable(self, "call_tool_sync"))
+	# job 落终态 → 推 notifications/tasks: 订阅者不必再轮询(没有订阅者时 publish 是空操作)。
+	# 本实例若还是旧代(无该方法), Callable 无效 ⇒ finish_hook 自动成为空操作, 不会炸。
+	var hook := Callable(self, "_on_job_finished")
+	if hook.is_valid():
+		JobTool.finish_hook = hook
+
+
+## job 结束时的推送出口。任务视图由协议层翻译, 这里只负责"有变化就说一声"。
+func _on_job_finished(job_id: String) -> void:
+	var snap := JobTool.task_view(job_id)
+	if snap.has("error"):
+		return
+	_notifications().publish_task(_rpc().task_from_snapshot(snap))
 
 
 ## 编辑器进程: 编辑器模式显式启动(由 plugin.gd 在启用插件时调用)。
@@ -1251,8 +1269,15 @@ func _notifications():
 
 ## ======= 调用方身份(实现见 MCPIdentity) =======
 ## 身份只来自 _meta.clientInfo 或工具参数 actor, 两处都没有记 shared。
+## 顺手记住"本次请求的客户端是否支持 Tasks": 长任务的等待窗口要按它决定(支持则立刻交 task, 不支持才阻塞等)。
 func _enter_request(ctx: Dictionary) -> void:
 	MCPIdentity.enter(ctx)
+	_request_tasks = _rpc().client_supports_tasks(ctx) if _enabled else false
+
+
+## 本次请求是否来自支持 Tasks 扩展的客户端。handler 据此选等待策略: 有 task 就不必占住调用窗口。
+func request_supports_tasks() -> bool:
+	return _request_tasks
 
 
 func actor(args: Dictionary = {}) -> String:
@@ -1286,6 +1311,16 @@ func schema_bytes() -> int:
 var _rev := 0
 var _changes: Array = []
 const CHANGES_CAP := 200
+
+
+## 进程内**异步**调工具: run_batch 里 `await api.tool(异步工具)` 用它(同步工具照走, 只是不会变协程)。
+## 与 call_tool_sync 并存而不是替换: 需要"必须同步拿到值"的调用方不该被悄悄改成协程。
+func call_tool_async(tool_name: String, args: Dictionary) -> Dictionary:
+	var handler: Callable = _tool_handlers.get(tool_name, Callable())
+	if not handler.is_valid():
+		return {}
+	var out: Variant = await handler.call(args.duplicate(true))
+	return out if out is Dictionary else {}
 
 
 ## 进程内同步调工具: 供 run_batch 的 api.tool 使用(不路由、不排队、不记日志)。异步工具在这里拿不到结果, 返回空字典由调用方报错。
@@ -1463,8 +1498,9 @@ func _send_rpc_error(stream, status: int, req_headers: Dictionary, req_id: Varia
 func _stamp_target(result: Dictionary) -> Dictionary:
 	if _hub == null:
 		return result
+	# 正文那行只在多实例时加: 单实例下"执行在哪个项目"没有歧义, 每次调用付 60 字符是纯噪音。
 	return _router().stamp(result, str(_hub.own_instance_id), str(_hub.own_project_path),
-			"hub" if bool(_hub.hub_mode) else "member")
+			"hub" if bool(_hub.hub_mode) else "member", (_hub.snapshot() as Array).size() > 1)
 
 
 ## 安全执行工具 handler: 比对执行前后的错误缓冲, 把运行期错误转成结构化诊断附加到结果。GDScript 无 try/catch, handler 内的硬错误仍会使协程中止, 这一点拦不住。

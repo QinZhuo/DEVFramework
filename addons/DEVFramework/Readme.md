@@ -94,8 +94,9 @@ run_tests process=editor script=test_framework_compile  # 只改了框架核心�
 
 ### 7.2 常用工具与自定义 provider
 
-- 常用：`validate` / `get_logs` / `eval_code` / `run_tests` / `perf` / `build_native` / `control_game` / `restart_editor`。
-- 场景批量改动：`apply_scene_edits`（一次事务，失败整体回滚）+ `undo_redo`；文件改名用 `move_file`。点完等结果用 `wait_for`，别写死 sleep。
+- 常用：`validate_script` / `get_logs` / `eval_code` / `run_tests` / `measure_perf` / `build_native` / `control_game` / `restart_editor`。
+- `tools/list` 默认只列 core 的 15 个（常驻 schema 约 4.8k token，全量 58 个约 16k）；其余按域分在 scene/live/verify/assets/project，用 `search_tools` 发现（brief 带参数签名）、`set_toolsets` 展开。上下文预算的写法约束见 `devframework://docs/discipline`。
+- 场景批量改动：`apply_scene_edits`（一次事务，失败整体回滚）+ `undo`；文件改名用 `move_file`。点完等结果用 `wait_for_state`，别写死 sleep。
 - 项目自定义工具：`dev_framework/mcp/providers` 列脚本路径，脚本写 `static func register(add_tool: Callable, ctx: Dictionary = {})`；`ctx.schema` / `ctx.result` 是契约工厂，`ctx.tool_kinds` 为真时可自报分类（`read_only` / `non_destructive` / `destructive`）。
 - MCP 域脚本热重载：`refresh_tools` 按磁盘源码重编译，所以域文件**不能声明 `class_name`**，身份靠路径 + 文件名，域间引用走 `const X := preload(...)`；域内 preload 的**叶子**不随域换代，`refresh_tools` 用 `stale_leaves` 回报。改名或移位域文件后必须 `restart_editor`。
 - 改 `addons/<插件>/Native/src/**` 后必须 `build_native`（`action=status` 查过期 → `action=build`），否则测试跑的是旧库且全绿。
@@ -104,9 +105,13 @@ run_tests process=editor script=test_framework_compile  # 只改了框架核心�
 
 ### 7.3 多实例鉴权
 
-- 多项目并存：`list_instances` → `use_instance` 选默认，或单次调用带 `instance`。
+- 多项目并存：`list_instances` 拿 uid / 前缀 / 端口，单次调用带 `instance`；本机只有一个实例时可省略。
 - 各实例若配了 `dev_framework/mcp/token`，必须是同一个值。
 - **报错里附带的实例列表可能是过期快照**，判别真实状态一律现查 `list_instances`，别信错误消息。
+
+### 7.4 长任务
+
+`run_tests` / `build_native` / `export_build` 超过调用窗口时有两种收法：客户端在 `_meta.clientCapabilities.extensions` 里声明了 `io.modelcontextprotocol/tasks` → 回 `resultType=task`，用 `tasks/get` / `tasks/cancel`（可再用 `subscriptions/listen(taskIds=[...])` 收 `notifications/tasks`）；没声明 → 回 `job_id`，用 `job_wait`（固定等 28 秒，客户端窗口 30 秒）与 `job_cancel`。
 
 ## 八、引擎陷阱
 

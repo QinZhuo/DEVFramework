@@ -14,53 +14,53 @@ static func tools() -> Array:
 	return [
 		{
 			"name": "get_interactables",
-			"desc": "列出当前画面可交互的 2D 控件与 3D 物体, 每条带短引用 ref(如 e3)。**先查后点**: 拿到 ref 后交给 simulate_click(ref=e3), 服务端解析成实时位置, 界面动了也不会点偏。2D 给两套矩形, 3D 刻意不给坐标。【只读】。详见 resources: devframework://docs/simulate_ui",
+			"desc": "列出画面可交互的 2D 控件与 3D 物体, 每条带 ref。先查后点: ref 交给 simulate_click。",
 			"schema": MCPUITools.schema(),
 			"handler": MCPUITools._handle_get_interactables,
 		},
 		{
 			"name": "simulate_click",
-			"desc": "在游戏窗口模拟鼠标左键点击(按下+释放)。**推荐先 get_interactables 拿 ref, 再 ref=e3**: 服务端解析实时位置, 不必自己换算坐标(3D 物体在物体自身上激活、子视口元素直接 push_input, 这两类用 x/y 永远点不到)。也可直接传 x/y。【副作用】真实输入事件, 重复调用重复触发, 不可自动重试; 游戏未运行会失败。详见 resources: devframework://docs/simulate_ui",
+			"desc": "模拟鼠标左键点击。优先传 ref(3D/子视口只能靠它); 真实输入, 不可重试。",
 			"schema": MCPToolContract.simulate_click(),
 			"handler": _handle_simulate_click,
 		},
 		{
 			"name": "simulate_drag",
-			"desc": "在游戏窗口模拟拖拽(按下→移动→释放)。坐标是**窗口坐标**。【副作用】真实输入事件, 重复调用会重复触发(重复拾取/重复移动), 不可自动重试; 游戏未运行会失败。",
+			"desc": "模拟拖拽(窗口坐标)。真实输入事件, 重复调用会重复触发。",
 			"schema": MCPToolContract.simulate_drag(),
 			"handler": _handle_simulate_drag,
 		},
 		{
 			"name": "simulate_key",
-			"desc": "在游戏窗口模拟键盘按键(按下/释放)。只认内置键名表(space/enter/escape/tab/方向键/修饰键/单字符)。【副作用】真实输入事件, 重复调用会重复触发(重复跳两次/重复扣血), 不可自动重试; 游戏未运行会失败。中文等文本输入请用 simulate_text。",
+			"desc": "模拟键盘按键。只认内置键名表; 真实输入, 重复调用会重复触发。",
 			"schema": MCPToolContract.simulate_key(),
 			"handler": _handle_simulate_key,
 		},
 		{
 			"name": "simulate_text",
-			"desc": "往输入框(LineEdit/TextEdit)里输入文本, 支持中文等任意字符。**不是**逐字符注入按键(直接调 insert_text_at_caret), 所以验证的是'输入之后的业务链路'(校验/提交/回填), 不是输入法本身。ref 优先, 也可给 path; replace=true(默认)先清空, submit=true 再发一次回车(触发 text_submitted)。【副作用】驱动真实业务逻辑, 重复调用会重复提交。",
+			"desc": "往 LineEdit/TextEdit 输入文本。ref 优先; 真实驱动业务逻辑, 重复调用会重复提交。",
 			"schema": MCPToolContract.simulate_text(),
 			"handler": _handle_simulate_text,
 		},
 		{
 			"name": "simulate_scroll",
-			"desc": "在游戏窗口发送滚轮事件(WHEEL_UP/DOWN), 用于滚动列表/滚动容器(这类控件不响应键盘翻页)。amount 正数=向下、负数=向上; ref 指定滚到哪个控件上, 省略则用 x/y 或视口中心。【副作用】真实输入事件, 重复调用会重复滚动。",
+			"desc": "发滚轮事件(列表/容器滚动)。amount 正=向下; 真实输入, 重复调用会重复滚动。",
 			"schema": MCPToolContract.simulate_scroll(),
 			"handler": _handle_simulate_scroll,
 		},
 		{
 			"name": "wait_for_state",
-			"desc": "等待游戏里的条件成立再返回(内部轮询, 成立即返回, 超时返回 isError 并附最后一次观察到的值)。condition: text_visible=画面上出现含该文本的可见控件; text_gone=该文本消失; node_exists/node_gone=按节点路径(或名字); value=某节点属性等于期望值; time=单纯等 timeout_ms 毫秒。点击/输入之后等动画或加载结束用它, 别用固定 sleep。【只读】不驱动任何输入。",
+			"desc": "轮询等条件成立(超时回 isError 与最后观察值)。条件见 condition; 只读。",
 			"schema": {
 				"type": "object",
 				"properties": {
 					"condition": {"type": "string", "enum": WAIT_CONDITIONS, "description": "等待的条件种类"},
-					"text": {"type": "string", "description": "condition=text_visible/text_gone 时: 要出现/消失的可见文本子串(忽略大小写)"},
-					"path": {"type": "string", "description": "condition=node_exists/node_gone/value 时: 节点路径(绝对 /root/... 或相对场景根)或节点名字"},
-					"property": {"type": "string", "description": "condition=value 时: 要比对的属性名"},
-					"expected": {"description": "condition=value 时: 期望值(数字/字符串/布尔; 字符串与属性值按文本比较)"},
-					"timeout_ms": {"type": "integer", "description": "最长等待毫秒数, 默认 5000, 上限 60000"},
-					"interval_ms": {"type": "integer", "description": "轮询间隔毫秒, 默认 100, 最小 30"},
+					"text": {"type": "string", "description": "text_visible/text_gone 时的文本"},
+					"path": {"type": "string", "description": "node_exists/node_gone/value"},
+					"property": {"type": "string", "description": "value 时: 属性名"},
+					"expected": {"description": "value 时: 期望值"},
+					"timeout_ms": {"type": "integer", "description": "最长等待毫秒数, 默认 5000"},
+					"interval_ms": {"type": "integer", "description": "轮询间隔毫秒, 默认 100"},
 				},
 				"required": ["condition"],
 			},
@@ -340,7 +340,7 @@ static func _handle_wait_for_state(args: Dictionary) -> Dictionary:
 	if c in ["node_exists", "node_gone", "value"] and path.is_empty():
 		return MCPResult.err_validation("condition=%s 需要 path" % c, "传节点路径(/root/... 或相对场景根)或节点名字")
 	if c == "value" and property.is_empty():
-		return MCPResult.err_validation("condition=value 需要 property" % c, "传要比对的属性名, 如 text / visible / position")
+		return MCPResult.err_validation("condition=%s 需要 property" % c, "传要比对的属性名, 如 text / visible / position")
 	var loop := _tree()
 	if loop == null:
 		return MCPResult.fail("场景树不可用(游戏未运行?)")

@@ -21,7 +21,7 @@ static func tools() -> Array:
 	return [
 		{
 			"name": "run_batch",
-			"desc": "一段 GDScript 做完多步(读+改), 只回 return 的结果, 中间结果不进上下文。api: tool(名,参数)/find/path_of/props/add/set_props/remove_node/connect_node/node; api.tool 仅限只读工具, 用于先查后改。dry_run=true 只记录不改场景。",
+			"desc": "一段 GDScript 做完多步(读+改+验), 只回 return 的值。api: tool(名,参数)/find/props/add/set_props/remove_node/connect_node/node; 只读工具用 api.tool, 异步的要写 await(如 await api.tool(\"get_logs\", {}) )。",
 			"schema": {"type": "object", "properties": {
 				"code": {"type": "string", "description": "方法体 GDScript。用 return 交回结果, 例: var p = api.add(\"Node3D\", \"Enemy\", \"\", {}) 然后 return p"},
 				"dry_run": {"type": "boolean", "description": "true=只把将执行的操作记进 log, 不真正改场景。"},
@@ -54,7 +54,7 @@ static func _handle_run_batch(args: Dictionary) -> Dictionary:
 	var inst: Variant = gd.new()
 	if inst == null:
 		return MCPResult.err_internal("code 无法实例化", "改用 eval_code")
-	var out: Variant = inst.run(api, root, args)
+	var out: Variant = await _run_script(inst, api, root, args)
 	var payload := {
 		"dry_run": dry,
 		"applied": api.log.size(),
@@ -71,6 +71,22 @@ static func _handle_run_batch(args: Dictionary) -> Dictionary:
 				touched.append(p)
 		payload["verified"] = verify_scene(root, touched)
 	return MCPResult.ok_json(payload)
+
+
+## 跑用户脚本。脚本里 await 过东西时 run() 是协程, 而"调异步函数却没 await"会被引擎判成运行期错误并丢掉返回值 ——
+## 故统一放进 await_with_timeout 里驱动: 同步脚本立即返回, 异步脚本等待到上限为止。
+## 上限必须远小于客户端 30s 窗口, 否则连"还在跑"都交不出去。
+const BATCH_AWAIT_TIMEOUT_MS := 20000
+
+
+static func _run_script(inst: Variant, api: Variant, root: Node, args: Dictionary) -> Variant:
+	var box := {"done": false, "value": null}
+	await AsyncTool.await_with_timeout(func() -> void:
+		box["value"] = await inst.run(api, root, args)
+		box["done"] = true, BATCH_AWAIT_TIMEOUT_MS, "run_batch")
+	if bool(box["done"]):
+		return box["value"]
+	return {"error": "批处理超过 %d 秒仍在执行, 已放弃等待; 收敛查询范围或拆成多次调用" % (BATCH_AWAIT_TIMEOUT_MS / 1000)}
 
 
 ## 场景结构自检: 只报能确定的破损(重名兄弟 / 游离节点), 不假装验证了"能跑"。
@@ -112,7 +128,8 @@ class BatchApi extends RefCounted:
 		dry_run = dry
 		_caller = caller
 
-	## 在脚本内调一个只读工具, 拿回它的 structuredContent —— 用来"先查后改", 省掉一次往返。
+	## 在脚本内调一个工具(只读), 拿回它的 structuredContent —— 用来"先查后改", 省掉一次往返。
+	## 异步工具(get_logs/job_wait/run_tests 等)必须写成 `await api.tool(...)`, 否则拿到的是协程句柄。
 	## 只读白名单限制: 写操作请用本 API 的 add/set_props/... 以便记录 log 与撤销。
 	func tool(tool_name: String, args: Dictionary = {}) -> Variant:
 		if not MCPToolMeta.is_read_only(tool_name):
@@ -122,9 +139,12 @@ class BatchApi extends RefCounted:
 		calls += 1
 		if calls > MAX_CALLS:
 			return {"error": "api.tool 超过 %d 次上限, 收敛查询范围" % MAX_CALLS}
-		var res: Dictionary = _caller.call(tool_name, args)
-		if res.is_empty():
-			return {"error": "%s 无返回(可能是异步工具, 直接调用该工具)" % tool_name}
+		var res: Variant = _caller.call(tool_name, args)
+		# 调用器本身是协程(handler 里有 await) ⇒ 等它出结果, 让"跑测试→读日志"能在一次调用里完成。
+		if AsyncTool.is_coroutine(res):
+			res = await res
+		if not (res is Dictionary) or (res as Dictionary).is_empty():
+			return {"error": "%s 无返回(工具需要游戏进程或已超时)" % tool_name}
 		var sc: Variant = res.get("structuredContent", null)
 		if sc is Dictionary:
 			return sc
@@ -251,4 +271,7 @@ static func _plain(v: Variant) -> Variant:
 				d[str(k)] = _plain((v as Dictionary)[k])
 			return d
 		_:
+			# 忘了 await 的异步调用: 明说, 不要把它 stringify 成一行没有意义的对象地址。
+			if AsyncTool.is_coroutine(v):
+				return "[协程未 await] 该调用是异步的, 写法应为 await api.tool(...)"
 			return str(v)

@@ -24,9 +24,10 @@ const BUILTIN_TESTS := """# run_tests: 默认在独立子进程里跑
 ## 为什么还是 job
 
 全量测试可能跑几十秒到几分钟, 而 MCP 客户端有请求超时。所以:
-- `wait_sec`(0..25) 是"我愿意在这个调用里等多久"; 窗口内跑完 → 直接返回完整汇总;
-- 没跑完 → 返回 `{job_id, running: true, ...}`, 之后用 `job_wait(job_id)` 轮询 ——
-  它**固定等 28 秒**且不会重跑任务, 完成即带完整结果返回; 别用 sleep 循环去猜。
+- `wait_sec`(0..25) 是"我愿意在这个调用里等多久"; 窗口内跑完 → 直接返回完整汇总。
+  不传时: 客户端声明了 Tasks 扩展 → 0(立刻交 task); 否则 25(尽量等满 —— 少一轮往返比少等更值钱)。
+- 没跑完 → 返回 `{job_id, running: true, ...}`(声明 Tasks 的客户端收到 `resultType=task`),
+  之后用 `job_wait(job_id)` 或 `tasks/get(taskId)` 取结果 —— 都**不会重跑任务**; 别用 sleep 循环去猜。
 - `timeout_sec`(默认 1800, 0=不限)是**子进程**硬超时: 到点杀进程并判失败(附输出尾部), 不会拖住编辑器。
 - 进程内的运行器另有整轮硬超时 `dev_framework/test/hard_timeout_sec`(默认 1800, 0=不限): 到点不再启动新方法,
   余下的记进 `not_run`(**未执行, 不算失败**)并以 `aborted=true` 收尾。它不再复用 job 的判死常量。
@@ -69,6 +70,10 @@ const BUILTIN_SIM := """# UI 自动化: ref 语义与三类注入路径
 
 `get_interactables` 返回的 `ref`(e1/e2...)是**服务端解析的实时位置**, 不是坐标快照。
 界面在查询后有动画/位移, 用 ref 点击仍然命中; 若报"未知 ref", 说明界面已变, 重新查一次。
+
+清单一次最多给 `max_nodes` 条, 超出时 `truncated=true` 且带 `next_offset` —— 接着传 `offset=next_offset` 翻页,
+ref 按**本页**重新编号。`depth_capped=true` 是遍历深度没走完(调大 `max_depth` 或缩小 `space`/`filter`),
+与 `truncated` 是两件事: 两者同时为 true 时面板看着空, 其实内容在上限之外。
 
 ## 三条注入路径(工具替你选, 但知道差别才不会误判)
 
@@ -140,7 +145,7 @@ const BUILTIN_MULTI := """# 多个调用方同时操作一个项目
 1. 先 `whoami` 确认身份: `actor` 是不是 shared? 是就显式传 `actor` 或改用 token。
 2. 启动长任务后**存下 `job_token`**; 取消时带上。启动游戏后存下 `game_token`, 停止时带上。
 3. 读-改-写一律带 `if_match`; 收到 `conflict` 就重新读, **不要**用同一 hash 盲重试。
-4. 长任务用 `wait_sec=0~5` 拿 `job_id` 再 `job_wait`; 要排队就 `queue=true`。
+4. 长任务先拿 `job_id`/`taskId`, 再 `job_wait`/`tasks/get` 取结果; 要排队就 `queue=true`。别自己 sleep 轮询。
 5. 场景类写操作带 `scene`; 保存带 `path`。
 6. 边改边测: 先 `save_scene`(子进程读磁盘), 别在全量测试里用 `in_process=true` 去碰别人的编辑器状态。
 
@@ -277,21 +282,41 @@ const BUILTIN_CONV := """# 本 MCP 服务器的工具契约约定
 
 ## 多实例路由
 
-每个工具都有可选 `instance`(实例 id / 唯一前缀 / 端口号), 省略则落到本实例
-设的默认目标、没设过就作用于本实例。**目标不在线时报错而不是就地执行**。
-详见 resources: devframework://docs/instances。
+每个工具都有可选 `instance`(实例 id / 唯一前缀 / 端口号), **省略时只在本机仅有一个实例的前提下就地执行**。
+**目标不在线时报错而不是就地执行**。详见 resources: devframework://docs/instances。
 
 ## 注解语义
 
 - `readOnlyHint`: 不改任何状态(纯观测)。
 - `destructiveHint`: 改动不可轻易撤销/不可重建(删文件、删节点、启动进程)。
   未登记的写工具**默认按破坏性处理**, 由客户端决定要不要弹确认。
-- `idempotentHint`: 重复调用结果等价(重放安全)。
+- 只发这两位: `idempotentHint` 与 readOnlyHint 完全重合、`openWorldHint` 恒 false, 发出来只是占字节。
 
 ## 长任务
 
-可能超过客户端超时的动作(构建、全量测试)返回 `{job_id, running: true}`, 用 `job_wait` 轮询,
-`job_cancel` 取消。job 状态在启动它的进程里, 进程重启即消失。
+超过客户端窗口的动作(构建、全量测试、导出)有两种收尾方式:
+
+- 客户端在 `_meta.clientCapabilities.extensions` 里声明了 `io.modelcontextprotocol/tasks`:
+  `tools/call` 直接回 `resultType=task` + `taskId`, 用 `tasks/get` 取状态, 终态时 `result` 里带完整结果;
+  `tasks/cancel` 协作式取消。**模型不必为每次轮询付一轮上下文** —— 宿主自己轮询。
+- 没声明: 回 `{job_id, running: true}`, 用 `job_wait` 轮询、`job_cancel` 取消。
+  `job_wait` 固定等 28 秒(客户端窗口 30 秒, 等满才不浪费往返)。
+
+两种情况下 job 状态都在**启动它的进程**里, 进程重启即消失。
+
+## 上下文预算: 工具面既是 API, 也是每轮都付的钱
+
+工具的 `description` 与 `inputSchema` 随 tools/list 进入模型上下文, **每轮重复计费**; 工具结果的每个字段同理。
+故本服务器的工具面遵守:
+
+- 描述只写"做什么 + 什么时候用 + 影响正确性的约束"(必填、枚举语义、续读字段名、会静默失败的警告)。
+  设计理由、取舍、历史、内部实现名写进 `devframework://docs/*`, 描述里按 uri 引用即可 —— 描述 ≤ 80 字符, 参数说明 ≤ 30 字符。
+- 不给描述加粗、不写"非常重要/强烈建议"; 参数说明只写语义, 不复述类型(类型在 schema 里)。
+- 新增工具前先问: 现有工具加一个参数能不能覆盖? 能就不新增。往 core 加一个, 就要从 core 拿掉一个。
+- 结果: 大列表用列式表(columns/rows/const), 长文本给游标(since/next/next_char_offset),
+  明细默认不带源码行/全文, 要明细由参数换; 超阈值必须有续读入口 —— 只截断等于让调用方重跑一次。
+- 常驻 schema 是硬指标: core 的 `schema_bytes` 只许降不许升(见 `whoami` 的 `registry.schema_bytes`)。
+- 长任务的默认等待窗口按客户端能力选(`server.request_supports_tasks()`), 不要写死一个秒数。
 """
 
 
@@ -312,11 +337,9 @@ const BUILTIN_INSTANCES := """# 多实例路由: instance 参数到底怎么填
 
 ## 省略时的行为
 
-- 多实例并存且未指定 instance 时报错(避免静默改错项目);
-- 没设过默认目标 → **本实例**(也就是 Hub 自己所在的编辑器)。
-
-默认目标存在但**此刻离线** → 直接报错, **不会**悄悄就地执行。理由: 宁可这次失败,
-也不要改错项目。错误正文里会给出恢复动作(看看 list_instances / 重设默认目标)。
+- 本机只有一个实例 → 就地执行;
+- 多实例并存且未指定 instance → 报错(避免静默改错项目), 错误里给出可用清单与恢复动作。
+  目标就是本实例时显式传 `instance=<本实例 uid>`。
 
 ## 歧义
 
@@ -340,14 +363,21 @@ const BUILTIN_PROTOCOL := """# 本服务器的能力面
 
 ## 工具面: 默认只列 core, 其余按需发现
 
-tools/list 默认只给 13 个 core 工具(读写文件、场景树/节点、apply_scene_edits、save、
-get_logs、search_symbols、get_project_info、whoami、search_tools、set_toolsets、run_batch)。
+tools/list 默认只给 15 个 core 工具(读写文件、场景树/节点、apply_scene_edits、save、
+get_logs、search_symbols、get_project_info、whoami、search_tools、set_toolsets、run_batch、changes_since、session_digest)。
 其余工具按域分在 scene / live / verify / assets / project, **默认不列出来**:
 
 - 要**调用**某个工具: search_tools(query="关键词") 拿到名字就能直接 call —— 隐藏不等于禁用;
+  brief 里带参数签名(`*` = 必填), 一般搜一次就能直接调, 不必再取 full。
 - 要让它们**出现在清单里**: set_toolsets("scene,live"), 服务器立即推 tools/list_changed。
 
-为什么这么做: 全量清单每次对话都要占用约 2 万 token 的 schema 税, 而日常只用到其中十来个。
+为什么这么做: core 这 15 个约占 4.8k token, 全量 58 个约 16k —— 日常只用到其中十来个, 全量摊在每轮上下文里不划算。
+
+## Tasks 扩展
+
+服务器实现 `io.modelcontextprotocol/tasks`(2026-07-28): 长任务可回 `resultType=task`,
+客户端用 `tasks/get` / `tasks/cancel`, 也可用 `subscriptions/listen(taskIds=[...])` 收 `notifications/tasks`。
+不声明的客户端照旧拿 `job_id` + `job_wait` —— 两条路并行, 谁都不用改。
 
 ## 结果裁剪: 三个通用参数
 
@@ -358,7 +388,8 @@ get_logs、search_symbols、get_project_info、whoami、search_tools、set_tools
 
 `run_batch(code)` 跑一段 GDScript, 一次完成"建 5 个节点 + 设 8 个属性 + 连 3 根信号",
 中间结果留在进程里不进上下文。可用 `api`(find/add/set_props/props/remove_node/connect_node/path_of)、
-`root`、`args`; `dry_run=true` 只记录不改场景。要可撤销的单步编辑仍用 apply_scene_edits。
+`root`、`args`; 只读工具走 `api.tool(名, 参数)`, 异步的要写 `await api.tool(...)`。
+`dry_run=true` 只记录不改场景。要可撤销的单步编辑仍用 apply_scene_edits。
 
 ## 其余取值方式
 
@@ -367,12 +398,11 @@ get_logs、search_symbols、get_project_info、whoami、search_tools、set_tools
 | prompts/get | 整段工作流(首次接入、诊断崩溃、跑测试、复查改动) |
 | resources/read | 本目录下的长文(本文、约定、测试、多实例、UI 自动化) |
 | skills/list | 同一批文档的 skill 视图, 供支持 skills 扩展的宿主按需加载 |
-| subscriptions/listen | 订阅 tools/list 变更推送, 清单变了立即知道 |
+| subscriptions/listen | 订阅 tools/list 变更(notifications)与 taskIds 完成推送(notifications/tasks) |
 
-## 长任务
+## 重活为什么在子进程
 
-run_tests / export_build 这类返回 job_id, 用 job_wait 轮询、job_cancel 取消; 这是唯一的长任务面。
-重活都走 headless 子进程(导出、测试), MCP 只负责发号与收集结果 —— 进程隔离、退出码、可进流水线。
+导出、测试都走 headless 子进程, MCP 只负责发号与收集结果 —— 进程隔离、退出码、可进流水线。
 
 ## 刷新与新鲜度
 
@@ -532,7 +562,7 @@ static func register_builtin() -> void:
 		{
 			"uri": "devframework://docs/run_tests",
 			"name": "run_tests: 子进程隔离 + job 模型",
-			"description": "默认 headless 子进程(in_process 才原地跑)、wait_sec/timeout_sec、job_wait 固定 28 秒、取消会杀子进程",
+			"description": "headless 子进程(in_process 才原地跑)、wait_sec 默认值、tasks 与 job_wait 两条取结果路径、取消会杀子进程",
 			"content": BUILTIN_TESTS,
 		},
 		{
@@ -556,19 +586,19 @@ static func register_builtin() -> void:
 		{
 			"uri": "devframework://docs/conventions",
 			"name": "本 MCP 服务器的工具契约约定",
-			"description": "命名、错误分类 error_category、instance 路由、job 模型、只读/破坏性标注",
+			"description": "命名、错误分类 error_category、instance 路由、job 模型、上下文预算(描述/结果/schema 只许降)、只读与破坏性标注",
 			"content": BUILTIN_CONV,
 		},
 		{
 			"uri": "devframework://docs/instances",
 			"name": "多实例: instance 参数怎么填、省略时打给谁、离线为何报错",
-			"description": "实例 id / 前缀 / 端口三选一, 默认目标与歧义判定",
+			"description": "实例 id / 前缀 / 端口三选一; 单实例就地执行、多实例必须显式传; 歧义与不存在的区分",
 			"content": BUILTIN_INSTANCES,
 		},
 		{
 			"uri": "devframework://docs/protocol",
 			"name": "本服务器对外暴露的 MCP 能力面",
-			"description": "协议版本、prompts、skills、资源模板、工具集、订阅、长任务 —— 各自是什么、什么时候用",
+			"description": "协议版本、prompts、skills、资源模板、工具集、订阅、Tasks 扩展 —— 各自是什么、什么时候用",
 			"content": BUILTIN_PROTOCOL,
 		},
 	])

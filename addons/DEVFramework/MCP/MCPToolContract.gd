@@ -16,7 +16,7 @@ static func process_arg(desc: String = "") -> Dictionary:
 	return {
 		"type": "string",
 		"enum": PROCESS,
-		"description": desc if not desc.is_empty() else "在哪个进程执行: editor=编辑器进程; game=游戏进程(需游戏运行; 导出运行时=本进程)。必填。",
+		"description": desc if not desc.is_empty() else "进程: editor=编辑器; game=游戏(需在跑)。必填。",
 	}
 
 static func str_arg(desc: String) -> Dictionary:
@@ -29,16 +29,16 @@ static func no_arg() -> Dictionary:
 	return {"type": "object", "properties": {}}
 
 ## code 参数的默认文案, 集中在此以免转发层再抄一份。
-const _CODE_ARG_DEFAULT := "要执行的 GDScript 代码(方法体内容, 缩进由服务器自动处理)"
+const _CODE_ARG_DEFAULT := "GDScript 方法体(缩进自动处理)"
 
 static func code_arg(desc: String = "") -> Dictionary:
 	return str_arg(desc if not desc.is_empty() else _CODE_ARG_DEFAULT)
 
 static func code_timeout_arg() -> Dictionary:
-	return {"type": "integer", "description": "可选: 含await代码的等待上限毫秒, 默认 8000, 上限 15000"}
+	return {"type": "integer", "description": "含 await 时的等待上限毫秒(默认 8000, 上限 15000)"}
 
 static func dry_run_arg() -> Dictionary:
-	return {"type": "boolean", "description": "预演模式: true=只返回将要发生的改动(目标是否存在/大小/是否覆盖), **不做任何实际改动**, 默认 false"}
+	return {"type": "boolean", "description": "true=只预演, 返回将发生什么而不落改动。默认 false"}
 
 ## 单路径工具 schema(with_dry_run=true 时附带 dry_run)。
 static func file_path(path_desc: String, with_dry_run: bool = false) -> Dictionary:
@@ -51,10 +51,10 @@ static func file_path(path_desc: String, with_dry_run: bool = false) -> Dictiona
 static func read_file() -> Dictionary:
 	return {"type": "object", "properties": {
 		"path": str_arg(_FILE_PATH_DESC),
-		"probe": {"type": "boolean", "description": "只探测存在性, 不读取内容: 返回 exists/is_file/is_directory/size/content_hash。默认 false"},
-		"offset": {"type": "integer", "minimum": 0, "description": "起始字符下标, 默认 0。**单位是字符不是字节**, 与 next_char_offset 同单位"},
-		"limit": {"type": "integer", "minimum": 1, "description": "本次最多返回的字符数, 默认 0=不限(仍受全局输出上限约束)。被上限截断时按 next_char_offset 续读"},
-		"if_match": {"type": "string", "description": "上次返回的 content_hash。相同则该文件自那次读之后没变, 直接回 {unchanged:true} 不带正文(省 token); 不同则照常返回新内容"},
+		"probe": {"type": "boolean", "description": "true=只探存在性与大小/hash, 不读正文"},
+		"offset": {"type": "integer", "minimum": 0, "description": "起始字符下标(不是字节)。默认 0"},
+		"limit": {"type": "integer", "minimum": 1, "description": "本次最多返回的字符数, 默认 0=不限(仍受输出上限约束); 截断时按 next_char_offset 续读"},
+		"if_match": {"type": "string", "description": "上次的 content_hash: 相同则只回 {unchanged:true}(省 token), 不同则照常回正文"},
 	}, "required": ["path"]}
 
 ## 文件写入 schema(mode 决定覆盖还是追加, if_match 决定是否允许覆盖别人的改动)。
@@ -62,46 +62,46 @@ static func write_content() -> Dictionary:
 	return {"type": "object", "properties": {
 		"path": str_arg(_FILE_PATH_DESC),
 		"content": {"type": "string", "description": "要写入/追加的内容"},
-		"mode": {"type": "string", "enum": ["overwrite", "append"], "description": "写入模式, 默认 overwrite=整份覆盖(不可撤销); append=追加到末尾(目标不存在则创建)"},
-		"if_match": {"type": "string", "description": "乐观并发前置条件, 默认不加条件(整份覆盖, 后写者赢)。三种取值: ①上一次 read_file/write_file 返回的 content_hash —— 仅当文件当前哈希仍是它才写; ②\"*\" —— 仅当文件已存在; ③\"absent\" —— 仅当文件不存在(安全新建, 不会覆盖别人刚建的同名文件)。条件不满足时不写任何字节, 返回 error_category=conflict 与当前 content_hash。"},
+		"mode": {"type": "string", "enum": ["overwrite", "append"], "description": "默认 overwrite=整份覆盖(不可撤销); append=追加"},
+		"if_match": {"type": "string", "description": "前置条件: 上次的 content_hash / \"*\"=须存在 / \"absent\"=须不存在。不满足则零写入并回 conflict(带 current_hash)"},
 		"dry_run": dry_run_arg(),
 	}, "required": ["path", "content"]}
 
 ## 调用方标识(可选)。默认由服务器从 _meta 里的 clientInfo 推导, 客户端没自报时统一为 shared;
 ## 那种情况下显式传它才能让"谁的 job / 谁能取消"成立。
 static func actor_arg() -> Dictionary:
-	return {"type": "string", "description": "可选: 你的调用方标识。默认取请求 _meta 里的 clientInfo(未自报时为 shared)。多子代理共用一个实例时强烈建议每个代理传自己的名字 —— 长任务的归属与取消校验都靠它。"}
+	return {"type": "string", "description": "调用方标识; 默认取 clientInfo, 未自报为 shared。多代理共用实例时显式传"}
 
 
 ## eval_code 的完整 schema: 唯一一个内联 schema, 与其它工具共用同一套字段工厂 —— 放在这里而不是注册处, 免得两处风格漂移。
 static func eval_code_schema() -> Dictionary:
 	return {"type": "object", "properties": {
-		"process": {"type": "string", "enum": ["editor", "game"], "description": "在哪个进程执行: editor=编辑器进程; game=游戏进程(需游戏运行; 导出运行时=本进程)。必填。"},
+		"process": process_arg(),
 		"code": code_arg(),
 		"timeout_ms": code_timeout_arg(),
-		"auto_resume": {"type": "boolean", "description": "仅 process=game 有意义: 游戏断点暂停时先 control_game(action=continue) 再执行(默认 false)。"},
-		"allow_stale": {"type": "boolean", "description": "跳过脚本新鲜度闸门, 允许在 磁盘已改、进程仍是旧代码 时执行。仅供只读排查; 写操作不要用。默认 false。"},
+		"auto_resume": {"type": "boolean", "description": "仅 process=game: 断点暂停时先 continue 再执行。默认 false"},
+		"allow_stale": {"type": "boolean", "description": "跳过新旧代码闸门(仅供只读排查, 写操作别用)。默认 false"},
 	}, "required": ["process"]}
 
 
 ## 一次性凭据(启动任务/游戏时返回): 身份不可验证(shared)时它是"这东西是我起的"的唯一证明, 且比 actor 更可信 —— 不依赖客户端是否自报 clientInfo。
 static func token_arg(what: String) -> Dictionary:
-	return {"type": "string", "description": "可选但建议: %s 时返回的一次性凭据。带上它就能在不依赖 actor 的情况下证明归属; 传错会被直接拒绝。"}
+	return {"type": "string", "description": "%s 返回的一次性凭据; 带上即可证明归属, 传错会被拒" % what}
 
 
 ## 强制覆盖前置校验(默认 false)。逃生口: 只在调用方**确认过要覆盖别人改动**时才能用。
 static func force_arg(what: String) -> Dictionary:
-	return {"type": "boolean", "description": "默认 false。%s时才跳过前置校验 —— 用完这份数据就再也找不回来, 只有确认要覆盖对方改动时才传。" % what}
+	return {"type": "boolean", "description": "默认 false。%s时才跳过前置校验; 确认要覆盖对方改动再用" % what}
 
 
 ## 共享文件(project.godot 等)的 if_match: 与 write_file 同一套三形态(hash / "*" / "absent")。
 static func if_match_arg(target: String) -> Dictionary:
-	return {"type": "string", "description": "可选前置条件(乐观并发): %s 当前的 content_hash / \"*\" 要求存在 / \"absent\" 要求不存在。不满足时**不做任何写入**并返回 error_category=conflict 与当前 hash。" % target}
+	return {"type": "string", "description": "前置条件: %s 的 content_hash / \"*\"=须存在 / \"absent\"=须不存在; 不满足则零写入并回 conflict" % target}
 
 
 ## 场景游标前置条件(可选)。与 node_path() 并列而不是塞进它: 只读工具不需要它。
 static func scene_expect() -> Dictionary:
-	return {"type": "string", "description": "可选前置条件: 你以为当前编辑的是哪个场景(res:// 路径)。与编辑器实际场景不一致时**不做任何改动**并返回 error_category=conflict(带 scene_current)。多调用方共用一个编辑器时用它防「我 open_scene 之后被别人的一次 open_scene 切走」。"}
+	return {"type": "string", "description": "前提: 你以为的当前场景(res://); 不符则零改动并回 conflict(带 scene_current)"}
 
 
 ## 场景内节点路径参数(读/写/调方法/删节点共用)。
@@ -123,19 +123,19 @@ static func clear_logs() -> Dictionary:
 static func logs(default_max: String, unit: String, extra: Dictionary = {}) -> Dictionary:
 	var props := extra.duplicate(true)
 	props["max"] = {"type": "integer", "minimum": 1, "description": "最多条数(合并后), 默认 %s" % default_max}
-	props["since"] = {"type": "integer", "description": "增量游标(上次返回的 next), 只返回此位置之后的%s, 默认 0=全量" % unit}
-	props["contains"] = {"type": "string", "description": "按 message 子串过滤(大小写敏感), 只返回含该子串的条目。缓冲动辄上百条, 没有它就只能全量拉取再人眼扫。过滤先于 max 截断, 故语义是'全部%s中匹配的, 最多 max 条'" % unit}
-	props["merge"] = {"type": "boolean", "description": "是否合并连续重复%s, 默认 true" % unit}
+	props["since"] = {"type": "integer", "description": "游标(上次的 next): 只回此位置之后的%s; 默认 0=全量" % unit}
+	props["contains"] = {"type": "string", "description": "按 message 子串过滤(区分大小写); 过滤先于 max 截断"}
+	props["merge"] = {"type": "boolean", "description": "合并连续重复%s, 默认 true" % unit}
 	return {"type": "object", "properties": props}
 
 ## ======= 输入模拟工具(editor 代理版与 runtime 原生版共用同一份 schema) =======
 
 static func simulate_click() -> Dictionary:
 	return {"type": "object", "properties": {
-		"ref": {"type": "string", "description": "get_interactables 返回的元素引用(如 e3)。**优先用这个**: 2D 元素由服务端解析成实时位置(无需自己算坐标, 界面动过也不会点偏); 3D 元素(space=3d)则由工具在物体自身上激活, 不需要坐标"},
-		"x": {"type": "integer", "description": "点击位置 X(窗口坐标); 仅在拿不到 ref 时用"},
-		"y": {"type": "integer", "description": "点击位置 Y(窗口坐标); 仅在拿不到 ref 时用"},
-		"space": {"type": "string", "enum": ["window", "viewport"], "description": "x/y 所属坐标系, 默认 window。传 viewport 时服务端按 content_scale 自动换算。子视口(space=subviewport, 贴在 3D 显示器/平板上的 UI)不在此列 —— 它只能靠 ref 点, 传 x/y 怎么算都打不中"},
+		"ref": {"type": "string", "description": "元素引用(如 e3), 优先于 x/y: 2D 由服务端解析实时位置; 3D 在物体自身激活"},
+		"x": {"type": "integer", "description": "X(窗口坐标); 无 ref 时用"},
+		"y": {"type": "integer", "description": "Y(窗口坐标); 无 ref 时用"},
+		"space": {"type": "string", "enum": ["window", "viewport"], "description": "x/y 的坐标系, 默认 window; viewport 按 content_scale 换算。子视口 UI 只能靠 ref"},
 	}}
 
 static func simulate_drag() -> Dictionary:
@@ -155,20 +155,20 @@ static func simulate_key() -> Dictionary:
 ## 文本输入走控件的 insert_text_at_caret, 不逐字符注入按键: 后者要处理 IME、修饰键、
 static func simulate_text() -> Dictionary:
 	return {"type": "object", "properties": {
-		"text": {"type": "string", "description": "要输入的文本(支持中文等任意字符)"},
-		"ref": {"type": "string", "description": "目标输入控件的 ref(get_interactables 返回, 如 e3)。优先用这个"},
-		"path": {"type": "string", "description": "或直接给节点路径(/root/... 或相对游戏场景根); 与 ref 二选一, ref 优先"},
-		"submit": {"type": "boolean", "description": "输入后是否发一次回车(LineEdit 会触发 text_submitted), 默认 false"},
-		"replace": {"type": "boolean", "description": "true=先清空控件现有内容, 默认 true(false=在光标处插入)"},
+		"text": {"type": "string", "description": "要输入的文本"},
+		"ref": {"type": "string", "description": "目标控件的 ref, 优先于 path"},
+		"path": {"type": "string", "description": "节点路径(/root/... 或相对游戏场景根); 与 ref 二选一"},
+		"submit": {"type": "boolean", "description": "输入后发一次回车(触发 text_submitted), 默认 false"},
+		"replace": {"type": "boolean", "description": "true=先清空再输入(默认); false=光标处插入"},
 	}, "required": ["text"]}
 
 ## 滚轮: 容器/列表滚动只能靠 WHEEL_UP/DOWN, 键盘翻页并不等价。
 static func simulate_scroll() -> Dictionary:
 	return {"type": "object", "properties": {
-		"amount": {"type": "integer", "description": "滚动格数, 正数=向下(WHEEL_DOWN), 负数=向上。默认 1"},
-		"ref": {"type": "string", "description": "滚轮事件的目标控件 ref; 省略则用 x/y(或视口中心)"},
-		"x": {"type": "integer", "description": "滚轮位置 X(窗口坐标), 仅在无 ref 时用"},
-		"y": {"type": "integer", "description": "滚轮位置 Y(窗口坐标), 仅在无 ref 时用"},
+		"amount": {"type": "integer", "description": "格数, 正=向下, 负=向上。默认 1"},
+		"ref": {"type": "string", "description": "目标控件 ref; 省略则用 x/y 或视口中心"},
+		"x": {"type": "integer", "description": "X(窗口坐标); 无 ref 时用"},
+		"y": {"type": "integer", "description": "Y(窗口坐标); 无 ref 时用"},
 	}}
 
 ## ======= 入参校验(MCP 规范要求对所有工具入参做校验) =======

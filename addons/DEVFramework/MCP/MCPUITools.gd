@@ -19,14 +19,15 @@ const _INTERACTIVE_CLASSES := ["LineEdit", "TextEdit", "Slider", "HSlider", "VSl
 static func schema() -> Dictionary:
 	return {"type": "object", "properties": {
 		"filter": {"type": "string", "enum": ["interactive", "text", "all"],
-			"description": "interactive=只返回可交互元素(默认, 最省 token); text=只返回带文字的; all=全部可见元素"},
+			"description": "interactive(默认)/text/all"},
 		"space": {"type": "string", "enum": ["all", "window", "subviewport", "3d"],
-			"description": "取哪一类: all=全部(默认); window=主视口 UI; subviewport=子视口 UI; 3d=3D 可交互物体。3D 物体可能比 UI 还多, 要专门点 3D 就用它取子集, 比在默认清单里翻更省"},
+			"description": "all(默认)/window/subviewport/3d"},
 		"text_contains": {"type": "string", "description": "按可见文本子串过滤(忽略大小写); 空=不过滤"},
-		"class_filter": {"type": "string", "description": "按类名子串过滤(如 Button); 对 3D 元素额外匹配脚本名(如 ButtonView3D)。注意 2D 只匹配引擎类名(get_class), **不匹配节点名** —— 用节点名会返回空, 要按名字找请用 text_contains 或直接看返回里的 name; 空=不过滤"},
-		"max_nodes": {"type": "integer", "description": "返回条数上限, 默认 60, 上限 200"},
-		"max_depth": {"type": "integer", "description": "遍历深度上限, 默认 24, 上限 32。UI 层级深的项目给小了只能看到空壳容器; 响应里 depth_capped=true 就是撞上了上限"},
-		"include_hidden": {"type": "boolean", "description": "默认 false。开启后把**看不见(或尺寸为 0)的控件**列进 hidden_elements —— 界面看着空、清单里却有一堆节点时用它对照, 判断是'真没这个控件'还是'控件在但没显示'"},
+		"class_filter": {"type": "string", "description": "类名子串; 2D 不匹配节点名"},
+		"max_nodes": {"type": "integer", "description": "本页条数, 默认 60, 上限 200"},
+		"offset": {"type": "integer", "description": "跳过前 N 条(翻页用), 默认 0"},
+		"max_depth": {"type": "integer", "description": "深度上限, 默认 24, 上限 32"},
+		"include_hidden": {"type": "boolean", "description": "true=额外列出不可见控件"},
 	}}
 
 static func _handle_get_interactables(args: Dictionary) -> Dictionary:
@@ -38,6 +39,7 @@ static func _handle_get_interactables(args: Dictionary) -> Dictionary:
 	var text_contains := VariantTool.get_string(args, "text_contains").strip_edges().to_lower()
 	var class_filter := VariantTool.get_string(args, "class_filter").strip_edges().to_lower()
 	var max_nodes: int = clampi(VariantTool.get_int(args, "max_nodes", 60), 1, 200)
+	var offset: int = maxi(VariantTool.get_int(args, "offset", 0), 0)
 	var max_depth: int = clampi(VariantTool.get_int(args, "max_depth", 24), 1, 32)
 
 	# capped 必须单独报出来: 否则"面板真是空的"与"内容在深度上限之外"返回的清单长得一模一样
@@ -94,17 +96,18 @@ static func _handle_get_interactables(args: Dictionary) -> Dictionary:
 	# 可交互的排前面, 其余按屏幕位置自上而下、同排自左而右 —— 与人读界面的顺序一致。
 	items.sort_custom(_sort_items)
 
-	var truncated := items.size() > max_nodes
-	if truncated:
-		items.resize(max_nodes)
+	# 翻页: 超出一页时给 next_offset, 调用方接着翻即可 —— 只截断不给续读入口等于让人重跑一次。
+	var total_matched := items.size()
+	var page: Array = items.slice(offset, offset + max_nodes)
+	var truncated := offset + page.size() < total_matched
 
 	var vp_size := loop.root.get_visible_rect().size
 	var scale := window_scale()
 	_ref_paths.clear()
 	var elements: Array = []
 	var count_3d := 0
-	for i in items.size():
-		var it: Dictionary = items[i]
+	for i in page.size():
+		var it: Dictionary = page[i]
 		var node := it["node"] as Node
 		var path := String(node.get_path())
 		var ref := "e%d" % (i + 1)
@@ -148,6 +151,8 @@ static func _handle_get_interactables(args: Dictionary) -> Dictionary:
 	var win := Vector2(DisplayServer.window_get_size())
 	var payload := {
 		"count": elements.size(),
+		"total": total_matched,
+		"offset": offset,
 		"count_3d": count_3d,
 		"count_3d_total": total_3d,
 		"truncated": truncated,
@@ -157,8 +162,10 @@ static func _handle_get_interactables(args: Dictionary) -> Dictionary:
 		"window_size": {"x": win.x, "y": win.y},
 		"content_scale": {"x": scale.x, "y": scale.y},
 		"elements": elements,
-		"hint": "用 simulate_click(ref=...) 直接点, 坐标换算与 3D 激活都由工具做, 你不必自己算。space=window 的元素两套矩形都给了; space=subviewport 的元素在子视口内(UI 渲染在 SubViewport 里时), 只给子视口坐标, 点击会被直接投递进那个子视口; space=3d 是 3D 物体(按钮/道具等), 刻意不给坐标——投影点会随相机漂移, 点击由工具在物体自身上激活。3D 元素排在 2D 之后, 若 count_3d < count_3d_total 说明被 max_nodes 截掉了, 用 space=3d 单独查。truncated=true 是被 max_nodes 截断(调大或缩小 space 缩小范围); depth_capped=true 是遍历没走完(调大 max_depth, 或用 space/filter 缩小范围)——两者都true 时面板可能看着空, 其实内容在上限之外, 别急着当项目 bug 查。ref 仅在本次清单内有效, 界面变化后重新查询。",
+		"hint": "点它用 simulate_click(ref=...); ref 仅本次清单内有效。含义/坐标系/3D 为何不给坐标见 devframework://docs/simulate_ui。",
 	}
+	if truncated:
+		payload["next_offset"] = offset + elements.size()
 	if want_hidden:
 		# 只报"在树里但不可见"的那一层: 这是"面板是空的"与"控件没显示"唯一能区分开的地方。
 		var hidden_items: Array = []

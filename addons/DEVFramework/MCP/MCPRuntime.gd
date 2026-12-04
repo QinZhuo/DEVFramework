@@ -103,7 +103,7 @@ func _run_tests_child(args: Dictionary) -> Dictionary:
 		inline = script
 		selector = ""
 	var timeout_sec := clampf(VariantTool.get_float(args, "timeout_sec", 1800.0), 0.0, 86400.0)
-	var wait_sec := clampf(VariantTool.get_float(args, "wait_sec", 5.0), 0.0, 25.0)
+	var wait_sec := clampf(VariantTool.get_float(args, "wait_sec", _default_wait_sec()), 0.0, 25.0)
 	return await _run_as_job("run_tests:child:%s" % script.substr(0, 40),
 		func() -> Dictionary: return await _run_tests_child_sync(selector, inline, false, timeout_sec),
 		int(wait_sec * 1000.0), _queue_wait_ms(args), _owner(args))
@@ -162,6 +162,12 @@ func _child_failure_summary(tr: Variant, script: String, out: Dictionary) -> Dic
 
 
 ## 启动测试并等一个窗口: 窗口内跑完直接给结果, 超窗返回 job 凭据交给客户端轮询(返回体里有 job_id 且 running 时才需 job_wait)。
+## 默认阻塞窗口。支持 Tasks 的客户端要 0: 立刻交 task, 宿主自己 tasks/get, 模型一轮都不必再花;
+## 不支持的客户端要等满 25s: 每次往返都要重发整个上下文, 少一轮远比少等值钱(28s 那档留给 job_wait 用满窗口)。
+func _default_wait_sec() -> float:
+	return 0.0 if server.request_supports_tasks() else 25.0
+
+
 func _run_tests_start(args: Dictionary, mode: String) -> Dictionary:
 	var tr: Variant = _load_optional(TEST_RUNNER_PATH)
 	if tr == null:
@@ -175,7 +181,7 @@ func _run_tests_start(args: Dictionary, mode: String) -> Dictionary:
 		if pre != "":
 			return server._err_validation("内联测试代码预检未通过:\n%s" % pre,
 				"修正内联测试源码后重试; 或改成文件放到 %s 下再用 script 路径跑" % str(tr.TESTS_DIR))
-	var wait_sec := clampf(VariantTool.get_float(args, "wait_sec", 5.0), 0.0, 25.0)
+	var wait_sec := clampf(VariantTool.get_float(args, "wait_sec", _default_wait_sec()), 0.0, 25.0)
 	return await _run_as_job("run_tests:%s" % script,
 		func() -> Dictionary: return await tr.run_all(script, mode, server._logger),
 		int(wait_sec * 1000.0), _queue_wait_ms(args), _owner(args))
@@ -814,7 +820,7 @@ func call_export_build_local(args: Dictionary) -> Dictionary:
 	var out_path := VariantTool.get_string(args, "output_path").strip_edges()
 	var debug_build := bool(args.get("debug", false))
 	var timeout_sec := clampf(VariantTool.get_float(args, "timeout_sec", 1800.0), 0.0, 86400.0)
-	var wait_sec := clampf(VariantTool.get_float(args, "wait_sec", 5.0), 0.0, 25.0)
+	var wait_sec := clampf(VariantTool.get_float(args, "wait_sec", _default_wait_sec()), 0.0, 25.0)
 	return await _run_as_job("export_build:%s" % preset,
 		func() -> Dictionary: return await _export_sync(preset, out_path, debug_build, timeout_sec),
 		int(wait_sec * 1000.0), _queue_wait_ms(args), _owner(args))

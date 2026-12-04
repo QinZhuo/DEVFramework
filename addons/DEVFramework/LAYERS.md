@@ -104,4 +104,5 @@
 - 域装配走 `_mod("MCPResult")` → `_script_from_disk(MCP_DIR + name + ".gd")`：读磁盘源码、`GDScript.new()` 重编译成新对象，所以改完框架代码 `refresh_tools` 就能生效。
 - 换成全局 `class_name` 在这里做不到：动态副本与已注册全局类重名，`reload()` 直接 `ERR_PARSE_ERROR (43)`（`Class "X" hides a global script class`）。域脚本的身份 = 路径 + 文件名，域间引用用 `const X := preload(...)`。
 - **叶子不随域换代**：重编译域只换域自身代码，域内 preload 仍绑定缓存里的叶子对象。故 `refresh_tools` 用 `stale_leaves` 回报"磁盘已改但当前仍是旧版"的叶子；改名/移位域文件必须 `restart_editor`。用法见顶层 [Readme.md](Readme.md)「7.2」。
+- **往叶子（如 `MCPToolContract`）加新函数要当心**：域重编译后仍会去调旧叶子，缺函数会在 `register()` 里抛运行期错误，于是**整个域的工具一起消失**（`refresh_tools` 会回 audit=fail + 一堆"含未注册的工具名"）。新函数要么等 `restart_editor` 生效，要么在域脚本里就地写。
 - 域外没有这条约束：其余模块照常用 `class_name`。插件禁用/启用（`EditorInterface.set_plugin_enabled`）能重扫新增全局类，但会掐断 MCP 自己的连接，只用于"改了 `MCPDevServer.gd` 本身"时替代 `restart_editor`。

@@ -10,9 +10,9 @@ const MCPResult := preload("res://addons/DEVFramework/MCP/MCPResult.gd")
 ## 实例管理工具名: 它们**不**注入 instance 参数, 也不参与转发 —— 本身就在操作"实例"这个维度, 必须在收到请求的进程上执行。
 const HUB_TOOLS := ["list_instances", "list_toolsets", "set_toolsets"]
 
-## 注入进每个工具 schema 的 instance 参数说明。**这段文字会在每个工具里各存一份**, 故只留"怎么填"一行;
-## 完整规则(歧义判定/默认目标/离线时为何拒执行)见 resources: devframework://docs/instances。
-const INSTANCE_ARG_DESC := "目标编辑器实例: 实例 id / 唯一前缀 / 端口号; 省略则用默认目标(未设置=本实例)。不确定时先 list_instances。"
+## 注入进每个工具 schema 的 instance 参数说明。**这段文字会在每个工具里各存一份**, 故只留"怎么填";
+## 完整规则(歧义判定/离线时为何拒执行)见 resources: devframework://docs/instances。
+const INSTANCE_ARG_DESC := "目标实例(uid/唯一前缀/端口); 省略=本实例。不确定先 list_instances。"
 
 ## MCPDevServer（Variant: 跨编译代次不信任类型标注）
 var server = null
@@ -52,7 +52,7 @@ func resolve_route(tool_name: String, args: Dictionary) -> Dictionary:
 				}
 			return {
 				"error": "找不到实例 '%s'。当前可用实例:\n%s" % [raw, hub.describe()],
-				"recovery": "先调 list_instances 查看可用实例(uid / 唯一前缀 / 端口号), 再把 instance 换成清单里的值; 或省略 instance 用默认目标。",
+				"recovery": "先调 list_instances 查看可用实例(uid / 唯一前缀 / 端口号), 再把 instance 换成清单里的值; 本机只有这一个实例时可以省略。",
 			}
 		return _route_of(hit, "instance=%s" % raw)
 	# 没传 instance: 只有"本机只有一个实例"时才就地执行。
@@ -136,8 +136,8 @@ func forward(req: Dictionary, req_id: Variant, _tool_name: String, route: Dictio
 	return resp
 
 
-## 给工具结果盖上"本次在哪个项目执行"的章(`_meta.target` + 正文末尾一行)。
-func stamp(result: Dictionary, iid: String, ppath: String, role: String) -> Dictionary:
+## 给工具结果盖上"本次在哪个项目执行"的章(`_meta.target` 恒发; 正文那行仅在 with_text 为真时加)。
+func stamp(result: Dictionary, iid: String, ppath: String, role: String, with_text := true) -> Dictionary:
 	if iid.is_empty():
 		return result
 	var meta: Variant = result.get("_meta", null)
@@ -147,6 +147,8 @@ func stamp(result: Dictionary, iid: String, ppath: String, role: String) -> Dict
 		return result
 	(meta as Dictionary)["target"] = {"instance_id": iid, "project_path": ppath, "role": role}
 	result["_meta"] = meta
+	if not with_text:
+		return result
 	var content: Variant = result.get("content", null)
 	if content is Array and not (content as Array).is_empty():
 		var last: Variant = (content as Array)[(content as Array).size() - 1]
@@ -174,7 +176,7 @@ func _stamp_forwarded(resp: Dictionary, route: Dictionary) -> void:
 	stamp(result, iid, ppath, "remote")
 
 
-## list_instances: 实例清单 + 当前默认目标。
+## list_instances: 实例清单(含本实例)。
 func call_list_instances(_args: Dictionary) -> Dictionary:
 	var hub = server._hub
 	if hub == null:
