@@ -125,10 +125,54 @@ static func run(tree: SceneTree, selector: String, inline_source: String, game_m
 	var pid := OS.create_process(_launcher_program(launcher), _launcher_args(launcher), false)
 	if pid <= 0:
 		return {"started": false, "error": "OS.create_process 未能启动子进程(可执行文件: %s)" % OS.get_executable_path()}
+	var wait := await _wait(tree, pid, code_path, timeout_sec, cancel_check)
+	var report := _read_json(report_path)
+	return {
+		"started": true,
+		"exit_code": wait["exit_code"],
+		"timed_out": wait["timed_out"],
+		"cancelled": wait["cancelled"],
+		"elapsed_ms": wait["elapsed_ms"],
+		"report": report,
+		"log_tail": _tail(log_path),
+		"command": _describe(launcher),
+		"report_path": report_path,
+		"log_path": log_path,
+		"game_mode": game_mode,
+	}
+
+
+## 通用 CLI 出口: 用同一套 headless 子进程机制跑任意引擎命令(导出/导入等), 只回日志尾部与退出码。
+static func run_engine(tree: SceneTree, engine_args: PackedStringArray, timeout_sec: float, cancel_check := Callable()) -> Dictionary:
+	var dir := work_dir()
+	prune(dir)
+	var stamp := "%d_%d" % [int(Time.get_unix_time_from_system()), Time.get_ticks_usec() % 1000000]
+	var log_path := dir.path_join("cli_%s.log" % stamp)
+	var code_path := dir.path_join("cli_%s.code" % stamp)
+	var launcher := _write_launcher(dir, stamp, engine_args, log_path, code_path)
+	if launcher.is_empty():
+		return {"started": false, "error": "无法生成子进程启动脚本(%s)" % dir}
+	var pid := OS.create_process(_launcher_program(launcher), _launcher_args(launcher), false)
+	if pid <= 0:
+		return {"started": false, "error": "OS.create_process 未能启动子进程(可执行文件: %s)" % OS.get_executable_path()}
+	var wait := await _wait(tree, pid, code_path, timeout_sec, cancel_check)
+	return {
+		"started": true,
+		"exit_code": wait["exit_code"],
+		"timed_out": wait["timed_out"],
+		"cancelled": wait["cancelled"],
+		"elapsed_ms": wait["elapsed_ms"],
+		"log_tail": _tail(log_path),
+		"command": _describe(launcher),
+		"log_path": log_path,
+	}
+
+
+## 等子进程结束(不阻塞主线程); 取消与超时都会真的杀掉它。
+static func _wait(tree: SceneTree, pid: int, code_path: String, timeout_sec: float, cancel_check: Callable) -> Dictionary:
 	var started_at := Time.get_ticks_msec()
 	var timed_out := false
 	var cancelled := false
-	# 不阻塞主线程: 每 POLL_SEC 过一帧检查一次, 编辑器在这期间照常响应。
 	while OS.is_process_running(pid):
 		if cancel_check.is_valid() and bool(cancel_check.call()):
 			cancelled = true
@@ -139,23 +183,14 @@ static func run(tree: SceneTree, selector: String, inline_source: String, game_m
 			OS.kill(pid)
 			break
 		await tree.create_timer(POLL_SEC, true, false, true).timeout
-	var elapsed := Time.get_ticks_msec() - started_at
 	var code := OS.get_process_exit_code(pid)
 	if code < 0:
 		code = _read_int_file(code_path)
-	var report := _read_json(report_path)
 	return {
-		"started": true,
 		"exit_code": code,
 		"timed_out": timed_out,
 		"cancelled": cancelled,
-		"elapsed_ms": elapsed,
-		"report": report,
-		"log_tail": _tail(log_path),
-		"command": _describe(launcher),
-		"report_path": report_path,
-		"log_path": log_path,
-		"game_mode": game_mode,
+		"elapsed_ms": Time.get_ticks_msec() - started_at,
 	}
 
 

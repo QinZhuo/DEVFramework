@@ -782,6 +782,72 @@ func call_build_native_local(args: Dictionary) -> Dictionary:
 	return server._fail("action 必须是 status / build, 收到: '%s'" % action)
 
 
+## ------- export_build: 导出走 CLI -------
+## 导出是典型的"CLI 该干的活": 进程隔离、退出码、可进流水线。这里只做参数整理 + job 包装。
+
+func call_export_build_local(args: Dictionary) -> Dictionary:
+	if not Engine.is_editor_hint():
+		return server._fail("导出只能在编辑器进程执行")
+	var preset := VariantTool.get_string(args, "preset").strip_edges()
+	var presets := _export_presets()
+	if preset.is_empty():
+		return server._fail("preset 必填。可用: %s" % (", ".join(PackedStringArray(presets)) if not presets.is_empty() else "项目里没有 export_presets.cfg"))
+	if not presets.has(preset):
+		return server._fail("预设不存在: %s。可用: %s" % [preset, ", ".join(PackedStringArray(presets))])
+	var out_path := VariantTool.get_string(args, "output_path").strip_edges()
+	var debug_build := bool(args.get("debug", false))
+	var timeout_sec := clampf(VariantTool.get_float(args, "timeout_sec", 1800.0), 0.0, 86400.0)
+	var wait_sec := clampf(VariantTool.get_float(args, "wait_sec", 5.0), 0.0, 25.0)
+	return await _run_as_job("export_build:%s" % preset,
+		func() -> Dictionary: return await _export_sync(preset, out_path, debug_build, timeout_sec),
+		int(wait_sec * 1000.0), _queue_wait_ms(args), _owner(args))
+
+
+func _export_sync(preset: String, out_path: String, debug_build: bool, timeout_sec: float) -> Dictionary:
+	var tp: Variant = _load_optional(TEST_PROCESS_PATH)
+	if tp == null:
+		return _missing_dep_error("export_build", TEST_PROCESS_PATH)
+	var argv := PackedStringArray(["--headless", "--path", str(tp.project_dir()),
+		"--export-debug" if debug_build else "--export-release", preset])
+	if not out_path.is_empty():
+		argv.append(out_path)
+	var raw: Dictionary = await tp.run_engine(server.get_tree(), argv, timeout_sec, JobTool.is_cancelled)
+	if not bool(raw.get("started", false)):
+		return server._err_internal("导出子进程未能启动: %s" % str(raw.get("error", "")),
+			"确认 Godot 可执行文件可启动; 也可以在终端直接跑同样的命令行")
+	var tail := str(raw.get("log_tail", ""))
+	var ok := int(raw.get("exit_code", -1)) == 0 and not bool(raw.get("timed_out", false)) and not bool(raw.get("cancelled", false))
+	var payload := {
+		"preset": preset,
+		"mode": "debug" if debug_build else "release",
+		"output_path": out_path,
+		"exit_code": int(raw.get("exit_code", -1)),
+		"timed_out": bool(raw.get("timed_out", false)),
+		"cancelled": bool(raw.get("cancelled", false)),
+		"elapsed_ms": int(raw.get("elapsed_ms", 0)),
+		"log_tail": tail,
+	}
+	if ok:
+		return server._ok_json(payload)
+	payload["message"] = "导出失败(exit=%d); 日志尾部见 log_tail" % int(raw.get("exit_code", -1))
+	payload["recovery"] = "常见原因: 未安装导出模板、预设缺导出路径、脚本编译错误。修好后重跑, 该任务不会自动重试。"
+	payload["error_category"] = "runtime"
+	return server._fail(str(payload["message"]), str(payload["recovery"]))
+
+
+## export_presets.cfg 里的 [preset.N] name="..."。没有该文件 = 项目还没配导出。
+func _export_presets() -> Array:
+	var path := "res://export_presets.cfg"
+	if not FileAccess.file_exists(path):
+		return []
+	var out: Array = []
+	for line in FileAccess.get_file_as_string(path).split("\n"):
+		var t := line.strip_edges()
+		if t.begins_with("name=") and t.length() > 6:
+			out.append(t.substr(5).strip_edges().trim_prefix("\"").trim_suffix("\""))
+	return out
+
+
 ## job 状态存在**跑任务的那个进程**里: 先查本进程, 没有再转发游戏进程。
 ## wait / cancel 的路由逻辑完全相同, 抽在这里避免两份拷贝各自漂移。
 func _route_job(tool: String, args: Dictionary, local: Callable) -> Dictionary:

@@ -2,9 +2,8 @@
 extends RefCounted
 
 ## ======= 日志 / 错误域 =======
-## 绑定必须发生在**捕获器建好之后**, 两个进程各一次; 漏绑不崩, 只报"日志捕获器未就绪"。
-## **主文件不得保留同名函数**: MCPToolAudit.func_body 按函数名在全目录找第一个命中, 而
-## **必须带 @tool 且不声明 class_name**, 详见 MCPDevServer 顶部注释。
+## 绑定必须发生在捕获器建好之后; 漏绑不崩, 只报"日志捕获器未就绪"。
+## 必须带 @tool 且不声明 class_name, 见 MCPDevServer 顶部说明。
 const MCPResult := preload("res://addons/DEVFramework/MCP/MCPResult.gd")
 const MCPToolContract := preload("res://addons/DEVFramework/MCP/MCPToolContract.gd")
 

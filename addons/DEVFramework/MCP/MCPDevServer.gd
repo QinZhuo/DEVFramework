@@ -118,7 +118,7 @@ var _tool_defs := [] # 工具定义列表(MCP 格式)
 ## 注册顺序上的第一个。
 var _tool_schemas := {}
 ## 工具名 -> 自报分类(只有项目侧 provider 会填)。框架自带工具的分类在 MCPToolMeta 三张名单里。
-var _tool_kinds := {}
+var _registry_issues: Array[String] = []
 var _mode := MODE_EDITOR # editor / runtime
 
 ## 编辑器模式: 指向 MCPDebuggerPlugin(由 plugin.gd 注入)。
@@ -154,8 +154,6 @@ var _infra_digests := {}
 
 
 ## 最近一次工具契约自检的问题列表(空 = 通过), 由 refresh_tools 回给调用方。
-var _tool_audit_issues: Array[String] = []
-var _tool_audit_handlers := {}
 
 ## 项目 provider 追加的服务器说明, 拼进 instructions(见 _register_providers)。
 var _provider_instructions: Array[String] = []
@@ -366,6 +364,8 @@ func _bind_domains() -> void:
 		_mod("MCPSessionTools").bind(_runtime)
 	if _bind_domain("MCPInstanceTools", "tools"):
 		_mod("MCPInstanceTools").bind(_hub, _router())
+	if _bind_domain("MCPBatchTools", "tools"):
+		_mod("MCPBatchTools").bind(Callable(_mod("MCPEditorEnv"), "edited_root"))
 
 
 ## 编辑器进程: 编辑器模式显式启动(由 plugin.gd 在启用插件时调用)。
@@ -731,7 +731,7 @@ func _rebuild_registry(force := false) -> Dictionary:
 		# 那次重建成功必然是零坏域。不清掉的话, whoami/get_project_info 会一直报一个已经不存在的 broken。
 		_broken_domains.clear()
 		return {"rebuilt": false, "fast_path": true, "count": _tool_defs.size(),
-			"fingerprint": _schema_fingerprint(), "issues": _tool_audit_issues.duplicate(),
+			"fingerprint": _schema_fingerprint(), "issues": _registry_issues.duplicate(),
 			"stale_leaves": _last_stale_leaves.duplicate(),
 			"generation": _registry_generation, "disk_generation": disk_gen,
 			"broken_scripts": [] as Array, "requires_restart": _restart_required()}
@@ -753,7 +753,7 @@ func _rebuild_registry(force := false) -> Dictionary:
 	# 清单真的换了: 订阅者手里的旧表立即失效(TTL 只是兜底, 不该让人等十分钟)。
 	notify_tools_changed()
 	return {"rebuilt": true, "count": count, "fingerprint": fp,
-		"issues": _tool_audit_issues.duplicate(), "stale_leaves": _last_stale_leaves.duplicate(),
+		"issues": _registry_issues.duplicate(), "stale_leaves": _last_stale_leaves.duplicate(),
 		"generation": disk_gen, "disk_generation": disk_gen, "broken_scripts": [] as Array,
 		"requires_restart": _restart_required()}
 
@@ -782,10 +782,7 @@ func _registry_snapshot() -> Dictionary:
 		"handlers": _tool_handlers.duplicate(),
 		"defs": _tool_defs.duplicate(),
 		"schemas": _tool_schemas.duplicate(),
-		"kinds": _tool_kinds.duplicate(),
-		"audit": _tool_audit_handlers.duplicate(),
 		"mod_cache": _mod_cache.duplicate(),
-		"audit_issues": _tool_audit_issues.duplicate(),
 		"generation": _registry_generation,
 	}
 
@@ -794,10 +791,7 @@ func _registry_restore(snap: Dictionary) -> void:
 	_tool_handlers = snap["handlers"]
 	_tool_defs = snap["defs"]
 	_tool_schemas = snap["schemas"]
-	_tool_kinds = snap["kinds"]
-	_tool_audit_handlers = snap["audit"]
 	_mod_cache = snap["mod_cache"]
-	_tool_audit_issues = snap["audit_issues"]
 	_registry_generation = str(snap["generation"])
 
 
@@ -1071,15 +1065,11 @@ func _start_game_endpoint() -> void:
 
 
 ## ------- 工具注册 -------
-## 第 5 个参数 kind 供项目侧 provider 自报分类("read_only" / "non_destructive" /
-## "destructive"): 它们的工具名不在框架的三张名单里, 不自报就只能按破坏性兜底。
+## kind 是项目侧 provider 自报的分类("read_only" / "mutating" / "destructive"); 框架自带工具的分类查 MCPToolMeta。
 func _add_tool(name: String, desc: String, input_schema: Dictionary, handler: Callable, kind := "") -> void:
 	_tool_handlers[name] = handler
 	_tool_schemas[name] = input_schema
-	var k := str(kind)
-	if not k.is_empty():
-		_tool_kinds[name] = k
-	_tool_defs.append(_mod("MCPToolMeta").build(name, desc, input_schema, k))
+	_tool_defs.append(_mod("MCPToolMeta").build(name, desc, input_schema, str(kind)))
 
 
 ## MCP 目录下的域脚本按"当前磁盘版本"动态取用(而非 const preload 的编译期绑定)。
@@ -1116,12 +1106,6 @@ func _register_game_play_tool(name: String, desc: String, schema: Dictionary, ru
 	var ehandler: Callable = editor_handler
 	if not ehandler.is_valid():
 		ehandler = func(args: Dictionary) -> Dictionary: return await _call_runtime_proxy(name, args)
-	# 登记"入参自检该切哪一份"。转发 lambda 不读入参, 切不出函数体会被**静默跳过**。
-	for h in [runtime_handler, ehandler]:
-		var m := String(h.get_method())
-		if m != "<anonymous lambda>":
-			_tool_audit_handlers[name] = h
-			break
 	if _mode == MODE_EDITOR:
 		_add_tool(name, desc, schema, ehandler)
 	else:
@@ -1131,11 +1115,7 @@ func _register_game_play_tool(name: String, desc: String, schema: Dictionary, ru
 func _reset_tools() -> void:
 	_tool_handlers.clear()
 	_tool_defs.clear()
-	# _tool_schemas 与 _tool_audit_handlers 一并清: 三份索引必须同增同减(漏清当下不会报错)。
 	_tool_schemas.clear()
-	_tool_kinds.clear()
-	_tool_audit_handlers.clear()
-	# 域脚本的源码编译缓存也必须每轮重建: 否则 refresh_tools 会复用上一轮编译的旧版本。
 	_mod_cache.clear()
 
 
@@ -1175,8 +1155,8 @@ func _register_editor_only_domains() -> void:
 	for name in ["MCPDevToolsEditor", "MCPResourceTools"]:
 		if _bind_domain(name):
 			_mod(name).register(_add_tool)
-	# 运维域(游戏运行/重建注册表/构建原生扩展)与多实例域, 只提供工具表, 状态由宿主经 bind 注入。
-	for name in ["MCPDevActions", "MCPInstanceTools"]:
+	# 运维域(游戏运行/重建注册表/构建原生扩展)、多实例域与批处理域: 只提供工具表, 状态由宿主经 bind 注入。
+	for name in ["MCPDevActions", "MCPInstanceTools", "MCPBatchTools"]:
 		if not _bind_domain(name, "tools"):
 			continue
 		for t in _mod(name).tools():
@@ -1273,20 +1253,21 @@ func _provider_register_takes_ctx(script: Variant) -> bool:
 	return false
 
 
-## ======= 契约自检 =======
-## 全部工具都是手写注册, 而协议层的失败模式**全部是静默的**, 故必须有。
+## ======= 注册表自检 =======
+## 手写注册的失败模式是静默的: 名字写错就少一个工具, 缺 handler 到调用时才炸。
 func _audit_tools() -> void:
-	# 自检规则本身在 MCPToolAudit 里; 这里只负责喂数据 + 报结果。
-	# 不做"名单里的工具名是否都已注册"的反向校验: 分模式注册会被误报成名单未同步。
-	# extra_scripts: provider 脚本在 MCP 目录之外, 须并入源码扫描, 否则其 handler 切不到。
-	var extra: Array = _provider_script_paths()
-	if not _bind_domain("MCPToolAudit", "audit_tools"):
-		_tool_audit_issues = ["契约自检脚本不可用(MCPToolAudit.gd)"]
-		return
-	_tool_audit_issues = _mod("MCPToolAudit").audit_tools(_tool_defs, _tool_handlers, get_script().resource_path, _tool_audit_handlers, _mode == MODE_EDITOR, extra, _tool_kinds)
-	# 自检通过是常态, 静默即可; 只在发现问题时报警, 否则每次启动都要宣告一遍"没问题"。
-	if not _tool_audit_issues.is_empty():
-		LogTool.log("MCP", "工具契约自检发现 %d 个问题:\n  - %s" % [_tool_audit_issues.size(), "\n  - ".join(_tool_audit_issues)])
+	_registry_issues.clear()
+	var registered := {}
+	for def in _tool_defs:
+		var tname := str(def.get("name", ""))
+		if not _tool_handlers.has(tname):
+			_registry_issues.append("工具 '%s' 已进注册表但无 handler" % tname)
+		if str(def.get("description", "")).is_empty():
+			_registry_issues.append("工具 '%s' 缺少 description" % tname)
+		registered[tname] = true
+	_registry_issues.append_array(_mod("MCPToolMeta").audit_against(registered))
+	if not _registry_issues.is_empty():
+		LogTool.log("MCP", "注册表自检发现 %d 个问题:\n  - %s" % [_registry_issues.size(), "\n  - ".join(_registry_issues)])
 
 
 ## ------- 工具实现 =======
@@ -1398,11 +1379,40 @@ func actor(args: Dictionary = {}) -> String:
 func registry_health() -> Dictionary:
 	return {
 		"tool_count": _tool_defs.size(),
+		"visible_tool_count": _rpc().toolsets_report().get("visible_tool_count", 0),
+		"schema_bytes": schema_bytes(),
 		"generation": _registry_generation,
 		"disk_generation": _domain_generation(),
 		"broken_scripts": _broken_domains.duplicate(true),
 		"requires_restart": _restart_required(),
 	}
+
+
+## 当前可见工具清单的实际字节数 —— 这是每轮固定付给模型的 schema 税, 也是工具面该守的预算。
+func schema_bytes() -> int:
+	return JSON.stringify(_rpc()._enabled_tool_defs()).to_utf8_buffer().size()
+
+
+## ======= 变更流水(增量语义) =======
+## 每次成功执行非只读工具都记一笔: 模型问"自上次以来改了什么"时不必重读整个场景/文件。
+var _rev := 0
+var _changes: Array = []
+const CHANGES_CAP := 200
+
+
+func note_change(tool: String, target: String) -> void:
+	_rev += 1
+	_changes.append({"rev": _rev, "tool": tool, "target": target, "at": int(Time.get_unix_time_from_system())})
+	if _changes.size() > CHANGES_CAP:
+		_changes.pop_front()
+
+
+func changes_since(since: int) -> Dictionary:
+	var items: Array = []
+	for c in _changes:
+		if int((c as Dictionary).get("rev", 0)) > since:
+			items.append(c)
+	return {"rev": _rev, "since": since, "count": items.size(), "items": items}
 
 
 ## 本进程见过的调用方快照(按调用次数降序)。
@@ -1421,9 +1431,12 @@ func sessions_snapshot() -> Array:
 ##   · F5 游戏进程       → _hub 为 null(走调试线分支, 不开端口), 不注入、不路由;
 ##   · 导出包/独立运行   → _hub 为 null(见 _start_runtime_server), 同上;
 
-## tools/list 的出口整形：交给路由层（每个工具多一个可选 `instance` 参数）。
+## tools/list 的出口整形：交给路由层（每个工具多一个可选 `instance` 参数），按名字排序保证
+## 同一份清单每次字节一致 —— 上游 prompt cache 按前缀命中, 顺序抖动会让缓存整段失效。
 func _hub_tools_for_list() -> Array:
-	return _router().tools_for_list(_tool_defs)
+	var defs: Array = _router().tools_for_list(_tool_defs)
+	defs.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return str(a.get("name", "")) < str(b.get("name", "")))
+	return defs
 
 
 ## 路由模块的唯一入口（懒创建：它要回指本服务器）。
@@ -1448,7 +1461,7 @@ func _transport():
 
 
 ## ======= 协议分派(转交 MCPRpc) =======
-## 方法表、结果装饰、人机确认、资源/提示分发都在 MCPRpc; 这里只保留传输层与工具处理器
+## 方法表、结果装饰、分页、资源/提示分发都在 MCPRpc; 这里只保留传输层与工具处理器
 ## 认识的那几个入口 —— 这样"协议语义"与"生命周期/装配/路由"不再挤在同一个文件里。
 func _rpc():
 	if _rpc_obj == null:
@@ -1478,6 +1491,10 @@ func toolsets_report() -> Dictionary:
 
 func enable_toolset(spec: String) -> Dictionary:
 	return _rpc().enable_toolset(spec)
+
+
+func search_tools(query: String, detail := "brief", limit := 8) -> Dictionary:
+	return _rpc().search_tools(query, detail, limit)
 
 
 ## 工具清单变了(重建注册表) → 让订阅者立即重拉。

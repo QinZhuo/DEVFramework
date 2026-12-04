@@ -59,6 +59,7 @@ static func read_file() -> Dictionary:
 		"probe": {"type": "boolean", "description": "只探测存在性, 不读取内容: 返回 exists/is_file/is_directory/size/content_hash。默认 false"},
 		"offset": {"type": "integer", "minimum": 0, "description": "起始字符下标, 默认 0。**单位是字符不是字节**, 与 next_char_offset 同单位"},
 		"limit": {"type": "integer", "minimum": 1, "description": "本次最多返回的字符数, 默认 0=不限(仍受全局输出上限约束)。被上限截断时按 next_char_offset 续读"},
+		"if_match": {"type": "string", "description": "上次返回的 content_hash。相同则该文件自那次读之后没变, 直接回 {unchanged:true} 不带正文(省 token); 不同则照常返回新内容"},
 	}, "required": ["path"]}
 
 ## 文件写入 schema(mode 决定覆盖还是追加, if_match 决定是否允许覆盖别人的改动)。

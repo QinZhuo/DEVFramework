@@ -39,22 +39,6 @@ const PROMPTS := [
 汇报必须包含: 故障点(文件:行)、直接原因、修复动作、验证结果。""",
 	},
 	{
-		"name": "add_system",
-		"title": "按框架约定新增 System/Tool",
-		"description": "在 DEVFramework 里加一个 ECS System 或 Core/Tool 工具类, 沿用现有目录与命名约定。",
-		"arguments": [
-			{"name": "name", "description": "要新增的类名(如 DamageSystem)", "required": true},
-			{"name": "kind", "description": "System / Tool / Def / View", "required": false},
-		],
-		"body": """新增: {{name}}(类型: {{kind}})
-1. 先用 `search_symbols(query="ECSSystem")` / `read_file` 看同类实现的骨架, 抄结构不抄逻辑。
-2. 目录约定: ECS → addons/DEVFramework/ECS/System; 通用工具 → Core/Tool; 数据定义 → 对应模块/Def。
-   文件头一律 `@tool` + `extends RefCounted`(或框架对应基类), 全局单例类才写 `class_name`。
-3. 写完 `validate(path=...)` 确认可编译; 新增 `class_name` 需要 `restart_editor` 才被引擎识别。
-4. 若新类是编辑器可见工具, 记得在对应 EditorScript 注册点挂上。
-不要顺手改无关文件; 不要新增抽象层, 只写这次需要的那一个类。""",
-	},
-	{
 		"name": "fix_failing_test",
 		"title": "跑测试并修到全绿",
 		"description": "跑 Scripts/Test 下的用例, 按失败信息定位并修复, 直到全绿。",
@@ -79,58 +63,6 @@ const PROMPTS := [
 3. 对被改过的场景: `get_editor_activity` 看是否有未保存修改; 有则说明"需要 save 才会落盘"。
 4. 对被改过的脚本: `script_status` 确认磁盘与进程内版本是否一致(不一致 = 需要 restart 或 refresh_tools)。
 输出三张清单: 已落盘、仅内存(需保存)、有副作用未回滚(可撤销的说明撤销方式)。""",
-	},
-	{
-		"name": "multi_instance_recovery",
-		"title": "多实例连错了/找不到实例",
-		"description": "同时开了多个项目或多个游戏进程时, 定位自己连的是谁、该用哪个 instance。",
-		"arguments": [],
-		"body": """按顺序排查, 不要盲试 instance 参数:
-1. `list_instances` —— 每个实例的 uid(项目名#pid)、instance_id、端口、角色(editor/game)、是否中枢。
-2. `whoami` —— 本次请求实际落在哪个进程(结果末尾的 `[target: ...]` 是权威答案)。
-3. 选目标: 优先用 uid 或端口; instance_id 在同项目多开时不唯一, 会报歧义。
-4. 默认目标(use_instance 设过的)离线时会**拒绝执行**而不是退回本实例 —— 这是为防改错项目, 不是 bug。
-结论要说明: 我要改哪个项目、用哪个标识、为什么这个标识不会撞。""",
-	},
-	{
-		"name": "profile_frame",
-		"title": "定位掉帧/卡顿",
-		"description": "用 perf 采样与日志定位掉帧来源, 并区分「测量不可信」与「真的慢」。",
-		"arguments": [],
-		"body": """目标: 找出帧时间的主要来源。必须在游戏进程测(编辑器进程被空闲节流, 数字无意义)。
-1. `game_control(action=start)` 起游戏; 等调试线就绪。
-2. `perf(process=game, action=fps, frames=600)` —— 看 p50/p95/p99 与 fps_1pct_low; CV>10% 说明测量本身不可信, 先排除环境。
-3. `perf(process=game, action=snapshot)` 看当前 draw call / 对象数 / 内存。
-4. 需要逐系统耗时用 ECS 调试器或 `get_logs(process=game)` 里的 tick 日志。
-汇报: 瓶颈在哪一层(CPU 逻辑/绘制/加载)、证据数字、建议动作(先给最省的改法)。""",
-	},
-	{
-		"name": "import_asset",
-		"title": "导入资源并核对",
-		"description": "新增/替换资源后的标准流程: 导入 → 等重扫 → 核对引用。",
-		"arguments": [
-			{"name": "path", "description": "资源路径(res://...)", "required": true},
-		],
-		"body": """资源: {{path}}
-1. `list_dir(path=父目录)` 确认文件已在磁盘上(编辑器只认扫到的文件)。
-2. 需要重建缓存时 `reimport(path={{path}})`; 之后等编辑器重扫完成再继续(重扫期间改动工具会回 EDITOR_BUSY)。
-3. `find_resource_users(path={{path}})` 看谁在用它 —— 改名/替换前必须确认影响面。
-4. 导入设置要改时用 `resource_inspect` 先看当前配置, 再决定是否动 .import。
-不要在没有影响面清单时执行 move_file / delete_file。""",
-	},
-	{
-		"name": "add_def_resource",
-		"title": "新增 Def/配置资源",
-		"description": "按配置驱动约定新增一个 .tres 定义并接到使用点。",
-		"arguments": [
-			{"name": "def", "description": "Def 类名(如 TagDef)", "required": true},
-		],
-		"body": """新增一个 {{def}} 资源:
-1. 读现有同类 .tres 与脚本: `resource_inspect(path=...)` 看清楚导出属性与嵌套资源。
-2. `create_resource(path=..., script={{def}}, properties={...})` 创建; 属性名必须是导出名。
-3. `find_resource_users` 找到加载点, 确认新资源会被扫到(有些模块要求放在指定目录)。
-4. `validate(kind=resource, path=...)` 确认可加载。
-约定: 一个 Def 一个文件; 不要在代码里硬编码资源路径, 走既有加载入口。""",
 	},
 ]
 

@@ -144,12 +144,10 @@ func _context(req: Dictionary, headers: Dictionary) -> Dictionary:
 	if not header_name.is_empty() and header_name != body_name:
 		return {"error": "Header mismatch: %s='%s' 与请求体 '%s' 不一致" % [HEADER_NAME, header_name, body_name],
 			"code": ERR_HEADER_MISMATCH, "data": {"header": header_name, "body": body_name}}
-	var caps: Dictionary = meta[META_CLIENT_CAPS_KEY] if meta[META_CLIENT_CAPS_KEY] is Dictionary else {}
 	var info: Dictionary = meta[META_CLIENT_INFO_KEY] if meta.get(META_CLIENT_INFO_KEY) is Dictionary else {}
 	return {
 		"method": method,
 		"version": header_version,
-		"client_caps": caps,
 		"client_info": info,
 		"meta": meta,
 	}

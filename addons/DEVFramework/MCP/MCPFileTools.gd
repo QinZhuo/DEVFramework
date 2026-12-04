@@ -19,7 +19,7 @@ const MCPEditorEnv := preload("res://addons/DEVFramework/MCP/MCPEditorEnv.gd")
 ## -- 文件操作 --
 static func register(add_tool: Callable) -> void:
 	add_tool.call("read_file",
-		"读取文件内容(UTF-8)。返回内容与大小。大文件分段读: offset=起始字符下标(单位是**字符**不是字节), limit=本次最多返回字符数(默认0=不限); 返回的 next_char_offset=-1 表示已读完, 否则把它作为下次 offset 传入即可续读(同 get_logs 的 since/next 约定)。只想探存在性/大小而不读内容时传 probe=true(文件或目录都行)。同时返回整文件 content_hash(sha256)与 modified_time —— 写入时把它当 if_match 传回即可发现\"我读之后别人改过\"。",
+		"读取文件内容(UTF-8)。返回内容与大小。大文件分段读: offset=起始字符下标(单位是**字符**不是字节), limit=本次最多返回字符数(默认0=不限); 返回的 next_char_offset=-1 表示已读完, 否则把它作为下次 offset 传入即可续读(同 get_logs 的 since/next 约定)。只想探存在性/大小而不读内容时传 probe=true(文件或目录都行)。同时返回整文件 content_hash(sha256)与 modified_time —— 写入时把它当 if_match 传回即可发现「我读之后别人改过」; 同一份文件重复读时传 if_match=上次的 hash, 没变就只回 {unchanged:true}。",
 		MCPToolContract.read_file(),
 		_handle_read_file)
 
@@ -62,6 +62,17 @@ static func _handle_read_file(args: Dictionary) -> Dictionary:
 	var file := FileAccess.open(path, FileAccess.READ)
 	if file == null:
 		return MCPResult.fail("无法打开文件: %s (错误码: %d)" % [path, FileAccess.get_open_error()])
+	# if_match: 内容哈希没变就不回正文 —— 重复读同一份文件是最常见的一笔浪费。
+	var expected := VariantTool.get_string(args, "if_match").strip_edges()
+	if not expected.is_empty():
+		var current := content_hash(path)
+		if current == expected:
+			var sz := file.get_length()
+			file.close()
+			return MCPResult.ok_json({
+				"path": path, "unchanged": true, "content_hash": current,
+				"size": sz, "modified_time": FileAccess.get_modified_time(path),
+			})
 	# 仅支持 UTF-8(引擎默认编码)。不声明未实现的解码方式, 以免误导。
 	var content := file.get_as_text()
 	var size := file.get_length()

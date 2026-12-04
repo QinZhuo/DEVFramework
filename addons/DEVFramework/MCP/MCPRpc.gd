@@ -3,13 +3,13 @@ extends RefCounted
 
 ## ======= JSON-RPC 分派与协议语义 =======
 ## 服务器只留: 生命周期 / 注册装配 / 路由转发 / 运行时桥接。
-## "一个方法该怎么应答"全在这里 —— 方法表、结果装饰、分页、人机确认、资源与提示的分发。
+## "一个方法该怎么应答"全在这里 —— 方法表、结果装饰、分页、资源与提示的分发。
 ## 跨层引用一律走 server 实例(域脚本也都是这个约定), 本模块不持任何服务器状态。
 
 const MCPResult := preload("res://addons/DEVFramework/MCP/MCPResult.gd")
 const MCPFormat := preload("res://addons/DEVFramework/MCP/MCPFormat.gd")
 const MCPToolContract := preload("res://addons/DEVFramework/MCP/MCPToolContract.gd")
-const MCPToolMeta := preload("res://addons/DEVFramework/MCP/MCPToolMeta.gd")
+
 const MCPRouter := preload("res://addons/DEVFramework/MCP/MCPRouter.gd")
 const MCPTransport := preload("res://addons/DEVFramework/MCP/MCPTransport.gd")
 
@@ -35,8 +35,8 @@ const BASE_INSTRUCTIONS := "Godot 开发调试 MCP 服务器(编辑器/游戏双
 
 ## MCPDevServer（Variant：跨编译代次不信任类型标注）
 var server = null
-## 已启用的工具集(见 MCPToolMeta.TOOLSETS)。空数组 = 全开。
-var _enabled_toolsets := []
+## 已启用的工具集(见 _meta().TOOLSETS)。空数组 = 全开。
+var _enabled_toolsets: Array = ["core"]
 
 
 func _init(owner) -> void:
@@ -99,7 +99,7 @@ func handle(req: Dictionary, ctx: Dictionary = {}) -> Dictionary:
 		"skills/get":
 			return _rpc_skills_get(req_id, params)
 		"tools/call":
-			return await _rpc_tools_call(req_id, req, params, ctx)
+			return await _rpc_tools_call(req_id, req, params)
 		_:
 			return _jsonrpc_error(req_id, ERR_METHOD_NOT_FOUND, "Method not found: %s" % method)
 
@@ -130,6 +130,11 @@ func _complete_result(result: Dictionary) -> Dictionary:
 	result["resultType"] = "complete"
 	result["_meta"] = {META_SERVER_INFO_KEY: _server_info()}
 	return result
+
+
+## 工具表按磁盘版本取: 改 MCPToolMeta 与改域脚本一样只需 refresh_tools, 不必重启编辑器。
+func _meta() -> Variant:
+	return server._mod("MCPToolMeta")
 
 
 func _server_info() -> Dictionary:
@@ -170,23 +175,84 @@ func _enabled_tool_defs() -> Array:
 		return defs
 	var out: Array = []
 	for d in defs:
-		if d is Dictionary and _enabled_toolsets.has(MCPToolMeta.toolset_of(str((d as Dictionary).get("name", "")))):
+		if d is Dictionary and _enabled_toolsets.has(_meta().toolset_of(str((d as Dictionary).get("name", "")))):
 			out.append(d)
 	return out
+
+
+## 工具检索: 常驻面只留 core, 其余靠这里按需发现。隐藏的工具照样能被调用。
+func search_tools(query: String, detail := "brief", limit := 8) -> Dictionary:
+	var terms: Array = query.strip_edges().to_lower().split(" ", false)
+	var hits: Array = []
+	for d in server._tool_defs:
+		if not (d is Dictionary):
+			continue
+		var def: Dictionary = d
+		var score := _match_score(str(def.get("name", "")), str(def.get("description", "")), terms)
+		if score > 0:
+			hits.append({"score": score, "def": def})
+	hits.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		if int(a["score"]) == int(b["score"]):
+			return str((a["def"] as Dictionary)["name"]) < str((b["def"] as Dictionary)["name"])
+		return int(a["score"]) > int(b["score"]))
+	var out: Array = []
+	for h in hits.slice(0, maxi(1, limit)):
+		var def: Dictionary = h["def"]
+		var name := str(def.get("name", ""))
+		match detail:
+			"names":
+				out.append(name)
+			"full":
+				out.append(def)
+			_:
+				out.append({
+					"name": name,
+					"toolset": _meta().toolset_of(name),
+					"read_only": bool((def.get("annotations", {}) as Dictionary).get("readOnlyHint", false)),
+					"description": str(def.get("description", "")).left(120),
+				})
+	return MCPResult.ok_json({
+		"query": query,
+		"matched": hits.size(),
+		"returned": out.size(),
+		"tools": out,
+		"note": "隐藏的工具可以直接调用; 要让它出现在 tools/list 里用 enable_toolset(域)。",
+	})
+
+
+static func _match_score(name: String, desc: String, terms: Array) -> int:
+	var n := name.to_lower()
+	var d := desc.to_lower()
+	var score := 0
+	for term in terms:
+		var t := str(term)
+		if t.is_empty():
+			continue
+		if n == t:
+			score += 100
+		elif n.begins_with(t):
+			score += 60
+		elif n.contains(t):
+			score += 40
+		elif d.contains(t):
+			score += 15
+		else:
+			return 0
+	return score
 
 
 ## list_toolsets 的返回体: 每个集里"当前真注册了的"工具。
 func toolsets_report() -> Dictionary:
 	var sets := {}
-	for name in MCPToolMeta.TOOLSET_NAMES:
+	for name in _meta().TOOLSET_NAMES:
 		var items: Array = []
-		for t in MCPToolMeta.TOOLSETS.get(name, []):
+		for t in _meta().TOOLSETS.get(name, []):
 			if server._tool_handlers.has(t):
 				items.append(t)
 		sets[name] = items
 	return {
 		"enabled": "all" if _enabled_toolsets.is_empty() else ", ".join(_enabled_toolsets),
-		"toolset_names": MCPToolMeta.TOOLSET_NAMES,
+		"toolset_names": _meta().TOOLSET_NAMES,
 		"toolsets": sets,
 		"visible_tool_count": _enabled_tool_defs().size(),
 		"total_tool_count": server._tool_defs.size(),
@@ -204,9 +270,9 @@ func enable_toolset(spec: String) -> Dictionary:
 		var want: Array = []
 		for part in raw.split(",", false):
 			var name := part.strip_edges()
-			if not MCPToolMeta.TOOLSET_NAMES.has(name):
+			if not _meta().TOOLSET_NAMES.has(name):
 				return MCPResult.err_validation("未知工具集: %s" % name,
-					"可用: %s; 或传 all 全部启用" % ", ".join(MCPToolMeta.TOOLSET_NAMES))
+					"可用: %s; 或传 all 全部启用" % ", ".join(_meta().TOOLSET_NAMES))
 			want.append(name)
 		_enabled_toolsets = want
 	var report := toolsets_report()
@@ -286,9 +352,10 @@ func _jsonrpc_error(req_id: Variant, code: int, message: String) -> Dictionary:
 
 # ======= 各方法的具体实现 =======
 
-## tools/call: 身份 → 人机确认(MRTR) → 忙碌闸门 → 路由 → 校验 → 执行 → 整形。
-## 顺序是有代价的: 确认放在路由之前, 才不会出现"确认完才说实例不存在"。
-func _rpc_tools_call(req_id: Variant, req: Dictionary, params: Dictionary, ctx: Dictionary) -> Dictionary:
+## tools/call: 忙碌闸门 → 路由 → 校验 → 执行 → 整形。
+## 不做人机确认: 是否拦截/确认由宿主决定(annotations 里的 destructiveHint 就是给宿主看的信号),
+## 服务器不替宿主再问一遍, 也不因此拒绝执行。
+func _rpc_tools_call(req_id: Variant, req: Dictionary, params: Dictionary) -> Dictionary:
 	var tool_name := str(params.get("name", ""))
 	var raw_args: Variant = params.get("arguments", {})
 	if not (raw_args is Dictionary):
@@ -298,16 +365,6 @@ func _rpc_tools_call(req_id: Variant, req: Dictionary, params: Dictionary, ctx: 
 	if not server._tool_handlers.has(tool_name):
 		return _jsonrpc_error(req_id, ERR_INVALID_PARAMS,
 			"Unknown tool: %s\n%s" % [tool_name, _toolset_hint(tool_name)])
-	var gate := _resolve_interaction(tool_name, arguments, params, ctx)
-	if gate.has("refused"):
-		return {"jsonrpc": "2.0", "id": req_id, "result": _complete_result(MCPResult.for_protocol(MCPResult.err_validation(
-			str(gate["refused"]),
-			"两条正当出口: ① 在每条请求的 _meta.clientCapabilities 里声明 elicitation(宿主会弹确认后重试); ② 明确放弃人机确认 —— 把 dev_framework/mcp/confirm_destructive 设为 false。")))}
-	if gate.has("declined"):
-		return {"jsonrpc": "2.0", "id": req_id, "result": _complete_result(MCPResult.for_protocol(MCPResult.err_validation(
-			"用户拒绝执行 %s, 未做任何改动。" % tool_name, "换一种做法或先说明为什么需要这一步, 再让用户确认。")))}
-	if gate.has("input_required"):
-		return {"jsonrpc": "2.0", "id": req_id, "result": gate["input_required"]}
 	# 多实例路由: 目标不是本实例时, 把整条请求**原样转发**到目标实例的 MCP 端点。
 	var route: Dictionary = server._resolve_route(tool_name, arguments)
 	if not str(route.get("error", "")).is_empty():
@@ -319,7 +376,10 @@ func _rpc_tools_call(req_id: Variant, req: Dictionary, params: Dictionary, ctx: 
 	if not MCPRouter.HUB_TOOLS.has(tool_name):
 		arguments.erase("instance")
 	# 入参校验: 拦在 handler **之前**(handler 内的 VariantTool 为健壮而非诚实)。
-	var arg_issues := MCPToolContract.check(server._tool_schemas.get(tool_name, {}), arguments)
+	# fields / limit / max_chars: 任何工具都接受的通用裁剪参数, 在 schema 未声明同名参数时生效。
+	var schema: Dictionary = server._tool_schemas.get(tool_name, {})
+	var projection := MCPFormat.take_projection(arguments, schema)
+	var arg_issues := MCPToolContract.check(schema, arguments)
 	if not arg_issues.is_empty():
 		return {"jsonrpc": "2.0", "id": req_id, "result": _complete_result(MCPResult.for_protocol(server._err_validation(
 			"参数校验未通过 (%d 项):\n- %s" % [arg_issues.size(), "\n- ".join(arg_issues)],
@@ -329,16 +389,28 @@ func _rpc_tools_call(req_id: Variant, req: Dictionary, params: Dictionary, ctx: 
 		return {"jsonrpc": "2.0", "id": req_id, "result": _complete_result(MCPResult.for_protocol(busy))}
 	# 安全执行: 隔离 handler 运行期错误 —— GDScript 无 try/catch, 协程中止则响应永不发出。
 	var result: Dictionary = await server._safe_call_handler(server._tool_handlers[tool_name], arguments)
-	# 统一输出上限: 超限转明确错误提示, 避免巨型响应撑爆上下文。
+	result = MCPFormat.project(result, projection)
 	result = MCPFormat.enforce_output_cap(tool_name, result, server._output_cap())
 	if result.is_empty():
 		return _jsonrpc_error(req_id, ERR_INTERNAL, "Internal error: 工具执行未返回结果")
 	# 记日志便于诊断"返回异常/空"; 必须在剥离 text/is_error **之前**记, 摘要读的就是这两个字段。
 	server._log_tool_result(tool_name, result)
+	# 变更流水: 只有真的改了东西才记, 读操作不占位。
+	if not bool(result.get("is_error", false)) and not _meta().is_read_only(tool_name):
+		server.note_change(tool_name, _change_target(arguments))
 	# 盖章: 带上"本次在哪个项目执行"(多实例下最难查的是执行在了别的项目)。
 	result = server._stamp_target(result)
 	# 出协议边界: 剥掉仅供进程内使用的 text / is_error —— 它们与 content[0].text 重复。
 	return {"jsonrpc": "2.0", "id": req_id, "result": _complete_result(MCPResult.for_protocol(result))}
+
+
+## 变更流水的"目标": 取参数里第一个像路径/名字的字段, 没有就留空。
+static func _change_target(arguments: Dictionary) -> String:
+	for key in ["path", "node", "uri", "scene", "name", "preset", "script", "class_name"]:
+		var v := str(arguments.get(key, "")).strip_edges()
+		if not v.is_empty():
+			return v
+	return ""
 
 
 func _log_tool_args(tool_name: String, arguments: Dictionary) -> void:
@@ -354,123 +426,17 @@ func _log_tool_args(tool_name: String, arguments: Dictionary) -> void:
 func _toolset_hint(tool_name: String) -> String:
 	if _enabled_toolsets.is_empty():
 		return ""
-	var set_name := MCPToolMeta.toolset_of(tool_name)
+	var set_name: String = _meta().toolset_of(tool_name)
 	if set_name.is_empty() or _enabled_toolsets.has(set_name):
 		return ""
 	return "该工具属于未启用的工具集 '%s'; 先调 enable_toolset(toolset=\"%s\")。" % [set_name, set_name]
-
-
-# ======= 人机确认(Multi Round-Trip Requests) =======
-## 2026-07-28 取消了服务端主动发起的 elicitation, 改成: 服务端回 resultType=input_required,
-## 客户端带着 inputResponses + requestState 重试原请求。这里只做一件事 —— 判断这条请求
-## "还需要人说什么"或"人已经说了什么", 不维护任何跨请求状态。
-
-const SETTING_CONFIRM := "dev_framework/mcp/confirm_destructive"
-## requestState 有效期: 确认是"临门一脚", 过期就该重新问。
-const REQUEST_STATE_TTL_MS := 300000
-
-func _resolve_interaction(tool: String, args: Dictionary, params: Dictionary, ctx: Dictionary) -> Dictionary:
-	if not MCPToolMeta.needs_confirm(tool):
-		return {}
-	if not bool(ProjectSettings.get_setting(SETTING_CONFIRM, true)):
-		return {}
-	var verdict := _read_approval(tool, args, params)
-	if verdict == "accepted":
-		return {}
-	if verdict == "declined":
-		return {"declined": true}
-	# 客户端没声明 elicitation: 不问人, 也不放行。
-	# 规范禁止服务端对未声明能力的客户端下发 elicitation; 而"问不出来就直接执行"是拿掉了闸门的兜底,
-	# 破坏性工具不该走这条路 —— 直接拒绝, 并把两条正当出口写清楚。
-	if not _client_supports_elicitation(ctx):
-		return {"refused": "客户端未声明 elicitation 能力, %s 需要人确认才能执行。" % tool}
-	return {"input_required": {
-		"resultType": "input_required",
-		"inputRequests": {"confirm": {
-			"method": "elicitation/create",
-			"params": {
-				"mode": "form",
-				"message": "确认执行 %s？\n参数: %s\n该操作不可撤销或影响运行中的进程。" % [tool, JSON.stringify(args).left(500)],
-				"requestedSchema": {
-					"type": "object",
-					"properties": {"approve": {"type": "boolean", "title": "确认执行", "default": false}},
-					"required": ["approve"],
-				},
-			},
-		}},
-		"requestState": _make_request_state(tool, args),
-	}}
-
-
-static func _client_supports_elicitation(ctx: Dictionary) -> bool:
-	var caps: Dictionary = ctx.get("client_caps", {})
-	return caps.has("elicitation")
-
-
-## 校验重试请求里的确认结果: accept → accepted, decline/cancel → declined, 其余返回空(继续问)。
-func _read_approval(tool: String, args: Dictionary, params: Dictionary) -> String:
-	var responses: Variant = params.get("inputResponses", null)
-	if not (responses is Dictionary):
-		return ""
-	if not _verify_request_state(tool, args, str(params.get("requestState", ""))):
-		# 状态串过期或被改动: 不采信, 重新问一次(规范允许重复回 input_required)。
-		return ""
-	var entry: Variant = (responses as Dictionary).get("confirm", null)
-	if not (entry is Dictionary):
-		return ""
-	var action := str((entry as Dictionary).get("action", ""))
-	if action == "decline" or action == "cancel":
-		return "declined"
-	if action != "accept":
-		return ""
-	var content: Variant = (entry as Dictionary).get("content", {})
-	return "accepted" if content is Dictionary and bool((content as Dictionary).get("approve", false)) else "declined"
-
-
-## requestState: 只证明"这次确认对应这条请求、且没过期"。用 HMAC 保护, 防客户端改写参数。
-func _make_request_state(tool: String, args: Dictionary) -> String:
-	var payload := {
-		"tool": tool,
-		"digest": _args_digest(tool, args),
-		"exp": Time.get_unix_time_from_system() + REQUEST_STATE_TTL_MS / 1000.0,
-	}
-	var body := Marshalls.utf8_to_base64(JSON.stringify(payload))
-	return "%s.%s" % [body, _sign(body)]
-
-
-func _verify_request_state(tool: String, args: Dictionary, state: String) -> bool:
-	var parts := state.split(".", false, 1)
-	if parts.size() != 2 or parts[1] != _sign(parts[0]):
-		return false
-	var parsed: Variant = JSON.parse_string(Marshalls.base64_to_utf8(parts[0]))
-	if not (parsed is Dictionary):
-		return false
-	var p: Dictionary = parsed
-	if str(p.get("tool", "")) != tool or str(p.get("digest", "")) != _args_digest(tool, args):
-		return false
-	return float(p.get("exp", 0)) >= Time.get_unix_time_from_system()
-
-
-func _sign(body: String) -> String:
-	var key := str(ProjectSettings.get_setting(MCPTransport.SETTING_TOKEN, "devframework"))
-	if key.is_empty():
-		key = "devframework"
-	var crypto := Crypto.new()
-	return crypto.hmac_digest(HashingContext.HASH_SHA256, key.to_utf8_buffer(), body.to_utf8_buffer()).hex_encode()
-
-
-func _args_digest(tool: String, args: Dictionary) -> String:
-	var ctx := HashingContext.new()
-	ctx.start(HashingContext.HASH_SHA256)
-	ctx.update((tool + JSON.stringify(args, "", true)).to_utf8_buffer())
-	return ctx.finish().hex_encode()
 
 
 # ======= 编辑器忙碌闸门 =======
 ## 编辑器重扫资源/导入期间改场景会得到"改了但没生效"的假成功, 也可能让命令排队到超时。
 ## 在派发**之前**就拒绝, 并给出一条可执行的恢复路径。
 func _busy_gate(tool_name: String) -> Dictionary:
-	if not server.is_editor_mode() or MCPToolMeta.is_read_only(tool_name):
+	if not server.is_editor_mode() or _meta().is_read_only(tool_name):
 		return {}
 	# 编辑器引用只在 MCPEditorEnv 里(它不进导出包解析图), 这里只取判定结果。
 	var env: Variant = server._mod("MCPEditorEnv")
@@ -517,6 +483,7 @@ const LIVE_RESOURCES := [
 	{"prefix": "godot://scene/tree/", "tool": "get_scene_tree", "arg": "max_depth", "convert": "int"},
 	{"prefix": "godot://node/", "tool": "get_node_info", "arg": "path", "convert": "text"},
 	{"prefix": "godot://script/", "tool": "read_file", "arg": "path", "convert": "res"},
+	{"prefix": "godot://session/changes/", "tool": "changes_since", "arg": "since", "convert": "int"},
 	{"prefix": "godot://log/errors", "tool": "get_logs", "arg": "", "convert": "none", "extra": {"process": "editor", "kind": "error", "max": 50}},
 ]
 

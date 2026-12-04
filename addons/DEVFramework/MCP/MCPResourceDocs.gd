@@ -10,92 +10,6 @@ const MCPResult := preload("res://addons/DEVFramework/MCP/MCPResult.gd")
 static var _docs: Array = []
 
 ## ---- 内置长文(见 register_builtin; 工具描述里按 uri 引用它们) ----
-const BUILTIN_REFRESH := """# refresh_tools 的适用范围
-
-## 它能做什么
-
-把 MCP 目录下的**域脚本**重新从磁盘加载, 再按注册路径重建工具表, 然后跑一遍契约自检。
-响应里的 `schema_fingerprint` 是"注册表内容"的哈希: **跨次对比指纹, 相同即工具表没变**——
-这是判断"我改了代码到底生效没有"的唯一可靠依据(别拿响应文本判断, 它永远说成功)。
-
-## 它做不到什么(一定会骗你的那种)
-
-1. **声明了 `class_name` 的脚本不会被热替换**: MCPDevServer.gd / MCPDebuggerPlugin.gd / MCPTcpHttpServer.gd
-   等基建文件改了之后 refresh 仍返回"成功", 但注册表原样不动。现在**不用你判断**: 这些文件不计入世代戳,
-   一旦它们的磁盘内容变了, 响应里会出现 `requires_restart=[...]` 并在正文里明确写"磁盘改动没有生效"。
-   改它们必须 `restart_editor`(或禁用再启用 DEVFramework 插件重建服务器实例)。
-2. **客户端不会自动刷新工具表。** 本服务器是短连接 HTTP, capabilities 里如实报了
-   `tools.listChanged = false`, 发不出变更通知。客户端(IDE/Agent)缓存的 tools/list 仍是旧的,
-   要在 IDE 侧重连 MCP。排查时以直接请求 `tools/list` 的结果为准, 别信会话开始时的快照。
-
-## 事务化重建(坏脚本时拒绝换表)
-
-重建是**在临时表里建、建好再换**: 每个域在调用之前先确认它**真的可用**(有预期的 static 入口,
-比如 `register()` / `tools()` / `build()`), 有一个域不可用就**整体回滚到上一代**, 并回 `error_category=validation`:
-
-- `kept_registry=true`、`broken_scripts=[{path, error}]`、`generation`(仍在用的世代)/`disk_generation`。
-- 为什么必须这样: GDScript 没有 try/catch, 坏脚本一旦进入注册流程, 会在 `域.register()` 那一刻
-  中断当前函数 —— 表里只剩前半段注册的域, 后半段工具凭空消失, 而服务器还回"重建成功"。
-- 判据看两件事: ①该域有没有预期的 static 入口(`register()` / `tools()` / `build()` ...);
-  ②已加载版本的源码与磁盘是否一致。②专门抓最隐蔽的一种——磁盘那份编不过时 `_script_from_disk`
-  会**静默回退到缓存里的旧版本**, 工具照常工作, 但跑的是旧代码, 报错也只落在日志里。
-- 判据**不是"重新编译一遍源码"**: 那样会把声明了 `class_name` 的基础设施脚本(独立重编译会报
-  `Class "X" hides a global script class`)和"警告即错误"下的域脚本误杀(本项目实测 4 个),
-  好脚本被拒 → 改代码永远不生效。正确判据是"这个脚本有没有预期的入口方法"(坏脚本对象不是 null,
-  但它一个方法都没有)。
-- 换表过程中某域中途不可用(例如编译通过但 register 内部提前 return) → **整体回滚**到上一代。
-- `generation`/`disk_generation` 是**可热换脚本**集合的内容摘要(名字+字节数+源码 sha256 前 8 位): 两者相同 =
-  注册表与磁盘同一代; 不同 = 磁盘改了但还没成功换表。精确认代仍看 `schema_fingerprint` 与 `stale_leaves`。
-  **写域脚本时注意**: refresh_tools 会清 _mod_cache 并按磁盘重编译域脚本, 每次都是全新的 GDScript 对象,
-  域里自己的 `static var` 会随之归零, 而且与各域 `const preload` 的那一份互不相通。必须跨重建存活的
-  状态(保存基线、游戏启动凭据)统一放 `MCPProcessState.gd`(只经 preload 加载, 全进程单一对象)。
-  为什么不是"字节数+修改秒": 同一秒内做等长替换(agent 最常见的改法)两者都不变, 于是世代戳也不变 ——
-  快路径会判定"磁盘没变"、静默跳过重建, 而响应仍是成功。读一遍源码(全部域脚本约 1~3ms)换掉这个假绿。声明 `class_name` 的基建脚本**不进世代戳**(它们永远换不掉,
-  算进去只会制造"世代一致 = 已生效"的假信号), 单独由 `requires_restart` 报。
-
-## 快路径(不重编译)
-
-每次重建都要把 ~32 个域脚本从源码重编译一遍, 实测 500~750ms。所以磁盘世代没变时**直接回当前表**:
-`rebuilt=false`、`fast_path=true`、指纹与上次相同, 耗时约 10ms, 契约自检也不再重跑。
-要强制整表重建(比如怀疑自检结果过期)就传 `force=true`。快路径的判据与"是否真的换了表"同源(世代戳),
-所以不存在"漏掉改动"的窗口。
-
-## 典型误用
-
-- 改了域脚本 → refresh → 看到"工具数没变"就以为改错了。**先看 fingerprint 有没有变**:
-  没变说明注册路径没走到(比如新工具没被 register 函数调用), 变了但数量没变说明是替换而非新增。
-- refresh 之后立刻发现客户端侧工具消失: 重连 MCP 即可(服务器本身是好的, 用 tools/list 直查可验)。
-"""
-const BUILTIN_EVAL := """# eval_code 的执行环境
-
-## 两个进程
-
-`process=editor`: 在**编辑器进程**里跑(读写编辑态、操作未运行的游戏场景、查编辑器服务)。
-`process=game`: 在**正在运行的游戏进程**里跑(读运行期状态、改变量、触发业务逻辑)。
-
-导出/独立运行时没有编辑器进程, 此时 `process=game` 指"本进程"。
-
-## 新鲜度闸门(只在 process=game 生效)
-
-引擎**不会热重载游戏进程里的脚本**。改过 .gd 之后:
-1. 工具会先尝试把磁盘版本热重载进去;
-2. 对"已有既存实例的脚本"和"全局类", 热重载是**不可靠**的, 于是直接拒绝执行并返回
-   `error_category = stale_code`;
-3. 此时正确做法是 `game_control(action=start)` 重启游戏再验, 而不是 `allow_stale=true`。
-   `allow_stale` 只给"只读排查"用 —— 拿它验证改动是否生效会得到假结论。
-
-## 代码形状
-
-传的是**方法体**(缩进由服务器处理), 用 `return` 交回值。支持 `await`, 超时
-`timeout_ms` 默认 8000、上限 15000。节点访问用 `/root/...` 或
-`get_tree().current_scene.get_node(...)` —— eval 实例不是场景节点, 相对路径不指向你的场景。
-
-## 副作用
-
-这是**真执行**: 会改状态、触发信号、走进业务逻辑(扣血/存档/切场景)。重复调用会叠加副作用。
-纯观测优先用专用只读工具(get_scene_tree / get_node_info / get_logs / perf / get_interactables),
-它们不会因为"多看一眼"改变游戏状态。
-"""
 const BUILTIN_TESTS := """# run_tests: 默认在独立子进程里跑
 
 ## 两层: 子进程隔离 + job 轮询
@@ -404,55 +318,57 @@ const BUILTIN_INSTANCES := """# 多实例路由: instance 参数到底怎么填
 """
 
 
-const BUILTIN_PROTOCOL := """# 本服务器对外暴露的 MCP 能力面
+const BUILTIN_PROTOCOL := """# 本服务器的能力面
 
-协议版本 **2026-07-28**(无握手、无会话、无 GET 流)。每条请求自带版本与客户端能力。
+协议 **2026-07-28**: 无握手、无会话、无 GET 流, 每条请求自带版本与客户端能力。
 
-## 四种"取信息"的方式, 按成本从低到高
+## 工具面: 默认只列 core, 其余按需发现
 
-| 方式 | 成本 | 用途 |
-| --- | --- | --- |
-| resources/read 固定 uri | 一次往返, 无工具调用 | 内置长文(本文这类) |
-| resources/templates/list + 读模板 uri | 同上 | godot:// 活数据, 等价于一次只读工具调用 |
-| prompts/get | 同上 | 整段工作流(见 prompts/list), 人也能点选 |
-| tools/call | 有副作用时要确认 | 真正动手改东西 |
+tools/list 默认只给 13 个 core 工具(读写文件、场景树/节点、apply_scene_edits、save、
+get_logs、search_symbols、get_project_info、whoami、tool_search、enable_toolset、gd_batch)。
+其余工具按域分在 scene / live / verify / assets / project, **默认不列出来**:
 
-## prompts
+- 要**调用**某个工具: tool_search(query="关键词") 拿到名字就能直接 call —— 隐藏不等于禁用;
+- 要让它们**出现在清单里**: enable_toolset("scene,live"), 服务器立即推 tools/list_changed。
 
-prompts/list 里是**工作流入口**, 不是工具: 首次接入、诊断崩溃、加 System、跑测试、复查改动、
-多实例排障、性能定位、导入资源、加 Def。每个 prompt 带参数(可省略), 正文就是该场景的标准步骤。
-模型自己写步骤也能做, 但会漏掉"先取证再改"这类顺序约束 —— 这正是 prompt 存在的理由。
+为什么这么做: 全量清单每次对话都要占用约 2 万 token 的 schema 税, 而日常只用到其中十来个。
 
-## skills
+## 结果裁剪: 三个通用参数
 
-skills/list 把同一批内置文档以 skill 目录形式暴露(skill://<slug>/SKILL.md), 供声明了
-io.modelcontextprotocol/skills 扩展的宿主按需加载。内容与 resources 完全同源。
+任何工具都接受 `fields`(只留结构化结果里的这些顶层字段)、`limit`(截断结果里的数组)、
+`max_chars`(本次输出上限)。一次拿不到全貌时先裁剪, 再按 `next_call` 续读。
 
-## 工具集(渐进披露)
+## 批处理: gd_batch
 
-默认**全部工具可用**。上下文太挤时 enable_toolset(toolset="core,runtime") 可收窄,
-服务器会立即发 notifications/tools/list_changed。清单变了就要按通知重拉 tools/list ——
-本服务器不做"把 schema 塞进返回体"的兜底。
+`gd_batch(code)` 跑一段 GDScript, 一次完成"建 5 个节点 + 设 8 个属性 + 连 3 根信号",
+中间结果留在进程里不进上下文。可用 `api`(find/add/set_props/props/remove_node/connect_node/path_of)、
+`root`、`args`; `dry_run=true` 只记录不改场景。要可撤销的单步编辑仍用 apply_scene_edits。
 
-## 订阅(subscriptions/listen)
+## 其余取值方式
 
-想被"清单变了"主动推醒就用它: 发一次 subscriptions/listen, 带 notifications 过滤表,
-响应本身是长连 SSE。服务端只在客户端声明过的类型上推送。
+| 方式 | 用途 |
+| --- | --- |
+| prompts/get | 整段工作流(首次接入、诊断崩溃、跑测试、复查改动) |
+| resources/read | 本目录下的长文(本文、约定、测试、多实例、UI 自动化) |
+| skills/list | 同一批文档的 skill 视图, 供支持 skills 扩展的宿主按需加载 |
+| subscriptions/listen | 订阅 tools/list 变更推送, 清单变了立即知道 |
 
 ## 长任务
 
-run_tests / build_native 这类长任务返回 job_id, 用 job_wait 轮询、job_cancel 取消。
-这是本服务器唯一的长任务面。刻意**不声明** io.modelcontextprotocol/tasks 扩展: 那要求
-tools/call 直接回 CreateTaskResult 形状, 与 job_* 并存等于两套长任务表示; 而当前没有任何
-宿主支持该扩展, 拿不到实际收益, 不如把状态面收敛成一套。
+run_tests / export_build 这类返回 job_id, 用 job_wait 轮询、job_cancel 取消; 这是唯一的长任务面。
+重活都走 headless 子进程(导出、测试), MCP 只负责发号与收集结果 —— 进程隔离、退出码、可进流水线。
 
-## 破坏性操作的人机确认
+## 刷新与新鲜度
 
-delete_file / move_file / remove_node / eval_code / restart_editor / launch_project / build_native
-在客户端声明支持 elicitation 时先回 resultType="input_required", 由宿主问人; 人同意后客户端带
-inputResponses + requestState 重试原请求即可。
-**客户端没声明 elicitation 时直接拒绝**, 不是"问不出来就照做" —— 拿掉闸门不算降级, 算绕过。
-两条正当出口: 声明 elicitation, 或把 dev_framework/mcp/confirm_destructive 设为 false 明确放弃确认。
+- 改了 MCP **域脚本**: refresh_tools 重建注册表(返回 schema_fingerprint, 同值=没变)。
+- 改了 **MCPDevServer / MCPRpc / MCPTransport / MCPFormat**: 必须 restart_editor。
+- eval_code / gd_batch 跑的是进程内代码: 脚本改了但进程没换, 返回里会带 stale 提示。
+- 想确认"我上次读之后有没有变": read_file(if_match=上次的 content_hash) 回 {unchanged:true};
+  想知道"这个服务器改过什么": changes_since(since=上次的 rev)。
+
+## 危险操作: 只标注, 不拦截
+
+annotations 里如实标注 readOnlyHint / destructiveHint, 是否弹确认由宿主决定, 服务器不拦。
 """
 
 
@@ -602,18 +518,6 @@ static func _digest(content: String) -> String:
 ## 这些 uri 是稳定契约(工具描述里直接引用了它们), 改名等于改 API。
 static func register_builtin() -> void:
 	register([
-		{
-			"uri": "devframework://docs/refresh_tools",
-			"name": "什么时候 refresh_tools 有用、什么时候必须重启",
-			"description": "工具注册表热重建的适用范围与 schema_fingerprint 判据",
-			"content": BUILTIN_REFRESH,
-		},
-		{
-			"uri": "devframework://docs/eval_code",
-			"name": "eval_code 的执行环境与新鲜度闸门",
-			"description": "editor/game 双进程差异、stale_code、await 与副作用边界",
-			"content": BUILTIN_EVAL,
-		},
 		{
 			"uri": "devframework://docs/run_tests",
 			"name": "run_tests: 子进程隔离 + job 模型",

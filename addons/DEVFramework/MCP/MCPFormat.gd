@@ -1,16 +1,11 @@
 @tool
 extends RefCounted
 
-## ======= 输出整形域 =======
-## (主文件的 _output_cap() 是唯一读设置处)。截断策略的每个分支都对应一种真实事故。
-
+## ======= 输出整形 =======
 
 ## 补齐 JSON 字符串里剩余的 C0 控制字符转义。
 static func json_safe(s: String) -> String:
-	# 全程在 PackedByteArray 上做: 用 String.chr(c) 当 needle 会在 c == 0 那轮造出内含 NUL 的
-	# 字符串并输出 "Unexpected NUL character" 噪音; 检测留在 C++ 侧也更快。
 	var bytes := s.to_utf8_buffer()
-	# \t \n \r 已由 JSON.stringify 处理, 再转义反而会变成字面量 "\t" 之外的乱码
 	var dirty := bytes.find(0) != -1
 	if not dirty:
 		for c in range(0x20):
@@ -21,7 +16,6 @@ static func json_safe(s: String) -> String:
 				break
 	if not dirty:
 		return s
-	# 只在真有脏字节时才重建。追加式而非 resize+赋值: 转义后长度必然变化。
 	var out := PackedByteArray()
 	for i in bytes.size():
 		var b := bytes[i]
@@ -29,11 +23,70 @@ static func json_safe(s: String) -> String:
 			out.append_array(("\\u%04x" % b).to_utf8_buffer())
 		else:
 			out.append(b)
-	# 此时 out 里已无 C0 字节, get_string_from_utf8() 不会再报 NUL。
 	return out.get_string_from_utf8()
 
 
-## 统一输出上限: 所有工具(编辑器进程与游戏进程)的返回 text 不得超过 cap 字符。
+## 从 arguments 里摘出投影参数并返回投影规格。工具 schema 自己声明了同名参数时不接管,
+## 避免抢走业务参数(如 get_logs 的 max)。
+static func take_projection(arguments: Dictionary, schema: Dictionary) -> Dictionary:
+	var props: Dictionary = schema.get("properties", {})
+	var spec := {}
+	for key in ["fields", "limit", "max_chars"]:
+		if props.has(key) or not arguments.has(key):
+			continue
+		spec[key] = arguments[key]
+		arguments.erase(key)
+	return spec
+
+
+## 按投影规格裁剪: fields 只留列出的顶层字段, limit 截断数组, max_chars 收紧输出上限。
+static func project(result: Dictionary, spec: Dictionary) -> Dictionary:
+	if spec.is_empty() or result.is_empty():
+		return result
+	var out: Dictionary = result
+	var sc: Variant = out.get("structuredContent", null)
+	if sc is Dictionary:
+		var d: Dictionary = sc
+		d = _pick_fields(d, str(spec.get("fields", "")))
+		if spec.has("limit"):
+			d = _limit_arrays(d, maxi(0, int(spec["limit"])))
+		out["structuredContent"] = d
+	if spec.has("max_chars"):
+		out = enforce_output_cap(str(out.get("tool", "")), out, maxi(0, int(spec["max_chars"])))
+	return out
+
+
+static func _pick_fields(d: Dictionary, fields: String) -> Dictionary:
+	var raw := fields.strip_edges()
+	if raw.is_empty():
+		return d
+	var keep := {}
+	for part in raw.split(",", false):
+		var k := part.strip_edges()
+		if not k.is_empty():
+			keep[k] = true
+	var out := {}
+	for k in d.keys():
+		# 错误/续读这几项永远保留: 丢了它们, 裁剪后的结果就没法被后续动作接上。
+		if keep.has(k) or k in ["error_category", "is_error", "message", "recovery", "next_call", "truncated", "path", "node_count"]:
+			out[k] = d[k]
+	return out
+
+
+static func _limit_arrays(d: Dictionary, limit: int) -> Dictionary:
+	if limit <= 0:
+		return d
+	var out := d.duplicate()
+	for k in out.keys():
+		var v: Variant = out[k]
+		if v is Array and (v as Array).size() > limit:
+			var arr: Array = v
+			out[k] = arr.slice(0, limit)
+			out["omitted_%s" % k] = arr.size() - limit
+	return out
+
+
+## 统一输出上限: 超过 cap 字符就截断并给出结构化续读建议。
 static func enforce_output_cap(tool_name: String, result: Dictionary, cap: int) -> Dictionary:
 	if cap <= 0:
 		return result
@@ -41,13 +94,10 @@ static func enforce_output_cap(tool_name: String, result: Dictionary, cap: int) 
 	if text.length() <= cap:
 		return result
 	var original_len := text.length()
-	# 预留说明的位置: 说明本身也计入上限, 否则"截断后的结果"仍可能超限。
-	var notice := _truncation_notice(tool_name, original_len, cap)
+	var notice := "\n\n[已截断] 共 %d 字符, 上限 %d。用 fields/limit/max_chars 裁剪, 或用该工具自身的光标参数续读。" % [original_len, cap]
 	if notice.length() >= cap:
-		# cap 比说明还小时 keep 会退化成 0, 此时只保留说明本身。
-		notice = ("[已截断] 原文 %d 字符, 超出上限 %d" % [original_len, cap]).substr(0, cap)
+		notice = ("[已截断] 原文 %d 字符" % original_len).substr(0, cap)
 	var keep := maxi(0, cap - notice.length())
-	# 按行边界回退到最近的换行, 避免把一行劈成半截 JSON / 半截路径。
 	var head := text.substr(0, keep)
 	var nl := head.rfind("\n")
 	if nl > keep / 2:
@@ -58,11 +108,8 @@ static func enforce_output_cap(tool_name: String, result: Dictionary, cap: int) 
 	out["text"] = new_text
 	out["truncated"] = true
 	out["omitted_chars"] = original_len - head.length()
-	# content[].text 同步: 官方 SDK 客户端读的是 content[], 不同步则它们看到未截断的全文。
 	if out.get("content") is Array and not out["content"].is_empty() and out["content"][0] is Dictionary:
 		out["content"][0]["text"] = new_text
-	# structuredContent: 成功与错误响应都带(MCPResult.err 会填), 必须**同时缩减其中的长字符串**,
-	# 否则截断是假的。保留 node_count / pruned_nodes 这类小标量 —— 它们是判断续读的关键。
 	var sc: Variant = out.get("structuredContent", null)
 	if sc is Dictionary and not bool(out.get("is_error", false)):
 		var merged: Dictionary = sc
@@ -76,26 +123,19 @@ static func enforce_output_cap(tool_name: String, result: Dictionary, cap: int) 
 	return out
 
 
-## 续读建议的**结构化**形式: {tool, arguments}。
-## 自然语言提示模型要自己翻译成参数, 而这一步正是最容易翻错的地方(参数名/单位/上限)。
-## 只认那些"结果里已经带游标"的工具, 其余不给建议 —— 指向不存在的参数比不给指引更糟。
+## 续读建议的结构化形式 {tool, arguments}: 只对真的带游标的工具给出。
 static func follow_up(tool_name: String, result: Dictionary) -> Dictionary:
 	var sc: Variant = result.get("structuredContent", null)
 	if not (sc is Dictionary):
 		return {}
 	var d: Dictionary = sc
-	# 字符游标: read_file 的下一段
 	if d.has("next_char_offset") and int(d["next_char_offset"]) >= 0:
 		return {"tool": tool_name, "arguments": {"offset": int(d["next_char_offset"])}}
-	# 日志游标: get_logs 的增量
 	if d.has("next") and int(d["next"]) > 0:
 		return {"tool": tool_name, "arguments": {"since": int(d["next"])}}
 	return {}
 
 
-## 递归把 payload 里超过 limit 的长字符串换成占位说明。阈值取 cap/2, 给多字段叠加留余量。
-## 只动字符串: 数字与数组长度是"漏了多少"的唯一线索。
-## 必须**返回**结果而非原地赋值: Dictionary/Array 是引用类型可就地改, String 是值类型。
 static func _shrink_payload(node: Variant, limit: int) -> Variant:
 	if node is Dictionary:
 		var d: Dictionary = node
@@ -108,15 +148,5 @@ static func _shrink_payload(node: Variant, limit: int) -> Variant:
 			a[i] = _shrink_payload(a[i], limit)
 		return a
 	if node is String and (node as String).length() > limit:
-		return "[已截断: 原文 %d 字符, 完整内容见响应 content/text 字段]" % (node as String).length()
+		return "[已截断: 原文 %d 字符, 完整内容见 content/text]" % (node as String).length()
 	return node
-
-
-## 构造截断说明文本(计入输出上限之内)。用字符串拼接而非 % 格式化。
-## **每条续读建议都必须是该工具真实存在的参数**: 指向不存在的参数比不给指引更糟。
-static func _truncation_notice(tool_name: String, original_len: int, cap: int) -> String:
-	return ("\n\n[已截断] 工具 " + tool_name + " 共 " + str(original_len) + " 字符, 超出输出上限 " + str(cap) +
-		", 以上为开头部分, 后续内容未发送。\n续读: 缩小范围重试 —— read_file 传 offset=上次返回的 next_char_offset 并调小 limit"
-		+ "(单位是字符不是字节); get_logs/get_errors 传 since 用上次返回的 next 或调低 max; get_scene_tree 减小 max_depth"
-		+ " 或用 get_node_info 定位子树; classdb_query 用更具体类名; list_dir 关闭 recursive;"
-		+ " search_symbols/find_resource_users 调低 max_results。")

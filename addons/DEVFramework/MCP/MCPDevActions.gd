@@ -43,7 +43,7 @@ static func tools() -> Array:
 		},
 		{
 			"name": "refresh_tools",
-			"desc": "重建 MCP 工具注册表并跑契约自检, 返回工具数与 schema_fingerprint(同值=注册表没变)。只对**域脚本**(MCP 目录下除 MCPDevServer.gd 以外的文件)的改动有效; 改了 MCPDevServer.gd 自身必须 restart_editor —— 那种情况下本工具仍报成功, 靠 fingerprint 不变识别。客户端不会自动刷新 tools/list(服务器发不出 list_changed), 需重连 MCP。详见 resources: devframework://docs/refresh_tools",
+			"desc": "重建工具注册表(改了 MCP 域脚本后用), 返回工具数与 schema_fingerprint(同值=表没变)。改了 MCPDevServer/MCPRpc/MCPTransport 必须 restart_editor。",
 			"schema": {"type": "object", "properties": {
 				"force": {"type": "boolean", "description": "默认 false=磁盘世代没变时直接回当前指纹(不重编译, 约 10ms)。传 true 强制整表重建并重跑契约自检。"},
 			}},
@@ -65,6 +65,19 @@ static func tools() -> Array:
 				"queue": {"type": "boolean", "description": "action=build 时: 已有其他长任务(如 run_tests)在跑时, true=排队等它结束(最多 20s)再构建; 默认 false 直接回 started_now=false 的忙碌快照。"},
 			}, "required": ["action"]},
 			"handler": _handle_build_native,
+		},
+		{
+			"name": "export_build",
+			"desc": "用 CLI 导出构建(godot --headless --export-release/-debug)。preset 必填, 名字取自项目 export_presets.cfg。长任务返回 job_id, 用 job_wait 轮询、job_cancel 取消。",
+			"schema": {"type": "object", "properties": {
+				"preset": {"type": "string", "description": "导出预设名(export_presets.cfg 里的 name)。传空可先看返回的可用清单。"},
+				"output_path": {"type": "string", "description": "产物路径; 省略则用预设里配置的路径。"},
+				"debug": {"type": "boolean", "description": "true=--export-debug(带调试符号), 默认 release。"},
+				"wait_sec": {"type": "number", "minimum": 0, "maximum": 25, "description": "启动后最多阻塞秒数(默认 5, 0=立即回 job_id)。"},
+				"timeout_sec": {"type": "number", "minimum": 0, "description": "子进程硬超时秒数, 默认 1800。"},
+				"actor": MCPToolContract.actor_arg(),
+			}, "required": ["preset"]},
+			"handler": _handle_export_build,
 		},
 	]
 
@@ -130,7 +143,7 @@ static func _handle_refresh_tools(args: Dictionary) -> Dictionary:
 		"audit": "pass" if issues.is_empty() else "fail",
 		"stale_leaves": stale,
 		"requires_restart": restart,
-		"message": "%s%s服务器侧工具注册表%s: %d 个工具, %s, 指纹 %s。判定'是否真的生效'以本指纹跨次对比为准(指纹不变即注册表没变)。【客户端同步】服务器已向 subscriptions/listen 的订阅者发 notifications/tools/list_changed; 没订阅的客户端仍会拿旧 schema, 需在 IDE 侧重连 MCP 或等 ttlMs 过期后重拉。在此之前, 以 tools/list 直查为准。" % [stale_note, restart_note, did, count, audit_text, fp],
+		"message": "%s%s注册表%s: %d 个工具, %s, 指纹 %s。指纹跨次相同=表没变; list_changed 已推给订阅者, 没订阅的客户端要重连或等 ttlMs。",
 	}
 	if not issues.is_empty():
 		payload["issues"] = issues
@@ -140,5 +153,12 @@ static func _handle_refresh_tools(args: Dictionary) -> Dictionary:
 static func _handle_build_native(args: Dictionary) -> Dictionary:
 	var rt: Variant = _rt()
 	if rt == null:
-		return MCPResult.err_internal("运维域未绑定运行时", "调用 refresh_tools 重建注册表; 仍失败说明宿主注册后没走 _bind_domains")
+		return MCPResult.err_internal("运维域未绑定运行时", "调用 refresh_tools 重建注册表")
 	return await rt.call_build_native_local(args)
+
+
+static func _handle_export_build(args: Dictionary) -> Dictionary:
+	var rt: Variant = _rt()
+	if rt == null:
+		return MCPResult.err_internal("运维域未绑定运行时", "调用 refresh_tools 重建注册表")
+	return await rt.call_export_build_local(args)

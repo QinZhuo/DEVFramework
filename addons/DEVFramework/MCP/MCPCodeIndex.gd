@@ -2,10 +2,8 @@
 extends RefCounted
 
 ## ======= 代码与资源索引域 =======
-## 工具面: list_dir / search_symbols / find_resource_users —— 都是"只读地看项目里有什么"。
-## 依赖: MCPResult(响应封装) + MCPToolContract(请求 schema 工厂) + VariantTool(全局 class_name, 入参读取)。
-## **必须带 @tool 且不声明 class_name**。handler 写成 static func 时 get_method() 仍只返回函数名,
-## 故 MCPToolAudit 的 handler 切片照常工作。
+## 工具面: list_dir / search_symbols / find_resource_users。
+## 必须带 @tool 且不声明 class_name, 见 MCPDevServer 顶部说明。
 const MCPResult := preload("res://addons/DEVFramework/MCP/MCPResult.gd")
 const MCPToolContract := preload("res://addons/DEVFramework/MCP/MCPToolContract.gd")
 
