@@ -6,7 +6,7 @@ const MCPResult := preload("res://addons/DEVFramework/MCP/MCPResult.gd")
 const MCPToolContract := preload("res://addons/DEVFramework/MCP/MCPToolContract.gd")
 const MCPUITools := preload("res://addons/DEVFramework/MCP/MCPUITools.gd")
 
-## wait_for 的条件种类(schema 的 enum 与实现共用同一份)。
+## wait_for_state 的条件种类(schema 的 enum 与实现共用同一份)。
 const WAIT_CONDITIONS := ["text_visible", "text_gone", "node_exists", "node_gone", "value", "time"]
 
 ## 本域的工具清单(顺序即 tools/list 顺序: "先查后点"的使用顺序)。
@@ -49,7 +49,7 @@ static func tools() -> Array:
 			"handler": _handle_simulate_scroll,
 		},
 		{
-			"name": "wait_for",
+			"name": "wait_for_state",
 			"desc": "等待游戏里的条件成立再返回(内部轮询, 成立即返回, 超时返回 isError 并附最后一次观察到的值)。condition: text_visible=画面上出现含该文本的可见控件; text_gone=该文本消失; node_exists/node_gone=按节点路径(或名字); value=某节点属性等于期望值; time=单纯等 timeout_ms 毫秒。点击/输入之后等动画或加载结束用它, 别用固定 sleep。【只读】不驱动任何输入。",
 			"schema": {
 				"type": "object",
@@ -64,7 +64,7 @@ static func tools() -> Array:
 				},
 				"required": ["condition"],
 			},
-			"handler": _handle_wait_for,
+			"handler": _handle_wait_for_state,
 		},
 	]
 
@@ -329,7 +329,7 @@ static func _handle_simulate_scroll(args: Dictionary) -> Dictionary:
 ## ======= 条件等待 =======
 
 ## 把"等条件成立"的轮询收进服务器。
-static func _handle_wait_for(args: Dictionary) -> Dictionary:
+static func _handle_wait_for_state(args: Dictionary) -> Dictionary:
 	var c := VariantTool.get_string(args, "condition", "").strip_edges()
 	if not c in WAIT_CONDITIONS:
 		return MCPResult.err_validation("condition 无效: '%s'" % c, "可选: %s" % " / ".join(WAIT_CONDITIONS))

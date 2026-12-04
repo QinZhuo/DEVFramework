@@ -29,17 +29,17 @@ static func _rt() -> Variant:
 static func tools() -> Array:
 	return [
 		{
-			"name": "game_control",
+			"name": "control_game",
 			"desc": "游戏运行控制。start=以调试模式启动(等效F5, 自动建 EngineDebugger 调试线, 缺省用主场景, 已在运行则先停旧实例)并在结果里给 game_token; stop=停止(要停别人启动的游戏需带 game_token 或 force); continue=解除因脚本错误/断点造成的暂停(报 error_category=game_breaked 时用它, 未暂停时是安全空操作)。**【副作用】start/stop 会抢占用户手头正在调试的游戏进程 —— 执行前先用 get_editor_activity 确认没有人在调试, 执行后游戏不会自动恢复。**",
 			"schema": {"type": "object", "properties": {
 				"action": {"type": "string", "enum": ["start", "stop", "continue"], "description": "启动/停止/解除断点暂停"},
 				"scene": {"type": "string", "description": "action=start 时可选: 要运行的场景 res:// 或 uid:// 路径"},
 				"extra_args": {"type": "string", "description": "action=start 时可选。给了就**绕开编辑器**直接 spawn 独立进程并把这些参数传给游戏(空格分隔, 支持双引号), 例如 \"--role=host --port=47900\"。用于联机多开 —— 编辑器 F5 无法传参且一次只能跑一个游戏。这类进程没有调试线, 只能用它自己的 MCP 端点寻址: 启动后 list_instances 拿 label/端口, 再用 instance 参数单独 eval_code/take_screenshot/simulate_*。"},
-				"game_token": MCPToolContract.token_arg("game_control(action=start)"),
+				"game_token": MCPToolContract.token_arg("control_game(action=start)"),
 				"actor": MCPToolContract.actor_arg(),
 				"force": MCPToolContract.force_arg("确认要停掉/重启别人启动的调试游戏实例"),
 			}, "required": ["action"]},
-			"handler": _handle_game_control,
+			"handler": _handle_control_game,
 		},
 		{
 			"name": "refresh_tools",
@@ -82,12 +82,12 @@ static func tools() -> Array:
 	]
 
 
-static func _handle_game_control(args: Dictionary) -> Dictionary:
+static func _handle_control_game(args: Dictionary) -> Dictionary:
 	# 刻意为 Variant: MCPRuntime 由宿主按"当前磁盘版本"重编译, 这里按 preload 的类型绑定会对不上代次。
 	var rt: Variant = _rt()
 	if rt == null:
 		return MCPResult.err_internal("运维域未绑定运行时", "调用 refresh_tools 重建注册表; 仍失败说明宿主注册后没走 _bind_domains")
-	return await rt.call_game_control(args)
+	return await rt.call_control_game(args)
 
 
 ## 自检结果必须回给调用方: 只落到编辑器日志里等于没查(AI 改完框架脚本看不见对错)。

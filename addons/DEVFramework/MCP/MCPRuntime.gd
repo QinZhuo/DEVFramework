@@ -14,7 +14,7 @@ const ProcessState := preload("res://addons/DEVFramework/MCP/MCPProcessState.gd"
 var server = null
 
 ## 当前运行中的游戏是谁启动的(空=未知)。start 写入, stop 校验并清空。
-## 没有它时, 第二个调用方的 game_control(action=stop) 会安静地掐掉别人的调试会话。
+## 没有它时, 第二个调用方的 control_game(action=stop) 会安静地掐掉别人的调试会话。
 ## 实际存放在 MCPProcessState.game_owner / game_token(必须跨域重建存活, 见该文件说明)。
 
 
@@ -275,7 +275,7 @@ func _run_tests_in_game(args: Dictionary) -> Dictionary:
 		# 自动启动在调试线 15s 内未就绪时, 启动本身仍返回成功文案, 故必须单独判就绪标志。
 		if not bool(server._game_ready):
 			return server._err_transient("已自动启动游戏, 但调试线 15 秒内未就绪, 本轮测试未执行",
-				"稍后重试; 或 game_control(action=start) 后确认游戏窗口已进入主场景再调 run_tests")
+				"稍后重试; 或 control_game(action=start) 后确认游戏窗口已进入主场景再调 run_tests")
 		# 调试线就绪 ≠ 主场景初始化完: autoload 的 ready 早于场景根 _ready, 此刻注入测试会插进
 		# 半初始化状态, 首轮用例常因依赖对象还是 null 而失败。
 		# ignore_time_scale=true: 用例常把 time_scale 调高, 等待不能被它缩短。
@@ -378,7 +378,7 @@ func _error_text(res: Dictionary) -> String:
 
 ## start(支持 uid:// 场景, 已在运行时自动停旧实例后重启) / stop / continue。
 ## continue 并入本工具而非独立成工具：客户端决定映射哪些工具，恢复路径必须落在一定被映射的那个上。
-func call_game_control(args: Dictionary) -> Dictionary:
+func call_control_game(args: Dictionary) -> Dictionary:
 	match VariantTool.get_string(args, "action"):
 		"continue":
 			return server._call_debug_continue({})
@@ -390,7 +390,7 @@ func call_game_control(args: Dictionary) -> Dictionary:
 				if bool(stopped.get("is_error", false)):
 					return stopped
 				if not await _wait_game_stopped(5.0):
-					return server._fail("旧游戏实例 5 秒内未停止, 无法重启。请用 game_control(action=stop) 确认状态后重试。")
+					return server._fail("旧游戏实例 5 秒内未停止, 无法重启。请用 control_game(action=stop) 确认状态后重试。")
 			var started: Dictionary = await _call_run_game(args)
 			if not bool(started.get("is_error", false)):
 				ProcessState.game_owner = server.actor(args)
@@ -487,7 +487,7 @@ func _call_run_game(args: Dictionary) -> Dictionary:
 	if not Engine.is_editor_hint():
 		return server._fail("仅在编辑器模式可运行游戏")
 	if _has_game_session():
-		return server._fail("游戏已在运行(活跃调试会话)。如需重启请用 game_control(action=start)(会自动停掉旧实例)。")
+		return server._fail("游戏已在运行(活跃调试会话)。如需重启请用 control_game(action=start)(会自动停掉旧实例)。")
 	var raw := VariantTool.get_string(args, "scene")
 	var source := "参数 scene"
 	if raw.is_empty():
@@ -710,11 +710,11 @@ func call_job_list_routed(args: Dictionary) -> Dictionary:
 	return server._ok_json(local)
 
 
-## ------- perf: 帧率 / 引擎指标 -------
+## ------- measure_perf: 帧率 / 引擎指标 -------
 ## action=snapshot(即时指标) / fps(采样 N 帧) / history(历史耗时基线) / reset(清基线)。
 ## 逻辑微基准**不走这里**: 用 run_tests 传内联 TestCase + assert_under_ms —— 那边才有断言与历史基线。
 
-func call_perf_local(args: Dictionary) -> Dictionary:
+func call_measure_perf_local(args: Dictionary) -> Dictionary:
 	var action := VariantTool.get_string(args, "action", "snapshot").strip_edges().to_lower()
 	match action:
 		"snapshot":
@@ -734,12 +734,12 @@ func call_perf_local(args: Dictionary) -> Dictionary:
 	return server._fail("action 必须是 snapshot / fps / history / reset, 收到: '%s'" % action)
 
 
-func call_perf_routed(args: Dictionary) -> Dictionary:
+func call_measure_perf_routed(args: Dictionary) -> Dictionary:
 	var process := _require_process(args)
 	if process == "game":
-		return await server._call_runtime_proxy("perf", args)
+		return await server._call_runtime_proxy("measure_perf", args)
 	if process == "" or process == "editor":
-		return await call_perf_local(args)
+		return await call_measure_perf_local(args)
 	return server._fail("process 必须是 editor / game, 收到: '%s'" % process)
 
 
@@ -771,7 +771,7 @@ func call_build_native_local(args: Dictionary) -> Dictionary:
 		"build":
 			var restart := bool(args.get("restart", false))
 			# 必须显式指定插件: 全部构建会把没改的插件也重链一遍, 产物时间戳因此变化。
-			# schema 已把 plugin 标为必填(见 MCPDevActions), 这里再兜一层并给出可选项。
+			# schema 已把 plugin 标为必填(见 MCPActions), 这里再兜一层并给出可选项。
 			var plugin := VariantTool.get_string(args, "plugin").strip_edges()
 			if plugin == "":
 				return server._fail("build 必须指定 plugin(要全部构建请显式传 \"all\")。可选: %s"

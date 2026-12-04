@@ -5,18 +5,18 @@ extends RefCounted
 ## 未登记的工具按破坏性 + core 处理 —— 漏标只会多提示一次, 不会静默当安全操作。
 
 const READ_ONLY := [
-	"validate", "list_dir", "classdb_query", "get_logs",
+	"validate_script", "list_dir", "query_classdb", "get_logs",
 	"get_scene_tree", "get_node_info", "get_interactables",
 	"get_project_info", "get_editor_activity", "list_instances",
-	"search_symbols", "find_resource_users", "script_status", "read_file",
-	"crash_report", "whoami", "tool_search", "list_toolsets", "changes_since",
-	"job_wait", "job_list", "wait_for",
+	"search_symbols", "search_resource_users", "check_script_freshness", "read_file",
+	"crash_report", "whoami", "search_tools", "list_toolsets", "changes_since",
+	"job_wait", "job_list", "wait_for_state",
 ]
 
 const MUTATING := [
-	"take_screenshot", "resource_inspect", "set_node_property", "add_node", "undo_redo",
-	"save", "open_scene", "use_instance", "clear_logs", "refresh_tools", "perf", "job_cancel",
-	"enable_toolset", "export_build",
+	"take_screenshot", "inspect_resource", "set_node_property", "add_node", "undo",
+	"save_scene", "open_scene", "use_instance", "clear_logs", "refresh_tools", "measure_perf", "job_cancel",
+	"set_toolsets", "export_build",
 	"simulate_click", "simulate_drag", "simulate_key", "simulate_text", "simulate_scroll",
 	"run_tests",
 ]
@@ -24,39 +24,39 @@ const MUTATING := [
 const DESTRUCTIVE := [
 	"write_file", "delete_file", "move_file",
 	"remove_node", "apply_scene_edits",
-	"set_main_scene", "project_setting", "reimport", "create_resource",
-	"restart_editor", "game_control", "launch_project", "build_native",
-	"call_node_method", "eval_code", "gd_batch",
+	"set_main_scene", "set_project_setting", "reimport", "create_resource",
+	"restart_editor", "control_game", "launch_project", "build_native",
+	"call_node_method", "eval_code", "run_batch",
 ]
 
-## 默认可见的域: 覆盖日常 80% 动作。其余域按需 tool_search + enable_toolset 展开。
+## 默认可见的域: 覆盖日常 80% 动作。其余域按需 search_tools + set_toolsets 展开。
 const DEFAULT_TOOLSET := "core"
 
 const TOOLSETS := {
 	"core": [
-		"get_project_info", "whoami", "tool_search", "enable_toolset",
+		"get_project_info", "whoami", "search_tools", "set_toolsets",
 		"read_file", "write_file", "search_symbols", "get_logs",
-		"get_scene_tree", "get_node_info", "apply_scene_edits", "save", "gd_batch", "changes_since",
+		"get_scene_tree", "get_node_info", "apply_scene_edits", "save_scene", "run_batch", "changes_since",
 	],
 	"scene": [
-		"add_node", "set_node_property", "remove_node", "undo_redo", "open_scene",
+		"add_node", "set_node_property", "remove_node", "undo", "open_scene",
 	"get_interactables", "call_node_method", "get_editor_activity",
 	],
 	"live": [
-		"game_control", "launch_project", "simulate_click", "simulate_drag", "simulate_key",
-		"simulate_text", "simulate_scroll", "take_screenshot", "wait_for", "perf", "eval_code",
+		"control_game", "launch_project", "simulate_click", "simulate_drag", "simulate_key",
+		"simulate_text", "simulate_scroll", "take_screenshot", "wait_for_state", "measure_perf", "eval_code",
 		"crash_report",
 	],
 	"verify": [
-		"run_tests", "job_wait", "job_list", "job_cancel", "validate", "script_status",
+		"run_tests", "job_wait", "job_list", "job_cancel", "validate_script", "check_script_freshness",
 		"clear_logs", "refresh_tools", "list_toolsets",
 	],
 	"assets": [
-		"list_dir", "classdb_query", "resource_inspect", "find_resource_users",
+		"list_dir", "query_classdb", "inspect_resource", "search_resource_users",
 		"create_resource", "reimport", "export_build",
 	],
 	"project": [
-		"delete_file", "move_file", "set_main_scene", "project_setting",
+		"delete_file", "move_file", "set_main_scene", "set_project_setting",
 		"restart_editor", "build_native", "list_instances", "use_instance",
 	],
 }

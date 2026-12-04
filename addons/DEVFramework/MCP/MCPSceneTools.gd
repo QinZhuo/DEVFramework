@@ -85,14 +85,14 @@ static func register(add_tool: Callable) -> void:
 		_handle_apply_scene_edits)
 
 	## 【撤销】apply_scene_edits 的另一半: 它以"一次 Ctrl+Z 整体撤销"为卖点, 却没把撤销动作交给
-	add_tool.call("undo_redo",
+	add_tool.call("undo",
 		"撤销/重做当前编辑场景的改动(与编辑器 Ctrl+Z / Ctrl+Shift+Z 同一条撤销栈, 会让用户的撤销历史一起前进)。apply_scene_edits 等场景编辑之后用它自我回退。steps 可一次连撤多步; 撤到底或无可重做时返回实际执行了几步。",
 		{"type": "object", "properties": {
 			"action": {"type": "string", "enum": ["undo", "redo"], "description": "undo=撤销, redo=重做, 默认 undo"},
 			"steps": {"type": "integer", "minimum": 1, "description": "连续执行几步, 默认 1"},
 			"scene": MCPToolContract.scene_expect(),
 		}, "required": ["action"]},
-		_handle_undo_redo)
+		_handle_undo)
 
 ## ======= 实现 =======
 
@@ -689,7 +689,7 @@ static func _dry_run_edits(ops: Array, root: Node) -> Dictionary:
 	})
 
 ## 撤销/重做。
-static func _handle_undo_redo(args: Dictionary) -> Dictionary:
+static func _handle_undo(args: Dictionary) -> Dictionary:
 	var drift := MCPEditorEnv.scene_guard(VariantTool.get_string(args, "scene", ""))
 	if not drift.is_empty():
 		return drift

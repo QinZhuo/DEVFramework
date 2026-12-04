@@ -1495,11 +1495,11 @@ func _paste_to_selected() -> void:
 			if first_error == "":
 				first_error = String(result["error"])
 
-	var undo_redo: Object = editor_interface.get_editor_undo_redo()
-	if undo_redo == null:
+	var undo: Object = editor_interface.get_editor_undo_redo()
+	if undo == null:
 		printerr("DefTable: 无法获取 EditorUndoRedoManager, 粘贴失败")
 		return
-	undo_redo.create_action("DefTable 粘贴赋值")
+	undo.create_action("DefTable 粘贴赋值")
 	var edited_resources := {}
 	var changed := 0
 	for i in edited_cells.size():
@@ -1520,16 +1520,16 @@ func _paste_to_selected() -> void:
 				first_error = "%s 列的元素类型与属性 %s 不匹配" % [String(columns[pos.x]), String(pname)]
 			continue
 		changed += 1
-		undo_redo.add_do_property(res, pname, newv)
-		undo_redo.add_undo_property(res, pname, old)
+		undo.add_do_property(res, pname, newv)
+		undo.add_undo_property(res, pname, old)
 		edited_resources[res] = res.resource_path
 	if changed == 0:
 		# 没有任何真实改动: 不提交事务, 免得白白存盘 + scan + 全量重载(选中/滚动全部复位)
-		undo_redo.cancel_action()
+		undo.cancel_action()
 	else:
-		undo_redo.add_do_method(self, "_persist_resources", edited_resources.keys(), edited_resources.values())
-		undo_redo.add_undo_method(self, "_persist_resources", edited_resources.keys(), edited_resources.values())
-		undo_redo.commit_action()
+		undo.add_do_method(self, "_persist_resources", edited_resources.keys(), edited_resources.values())
+		undo.add_undo_method(self, "_persist_resources", edited_resources.keys(), edited_resources.values())
+		undo.commit_action()
 
 	# 粘贴改值后文本/列宽/行高都可能变化: 失效缓存并整体重算布局。
 	_text_cache.clear()

@@ -10,7 +10,7 @@ extends TestCase
 
 const MCPEditorEnv := preload("res://addons/DEVFramework/MCP/MCPEditorEnv.gd")
 const MCPFileTools := preload("res://addons/DEVFramework/MCP/MCPFileTools.gd")
-const MCPResourceTools := preload("res://addons/DEVFramework/MCP/MCPResourceTools.gd")
+const MCPAssetTools := preload("res://addons/DEVFramework/MCP/MCPAssetTools.gd")
 const ProcessState := preload("res://addons/DEVFramework/MCP/MCPProcessState.gd")
 
 ## project.godot 的真实哈希(守卫要拿它做基线对照)。
@@ -22,7 +22,7 @@ static var _saved_project_baseline := ""
 ## 守卫的基线是本进程静态状态, 必须记原值并在 cleanup 还原, 否则会污染后续用例与真实服务器。
 func _prepare_project_state() -> void:
 	if _project_hash.is_empty():
-		_project_hash = MCPFileTools.content_hash(MCPResourceTools.PROJECT_FILE)
+		_project_hash = MCPFileTools.content_hash(MCPAssetTools.PROJECT_FILE)
 	_saved_project_baseline = ProcessState.project_baseline
 
 
@@ -74,8 +74,8 @@ func test_scene_save_guard_mismatch_is_conflict() -> void:
 func test_project_guard_without_baseline_allows() -> void:
 	_prepare_project_state()
 	ProcessState.project_baseline = ""
-	assert_eq(MCPResourceTools._project_write_guard({}), {}, "还没写过时不能拦(证明不了冲突)")
-	assert_eq(MCPResourceTools._project_write_guard({"if_match": "*"}), {}, "if_match=* 且文件存在应放行")
+	assert_eq(MCPAssetTools._project_write_guard({}), {}, "还没写过时不能拦(证明不了冲突)")
+	assert_eq(MCPAssetTools._project_write_guard({"if_match": "*"}), {}, "if_match=* 且文件存在应放行")
 
 
 ## -- ⑤ 基线漂移(被别人整份重写) = conflict, 且一个字节都不写 --
@@ -83,28 +83,28 @@ func test_project_guard_drift_is_conflict() -> void:
 	_prepare_project_state()
 	assert_false(_project_hash.is_empty(), "project.godot 应存在")
 	ProcessState.project_baseline = "sha256:stale"
-	var guard := MCPResourceTools._project_write_guard({})
+	var guard := MCPAssetTools._project_write_guard({})
 	assert_false(guard.is_empty(), "磁盘已被别人改过时必须拦")
 	assert_eq(str(guard.get("error_category", "")), "conflict", "应归为 conflict")
 	var sc: Dictionary = guard.get("structuredContent", {})
 	assert_eq(str(sc.get("expected_hash", "")), "sha256:stale", "应回基线")
 	assert_eq(str(sc.get("current_hash", "")), _project_hash, "应回磁盘当前哈希")
 	assert_eq(int(sc.get("wrote_bytes", -1)), 0, "冲突时写入字节数必须为 0")
-	assert_eq(MCPResourceTools._project_write_guard({"force": true}), {}, "force=true 应放行")
+	assert_eq(MCPAssetTools._project_write_guard({"force": true}), {}, "force=true 应放行")
 
 
 ## -- ⑤ 显式 if_match 不成立 = conflict(优先级高于基线) --
 func test_project_guard_if_match_mismatch_is_conflict() -> void:
 	_prepare_project_state()
 	ProcessState.project_baseline = _project_hash
-	var guard := MCPResourceTools._project_write_guard({"if_match": "sha256:not-the-current-one"})
+	var guard := MCPAssetTools._project_write_guard({"if_match": "sha256:not-the-current-one"})
 	assert_false(guard.is_empty(), "if_match 不成立时必须拦")
 	assert_eq(str(guard.get("error_category", "")), "conflict", "应归为 conflict")
-	assert_eq(MCPResourceTools._project_write_guard({"if_match": _project_hash}), {}, "if_match 命中且基线一致应放行")
+	assert_eq(MCPAssetTools._project_write_guard({"if_match": _project_hash}), {}, "if_match 命中且基线一致应放行")
 
 
 ## -- ①/⑤ 基线必须跨"域脚本重编译"存活(refresh_tools 会清 _mod_cache 重编译域) --
-## 这是实测抓到的真 bug: 基线原先放在 MCPEditorEnv/MCPResourceTools 的 static var 里, 而 refresh_tools
+## 这是实测抓到的真 bug: 基线原先放在 MCPEditorEnv/MCPAssetTools 的 static var 里, 而 refresh_tools
 ## 每次重建都会生成**全新的 GDScript 对象**, 域自己的 static 随之归零 —— 表现是"刷新一下工具表,
 ## 保存守卫就悄悄失效"(不报错, 只是不再拦)。所以基线迁到 MCPProcessState(只经 preload 加载, 单一对象)。
 ## 这里用"手工重编译出的副本"等价模拟重建后的新副本, 钉住"换副本仍读得到同一条基线"。
@@ -119,7 +119,7 @@ func test_baselines_survive_domain_recompile() -> void:
 	assert_eq(str(ProcessState.scene_baselines.get("res://Durability.tscn", "")), "sha256:keep",
 		"基线应落在进程级模块里")
 	_prepare_project_state()
-	MCPResourceTools.seed_project_baseline()
+	MCPAssetTools.seed_project_baseline()
 	assert_eq(ProcessState.project_baseline, _project_hash, "project.godot 基线也应落在进程级模块里且等于磁盘哈希")
 
 

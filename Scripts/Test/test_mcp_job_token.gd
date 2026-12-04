@@ -9,6 +9,7 @@ extends TestCase
 
 const JobTool := preload("res://addons/DEVFramework/Core/Tool/JobTool.gd")
 const MCPDevServer := preload("res://addons/DEVFramework/MCP/MCPDevServer.gd")
+const MCPIdentity := preload("res://addons/DEVFramework/MCP/MCPIdentity.gd")
 
 ## 会话表是进程级静态状态: 用例会灌一堆假身份, 收尾必须还原, 否则污染同进程的 whoami。
 static var _saved_sessions := {}
@@ -16,7 +17,7 @@ static var _saved_sessions := {}
 
 func cleanup() -> void:
 	if not _saved_sessions.is_empty():
-		MCPDevServer._sessions = _saved_sessions.duplicate(true)
+		MCPIdentity._sessions = _saved_sessions.duplicate(true)
 
 
 ## -- 凭据形状: 12 位十六进制, 且批量生成不重复 --
@@ -73,14 +74,14 @@ func test_claim_is_first_come_and_recorded() -> void:
 
 ## -- 会话表上限: 长跑实例里"谁在连我"不能无限涨(诊断表, 不是审计日志) --
 func test_session_table_is_capped() -> void:
-	_saved_sessions = MCPDevServer._sessions.duplicate(true)
-	MCPDevServer._touch_session("shared", "initialize")   # 兜底身份: 淘汰逻辑必须永远留着它
-	for i in range(MCPDevServer.MAX_SESSIONS + 40):
-		MCPDevServer._touch_session("probe_actor_%d" % i, "tools/call")
-	assert_true(MCPDevServer._sessions.size() <= MCPDevServer.MAX_SESSIONS,
-		"会话表应被压到上限 %d 内, 实际 %d" % [MCPDevServer.MAX_SESSIONS, MCPDevServer._sessions.size()])
-	assert_true(MCPDevServer._sessions.has("shared"), "shared 是兜底身份, 淘汰时必须留着")
-	MCPDevServer._sessions = _saved_sessions.duplicate(true)
+	_saved_sessions = MCPIdentity._sessions.duplicate(true)
+	MCPIdentity._touch("shared", "initialize", {})   # 兜底身份: 淘汰逻辑必须永远留着它
+	for i in range(MCPIdentity.MAX_SESSIONS + 40):
+		MCPIdentity._touch("probe_actor_%d" % i, "tools/call", {})
+	assert_true(MCPIdentity._sessions.size() <= MCPIdentity.MAX_SESSIONS,
+		"会话表应被压到上限 %d 内, 实际 %d" % [MCPIdentity.MAX_SESSIONS, MCPIdentity._sessions.size()])
+	assert_true(MCPIdentity._sessions.has("shared"), "shared 是兜底身份, 淘汰时必须留着")
+	MCPIdentity._sessions = _saved_sessions.duplicate(true)
 	_saved_sessions = {}
 
 

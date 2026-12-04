@@ -19,16 +19,16 @@ static func _compile_error_log() -> LogCaptureTool:
 
 ## ======= 域注册入口 =======
 static func register(add_tool: Callable) -> void:
-	add_tool.call("validate",
+	add_tool.call("validate_script",
 		"统一验证入口。kind=script: 验证GDScript语法/可编译性(传path读磁盘或传code源码), 返回是否有效与错误明细; kind=resource: 验证资源/场景能否被引擎加载(排查.tres/.tscn损坏或依赖缺失)。",
 		{"type": "object", "properties": {
 			"kind": {"type": "string", "enum": ["script", "resource"], "description": "验证类型, 默认 script"},
 			"path": MCPToolContract.str_arg("目标 res:// 路径(script 与 code 二选一)"),
 			"code": MCPToolContract.str_arg("kind=script 时可直接传源码文本")
 		}},
-		_handle_validate)
+		_handle_validate_script)
 
-	add_tool.call("classdb_query",
+	add_tool.call("query_classdb",
 		"查询Godot类API(方法/属性/信号/枚举)。search模糊搜类名, class_name查指定类成员。写脚本前确认API签名用。返回JSON。",
 		{"type": "object", "properties": {
 			"class_name": {"type": "string", "description": "要查询的类名(如 CharacterBody2D/Button), 提供后返回该类的成员清单"},
@@ -37,17 +37,17 @@ static func register(add_tool: Callable) -> void:
 			"properties": {"type": "boolean", "description": "是否返回属性清单, 默认 true"},
 			"signals": {"type": "boolean", "description": "是否返回信号清单, 默认 true"}
 		}},
-		_handle_classdb_query)
+		_handle_query_classdb)
 
 ## ======= 实现 =======
 
-## validate 的分派: 只按 kind 选实现。
-static func _handle_validate(args: Dictionary) -> Dictionary:
+## validate_script 的分派: 只按 kind 选实现。
+static func _handle_validate_script(args: Dictionary) -> Dictionary:
 	if VariantTool.get_string(args, "kind", "script") == "resource":
 		return await _handle_validate_resource(args)
-	return await _handle_validate_script(args)
+	return await _validate_script_impl(args)
 
-static func _handle_validate_script(args: Dictionary) -> Dictionary:
+static func _validate_script_impl(args: Dictionary) -> Dictionary:
 	var path: String = VariantTool.get_string(args, "path")
 	var code: String = VariantTool.get_string(args, "code")
 	if path.is_empty() and code.is_empty():
@@ -190,7 +190,7 @@ static func _handle_validate_resource(args: Dictionary) -> Dictionary:
 	})
 
 ## 查询 Godot 类的 API(方法/属性/信号)。
-static func _handle_classdb_query(args: Dictionary) -> Dictionary:
+static func _handle_query_classdb(args: Dictionary) -> Dictionary:
 	var query_class: String = VariantTool.get_string(args, "class_name")
 	var search: String = VariantTool.get_string(args, "search")
 	var want_methods: bool = VariantTool.get_bool(args, "methods", true)

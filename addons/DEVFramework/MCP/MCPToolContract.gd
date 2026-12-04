@@ -85,7 +85,7 @@ static func eval_code_schema() -> Dictionary:
 		"process": {"type": "string", "enum": ["editor", "game"], "description": "在哪个进程执行: editor=编辑器进程; game=游戏进程(需游戏运行; 导出运行时=本进程)。必填。"},
 		"code": code_arg(),
 		"timeout_ms": code_timeout_arg(),
-		"auto_resume": {"type": "boolean", "description": "仅 process=game 有意义: 游戏断点暂停时先 game_control(action=continue) 再执行(默认 false)。"},
+		"auto_resume": {"type": "boolean", "description": "仅 process=game 有意义: 游戏断点暂停时先 control_game(action=continue) 再执行(默认 false)。"},
 		"allow_stale": {"type": "boolean", "description": "跳过脚本新鲜度闸门, 允许在 磁盘已改、进程仍是旧代码 时执行。仅供只读排查; 写操作不要用。默认 false。"},
 	}, "required": ["process"]}
 

@@ -34,8 +34,8 @@ const PROMPTS := [
 按取证优先的顺序做, 不要先改代码:
 1. `crash_report(scope=full)` —— 最近一次非正常退出、存活时长、故障模块@偏移。连续两次模块+偏移相同 = 同一个 bug 没修好。
 2. `get_logs(process=game, kind=error, max=50)` —— 游戏侧脚本错误栈。
-3. 若游戏被断点暂停(工具回 error_category=game_breaked): 先 `get_logs` 取栈, 再 `game_control(action=continue)` 或 `stop`。
-4. 定位到文件后用 `read_file` + `search_symbols` 找调用点, 改完 `validate` 校验语法再 `game_control(action=start)` 复现。
+3. 若游戏被断点暂停(工具回 error_category=game_breaked): 先 `get_logs` 取栈, 再 `control_game(action=continue)` 或 `stop`。
+4. 定位到文件后用 `read_file` + `search_symbols` 找调用点, 改完 `validate_script` 校验语法再 `control_game(action=start)` 复现。
 汇报必须包含: 故障点(文件:行)、直接原因、修复动作、验证结果。""",
 	},
 	{
@@ -61,7 +61,7 @@ const PROMPTS := [
 1. `whoami` —— 本次会话的调用统计与注册表健康。
 2. `get_logs(process=editor, contains="工具调用")` —— 若开了入参日志, 这里是调用流水。
 3. 对被改过的场景: `get_editor_activity` 看是否有未保存修改; 有则说明"需要 save 才会落盘"。
-4. 对被改过的脚本: `script_status` 确认磁盘与进程内版本是否一致(不一致 = 需要 restart 或 refresh_tools)。
+4. 对被改过的脚本: `check_script_freshness` 确认磁盘与进程内版本是否一致(不一致 = 需要 restart 或 refresh_tools)。
 输出三张清单: 已落盘、仅内存(需保存)、有副作用未回滚(可撤销的说明撤销方式)。""",
 	},
 ]

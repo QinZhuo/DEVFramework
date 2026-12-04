@@ -100,7 +100,7 @@ static func _guard_runtime(baseline: int, tree: SceneTree) -> Dictionary:
 		"category": "stale_code",
 		"message": _describe_block(live, stuck),
 		"retryable": true,
-		"recovery": "调用 game_control(action=start) 重启游戏(会自动停止旧实例)后重试。",
+		"recovery": "调用 control_game(action=start) 重启游戏(会自动停止旧实例)后重试。",
 		"reloaded": [] as Array[String],
 	}
 

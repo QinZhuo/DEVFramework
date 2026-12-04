@@ -40,7 +40,7 @@ static func register(add_tool: Callable) -> void:
 		}, "required": ["path"]},
 		_handle_set_main_scene)
 
-	add_tool.call("project_setting",
+	add_tool.call("set_project_setting",
 		"读写任意项目设置项(如 application/config/name)。value 缺省=读取; 提供 value=写入并保存。数组/对象值会自动还原为真正的 Variant。",
 		{"type": "object", "properties": {
 			"name": {"type": "string", "description": "设置项名称"},
@@ -48,9 +48,9 @@ static func register(add_tool: Callable) -> void:
 			"if_match": MCPToolContract.if_match_arg("res://project.godot"),
 			"force": MCPToolContract.force_arg("确认要覆盖别人刚写进 project.godot 的设置"),
 		}, "required": ["name"]},
-		_handle_project_setting)
+		_handle_set_project_setting)
 
-	add_tool.call("save",
+	add_tool.call("save_scene",
 		"保存当前场景或全部已打开场景 + 项目设置。scope=scene(默认)只存当前编辑场景; scope=all 存全部场景并写 project.godot。'只存当前场景'与'存全部'是同一个问题的两个取值, 分成两个工具会让人赌'没有别的场景是脏的'。**存的是编辑器当前的场景** —— 多调用方共用一个编辑器时, 别人一次 open_scene 就会把它换掉, 故建议带 path 做前置校验。**保存前会校验磁盘**: 若场景文件在你(编辑器)加载后被别人改过(例如另一个调用方 write_file 过它), 本次保存被拒绝并回 error_category=conflict + 两边 hash; 确认要覆盖才带 force=true。scope=all 时任一场景冲突就整体不存。",
 		{"type": "object", "properties": {
 			"scope": {"type": "string", "enum": ["scene", "all"], "description": "保存范围, 默认 scene=当前编辑场景; all=全部已打开场景 + 项目设置"},
@@ -73,7 +73,7 @@ static func register(add_tool: Callable) -> void:
 		}, "required": ["path", "script"]},
 		_handle_create_resource)
 
-	add_tool.call("resource_inspect",
+	add_tool.call("inspect_resource",
 		"检视一个资源, mode 决定看什么。tree(默认)=读 .tres/.tscn 的完整属性树(递归): 返回类型/导出属性/嵌套子资源/引用的脚本, **对 .tscn 还给出节点结构(root/各节点 path+type+script), 无需先在编辑器打开**; 但要读运行时属性值仍需 open_scene 后用 get_scene_tree / get_node_info。thumbnail=取编辑器为它生成的**预览缩略图**(视角固定、尺寸由编辑器缩略图设置决定), path 传**源文件**(如 .vox, 需已导入)。render=离屏渲染, **相机可调**(yaw/pitch/dist/size/bg/transparent), 用于逐角度放大核对造型。thumbnail/render 产出只是落盘 PNG, 删掉即回退。",
 		{"type": "object", "properties": {
 			"path": MCPToolContract.str_arg("资源路径: tree 传 .tres/.tscn; thumbnail 传已导入的源文件(如 .vox); render 传 Mesh/.mesh/含 Mesh 的 .tscn"),
@@ -86,7 +86,7 @@ static func register(add_tool: Callable) -> void:
 			"bg": {"type": "string", "description": "mode=render: 背景色 #rrggbb, 默认 #2a2d33"},
 			"transparent": {"type": "boolean", "description": "mode=render: 透明背景, 默认 false"}
 		}, "required": ["path"]},
-		_handle_resource_inspect)
+		_handle_inspect_resource)
 
 
 ## ======= 实现 =======
@@ -128,7 +128,7 @@ static func _project_write_guard(args: Dictionary) -> Dictionary:
 		return MCPResult.err_conflict(
 			"project.godot 已变化: 你的 if_match 是 %s, 磁盘当前是 %s。本次没有写入任何内容。" % [
 				if_match, current if not current.is_empty() else "(文件缺失)"],
-			"重新读一次再决定(project_setting 不带 value 就是读); 确认要覆盖时才带 force=true。",
+			"重新读一次再决定(set_project_setting 不带 value 就是读); 确认要覆盖时才带 force=true。",
 			{"path": PROJECT_FILE, "if_match": if_match, "current_hash": current, "wrote_bytes": 0})
 	if VariantTool.get_bool(args, "force"):
 		return {}
@@ -177,9 +177,9 @@ static func _to_res_path(ref: String) -> String:
 
 
 ## 项目设置项读写统一入口: value 缺省=读取, 提供=写入并保存。
-static func _handle_project_setting(args: Dictionary) -> Dictionary:
+static func _handle_set_project_setting(args: Dictionary) -> Dictionary:
 	if args.has("value"):
-		return _handle_set_project_setting(args)
+		return _handle_write_project_setting(args)
 	return _handle_get_project_setting(args)
 
 
@@ -195,7 +195,7 @@ static func _handle_get_project_setting(args: Dictionary) -> Dictionary:
 ## ======= 一处合法的裸读: "value" =======
 ## 读写合一: value 缺省=读取, 提供=写入, 故不能用 VariantTool.get_* 判别缺省。
 ## 这是**约定而非守卫**: 契约自检只校验 VariantTool 写法, 新增 handler 需自律。
-static func _handle_set_project_setting(args: Dictionary) -> Dictionary:
+static func _handle_write_project_setting(args: Dictionary) -> Dictionary:
 	var name := VariantTool.get_string(args, "name")
 	if name.is_empty():
 		return MCPResult.fail("必须提供 name")
@@ -406,8 +406,8 @@ static func _has_resource_property(res: Resource, key: String) -> bool:
 	return false
 
 
-## resource_inspect 的统一入口: mode 决定看属性树还是出图。
-static func _handle_resource_inspect(args: Dictionary) -> Dictionary:
+## inspect_resource 的统一入口: mode 决定看属性树还是出图。
+static func _handle_inspect_resource(args: Dictionary) -> Dictionary:
 	var mode := VariantTool.get_string(args, "mode", "tree").strip_edges()
 	if mode.is_empty():
 		mode = "tree"
@@ -592,7 +592,7 @@ class PreviewReceiver extends RefCounted:
 		tex = preview
 
 
-## ======= resource_inspect(mode=render): 可调相机的离屏渲染 =======
+## ======= inspect_resource(mode=render): 可调相机的离屏渲染 =======
 static func _preview_by_render(path: String, args: Dictionary) -> Dictionary:
 	if not ResourceLoader.exists(path):
 		return MCPResult.fail("资源不存在: %s" % path)

@@ -19,7 +19,7 @@ const BUILTIN_TESTS := """# run_tests: 默认在独立子进程里跑
   为什么必须这样: 编辑器进程内的 TestRunner 会 `ResetTool.all()` 复位静态态、挂自己的 logger
   抢走错误计数、整段占住主循环 —— 与用户/别的 agent 正在改的东西相撞, 而排队解决不了(同一个进程)。
 - 只有需要断言**编辑器内存态**(打开的场景/选中节点)时才 `in_process=true`; 那会把编辑器静态态复位。
-- 子进程读**磁盘**上的脚本与场景: 编辑器里未保存的改动不会被测到, 所以"边改边测"先 `save`。
+- 子进程读**磁盘**上的脚本与场景: 编辑器里未保存的改动不会被测到, 所以"边改边测"先 `save_scene`。
 
 ## 为什么还是 job
 
@@ -96,12 +96,12 @@ const BUILTIN_MULTI := """# 多个调用方同时操作一个项目
 |---|---|
 | 同时改同一个文件 | `write_file(if_match=...)`: 条件不满足**一个字节都不写**, 回 `conflict` + `current_hash` |
 | 别人在我们读之后改了场景文件, 我们点保存 | **场景基线**: 保存前比对磁盘 hash, 不一致 → `conflict`, 整份覆盖不会发生(启动时给已打开场景补基线, 之后每个场景"第一次被看见"时再懒补一条) |
-| 改一个项目设置把别人的设置写回去 | **project.godot 基线**: `project_setting` / `set_main_scene` 前比对(启动时就建立) |
-| 别人 `open_scene` 换了当前场景, 我们的编辑/保存落错地方 | 写场景类工具与 `save` 的 `scene` / `path` 前置条件 |
+| 改一个项目设置把别人的设置写回去 | **project.godot 基线**: `set_project_setting` / `set_main_scene` 前比对(启动时就建立) |
+| 别人 `open_scene` 换了当前场景, 我们的编辑/保存落错地方 | 写场景类工具与 `save_scene` 的 `scene` / `path` 前置条件 |
 | 同时跑两个长任务(全量测试/原生构建) | **单飞**: 第二个默认不启动(`started_now=false`), `queue=true` 排队 |
 | 别人取消我跑到一半的测试/构建 | **job_token**(启动时返回的一次性凭据) + owner 归属: 凭据对得上才放行, 都对不上且不是自己的要 `force=true` |
 | 我的测试把编辑器/别人的静态态复位了 | `run_tests` 默认在**独立 headless 子进程**里跑, 读磁盘代码 |
-| 别人停掉我正在调试的游戏 | `game_control(action=start)` 返回 `game_token`; stop 与 start 的自动重启都按 token/owner 校验 |
+| 别人停掉我正在调试的游戏 | `control_game(action=start)` 返回 `game_token`; stop 与 start 的自动重启都按 token/owner 校验 |
 
 ## 身份: 默认是 shared(多代理必读)
 
@@ -111,13 +111,13 @@ const BUILTIN_MULTI := """# 多个调用方同时操作一个项目
   服务器据此得到 `name@version` 的 actor。现代 SDK 都会发; 没发的客户端仍落到 `shared`。
 - **显式**: 工具参数 `actor=(你的名字)`, 优先级高于自动身份。
 
-`shared` 的语义是"未知身份, 不参与判定": 此时 `job_cancel` / `game_control(stop)` 的归属校验
+`shared` 的语义是"未知身份, 不参与判定": 此时 `job_cancel` / `control_game(stop)` 的归属校验
 **等于没开** —— 任何调用方都能掐掉别人的任务, 而且不报错。多代理场景请用下面三种办法之一:
 
 1. **job_token / game_token(推荐)**: 启动长任务或游戏时, 结果里带一次性凭据。取消/停止时带上它,
    服务器比对的是凭据本身, 与客户端发不发会话头无关。别把它当秘密存到别人看得到的地方, 它等于所有权。
 2. **显式传 actor**: 每次调用都带 `actor=(你的名字)`, 服务器据此判"是不是我起的"。依赖调用方自觉, 但查得快。
-3. **谁也没证明 = 一律拒绝**: 归属证明不了时 `job_cancel`/`game_control(stop)` 会回 `conflict`, 要你按
+3. **谁也没证明 = 一律拒绝**: 归属证明不了时 `job_cancel`/`control_game(stop)` 会回 `conflict`, 要你按
    ①token ②actor ③claim ④force 的顺序补证明。这是刻意选的:**破坏性操作宁可要一次显式确认, 也不静默放行**。
 
 ## 忘了存 job_token 怎么办(认领)
@@ -142,16 +142,16 @@ const BUILTIN_MULTI := """# 多个调用方同时操作一个项目
 3. 读-改-写一律带 `if_match`; 收到 `conflict` 就重新读, **不要**用同一 hash 盲重试。
 4. 长任务用 `wait_sec=0~5` 拿 `job_id` 再 `job_wait`; 要排队就 `queue=true`。
 5. 场景类写操作带 `scene`; 保存带 `path`。
-6. 边改边测: 先 `save`(子进程读磁盘), 别在全量测试里用 `in_process=true` 去碰别人的编辑器状态。
+6. 边改边测: 先 `save_scene`(子进程读磁盘), 别在全量测试里用 `in_process=true` 去碰别人的编辑器状态。
 
 ## 还没护住(必须知道的边界)
 
 - **编辑器的"当前场景"本身没有锁**: 只能靠 `scene` 前置条件发现"已经变了", 不能阻止别人换。
-- **撤销栈是共享的**: `undo_redo` 撤的是该场景根上的全局栈, 可能撤掉别人的编辑。
+- **撤销栈是共享的**: `undo` 撤的是该场景根上的全局栈, 可能撤掉别人的编辑。
 - **截图/预览产物按时间裁剪**(最多 32 个): 并发截图会挤掉旧文件, 别把路径当长期凭据。
 - **同一项目的多个编辑器实例默认共享 user://**: 目录由 project.godot 的 `config/name` 决定(本项目 =
   `%APPDATA%/Godot/app_userdata/DEVFramework`), 同名副本会写到同一个目录。**这是引擎行为, 不必写代码**,
-  在副本的 project.godot 里加两行即可(或用 `project_setting` 写两次):
+  在副本的 project.godot 里加两行即可(或用 `set_project_setting` 写两次):
   ```
   application/config/use_custom_user_dir=true
   application/config/custom_user_dir_name="DEVFramework_lane2"
@@ -181,8 +181,8 @@ const BUILTIN_CONV := """# 本 MCP 服务器的工具契约约定
 ## 命名
 
 `get_*` 读、`set_*` 写、`list_*`/`search_*` 枚举、`simulate_*` 注入输入。
-读写合一或多动作的工具用参数区分, 名字取动词(`save(scope=scene|all)`、
-`crash_report(scope=exits|full)`、`resource_inspect(mode=tree|thumbnail|render)`)。
+读写合一或多动作的工具用参数区分, 名字取动词(`save_scene(scope=scene|all)`、
+`crash_report(scope=exits|full)`、`inspect_resource(mode=tree|thumbnail|render)`)。
 
 ## 错误分类(error_category)
 
@@ -192,9 +192,9 @@ const BUILTIN_CONV := """# 本 MCP 服务器的工具契约约定
 |---|---|---|
 | validation | 参数/前置条件不满足 | 按 message 改参数, 重试无意义 |
 | transient | 临时失败 | 重试 |
-| game_stopped | 游戏没跑 | `game_control(action=start)` |
-| game_breaked | 游戏被断点/脚本错误暂停 | `game_control(action=continue)` |
-| stale_code | 磁盘改了但进程还是旧代码 | `game_control(action=start)` 重启 |
+| game_stopped | 游戏没跑 | `control_game(action=start)` |
+| game_breaked | 游戏被断点/脚本错误暂停 | `control_game(action=continue)` |
+| stale_code | 磁盘改了但进程还是旧代码 | `control_game(action=start)` 重启 |
 | conflict | 你要写的东西在你读取之后已被别人改动 | 重新读, 合并后用新 hash 重试(别用同一 hash 盲重试) |
 | internal | 服务器内部错误 | 看日志, 别盲目重试 |
 
@@ -219,7 +219,7 @@ const BUILTIN_CONV := """# 本 MCP 服务器的工具契约约定
 - `open_scene` 换掉的是全局"当前编辑场景", `save(scope=scene)` 存的也是它。别人一次
   `open_scene` 就能让你的后续改动/保存落到**另一个场景**上, 而且**不报错**。
 - 所以写场景类工具(`add_node` / `remove_node` / `set_node_property` / `apply_scene_edits` /
-  `call_node_method` / `undo_redo`)支持可选 `scene`: 声明"我以为当前是哪个场景", 不符就回
+  `call_node_method` / `undo`)支持可选 `scene`: 声明"我以为当前是哪个场景", 不符就回
   `error_category=conflict` 且**一个改动都不做**; `save(scope=scene)` 同理用 `path`。
 - 撤销历史按场景根取: 换了场景, Ctrl+Z 撤的是别人那个场景的栈。
 - 要真正并行(各自开场景/各自跑测试), 用**不同项目实例** + `use_instance` 路由。一个编辑器实例
@@ -229,9 +229,9 @@ const BUILTIN_CONV := """# 本 MCP 服务器的工具契约约定
 
 编辑器有两处是"把内存整份写回文件", 覆盖是**静默**的 —— 多调用方下这是最容易"不报错就丢改动"的路径:
 
-- **场景保存**(`save`): 打开场景时记下磁盘 hash(基线), 保存前重算; 不一致 → `error_category=conflict`
+- **场景保存**(`save_scene`): 打开场景时记下磁盘 hash(基线), 保存前重算; 不一致 → `error_category=conflict`
   + 两边 hash + `saved=false`, **一个字节都不写**。`scope=all` 时任一场景冲突就整体不存(不会存一半)。
-- **project.godot**(`set_main_scene` / `project_setting` / `save(scope=all)`): 它本来就是整份写, 改一个键
+- **project.godot**(`set_main_scene` / `set_project_setting` / `save(scope=all)`): 它本来就是整份写, 改一个键
   会把别人的键一起写回旧值。基线不一致 → `conflict` + `wrote_bytes=0`。引擎没有"重新读取设置再合并"
   的接口, 所以这里**只能拒绝不能合并**: 让编辑器重启读到磁盘上的新设置后再改。
 - 两者的逃生口都是 `force=true`, 也都支持显式 `if_match`(与 `write_file` 同一套三形态)。
@@ -255,7 +255,7 @@ const BUILTIN_CONV := """# 本 MCP 服务器的工具契约约定
 - 忘存 token 的恢复路径: `claim=true` —— 仅当 owner 为空/shared 时先到先得认领(记入 `claimed_by` 与日志);
   具名 owner 的任务认领无效, 那种情况下才需要 `force=true`。
 - 显式传了 token 却不匹配 → 直接拒绝(不会退化成 force 兜底): 那说明拿错了凭据。
-- `game_control(action=stop)` 同一套: 停别人的调试游戏(及其 start 时的自动重启)要 `game_token` 或 `force=true`。
+- `control_game(action=stop)` 同一套: 停别人的调试游戏(及其 start 时的自动重启)要 `game_token` 或 `force=true`。
 - 身份默认由客户端在 `_meta` 里自报的 clientInfo 推导(`name@version`); 没自报的客户端
   落到 `shared` —— 这就是为什么 token 是主渠道, actor 只是辅助。
 
@@ -325,11 +325,11 @@ const BUILTIN_PROTOCOL := """# 本服务器的能力面
 ## 工具面: 默认只列 core, 其余按需发现
 
 tools/list 默认只给 13 个 core 工具(读写文件、场景树/节点、apply_scene_edits、save、
-get_logs、search_symbols、get_project_info、whoami、tool_search、enable_toolset、gd_batch)。
+get_logs、search_symbols、get_project_info、whoami、search_tools、set_toolsets、run_batch)。
 其余工具按域分在 scene / live / verify / assets / project, **默认不列出来**:
 
-- 要**调用**某个工具: tool_search(query="关键词") 拿到名字就能直接 call —— 隐藏不等于禁用;
-- 要让它们**出现在清单里**: enable_toolset("scene,live"), 服务器立即推 tools/list_changed。
+- 要**调用**某个工具: search_tools(query="关键词") 拿到名字就能直接 call —— 隐藏不等于禁用;
+- 要让它们**出现在清单里**: set_toolsets("scene,live"), 服务器立即推 tools/list_changed。
 
 为什么这么做: 全量清单每次对话都要占用约 2 万 token 的 schema 税, 而日常只用到其中十来个。
 
@@ -338,9 +338,9 @@ get_logs、search_symbols、get_project_info、whoami、tool_search、enable_too
 任何工具都接受 `fields`(只留结构化结果里的这些顶层字段)、`limit`(截断结果里的数组)、
 `max_chars`(本次输出上限)。一次拿不到全貌时先裁剪, 再按 `next_call` 续读。
 
-## 批处理: gd_batch
+## 批处理: run_batch
 
-`gd_batch(code)` 跑一段 GDScript, 一次完成"建 5 个节点 + 设 8 个属性 + 连 3 根信号",
+`run_batch(code)` 跑一段 GDScript, 一次完成"建 5 个节点 + 设 8 个属性 + 连 3 根信号",
 中间结果留在进程里不进上下文。可用 `api`(find/add/set_props/props/remove_node/connect_node/path_of)、
 `root`、`args`; `dry_run=true` 只记录不改场景。要可撤销的单步编辑仍用 apply_scene_edits。
 
@@ -362,7 +362,7 @@ run_tests / export_build 这类返回 job_id, 用 job_wait 轮询、job_cancel �
 
 - 改了 MCP **域脚本**: refresh_tools 重建注册表(返回 schema_fingerprint, 同值=没变)。
 - 改了 **MCPDevServer / MCPRpc / MCPTransport / MCPFormat**: 必须 restart_editor。
-- eval_code / gd_batch 跑的是进程内代码: 脚本改了但进程没换, 返回里会带 stale 提示。
+- eval_code / run_batch 跑的是进程内代码: 脚本改了但进程没换, 返回里会带 stale 提示。
 - 想确认"我上次读之后有没有变": read_file(if_match=上次的 content_hash) 回 {unchanged:true};
   想知道"这个服务器改过什么": changes_since(since=上次的 rev)。
 

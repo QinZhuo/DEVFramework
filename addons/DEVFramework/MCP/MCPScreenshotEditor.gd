@@ -5,16 +5,16 @@ extends RefCounted
 
 const MCPResult := preload("res://addons/DEVFramework/MCP/MCPResult.gd")
 const MCPScreenshotTools := preload("res://addons/DEVFramework/MCP/MCPScreenshotTools.gd")
-const MCPResourceTools := preload("res://addons/DEVFramework/MCP/MCPResourceTools.gd")
+const MCPAssetTools := preload("res://addons/DEVFramework/MCP/MCPAssetTools.gd")
 
 ## ======= 域入口: 编辑器侧捕获 =======
 static func capture_editor_side(capture_type: String, args: Dictionary) -> Dictionary:
 	# 本函数只服务编辑器进程。
 	if not Engine.is_editor_hint():
 		return MCPResult.fail("take_screenshot: editor/scene 只能在编辑器进程捕获, 当前进程不可用(检查主服务器是否漏了 _mode 判断)")
-	# scene 的渲染归属在资源域(与 resource_inspect 的 render 同一个底座), 这里只转发。
+	# scene 的渲染归属在资源域(与 inspect_resource 的 render 同一个底座), 这里只转发。
 	if capture_type == "scene":
-		return await MCPResourceTools.scene_thumbnail(args)
+		return await MCPAssetTools.scene_thumbnail(args)
 	if capture_type != "editor":
 		# 这里**故意不做**"视作 editor"的兜底: schema 的 enum + MCPToolContract 只挡协议路径。
 		return MCPResult.fail("capture_type=%s 不是本域支持的模式(本域只做 editor / scene; game 由主服务器转发去游戏进程)" % capture_type)
@@ -22,7 +22,7 @@ static func capture_editor_side(capture_type: String, args: Dictionary) -> Dicti
 	if img == null or img.is_empty():
 		return MCPResult.fail("截图失败: 编辑器视口纹理为空")
 	# 统一走 ScreenshotTool: 颜色处理(auto 判定) -> 缩放 -> 保存。
-	var shot: Dictionary = MCPResourceTools.save_shot(img, capture_type, args)
+	var shot: Dictionary = MCPAssetTools.save_shot(img, capture_type, args)
 	if not shot.get("ok", false):
 		return MCPResult.fail(str(shot.get("error", "截图失败")))
 	var out := MCPResult.ok_json({

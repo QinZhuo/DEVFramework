@@ -2,7 +2,7 @@
 extends RefCounted
 
 ## ======= 批处理域: 一段脚本做完多步编辑 =======
-## gd_batch 把"建 N 个节点 + 设 M 个属性 + 连信号"压成一次调用, 中间结果留在进程里不进上下文。
+## run_batch 把"建 N 个节点 + 设 M 个属性 + 连信号"压成一次调用, 中间结果留在进程里不进上下文。
 const MCPResult := preload("res://addons/DEVFramework/MCP/MCPResult.gd")
 
 static var _root_provider: Callable = Callable()
@@ -14,18 +14,18 @@ static func bind(root_provider: Callable) -> void:
 static func tools() -> Array:
 	return [
 		{
-			"name": "gd_batch",
+			"name": "run_batch",
 			"desc": "执行一段 GDScript 完成多步场景编辑, 只回摘要与最后表达式的值。可用 api / root / args; dry_run=true 只记录不改场景。api: find/add/set_props/props/remove_node/connect_node/path_of。",
 			"schema": {"type": "object", "properties": {
 				"code": {"type": "string", "description": "方法体 GDScript(缩进自动处理)。用 return 交回结果; 例: var p = api.add(\"Node3D\", \"Enemy\", \"\", {}) 然后 return p。"},
 				"dry_run": {"type": "boolean", "description": "true=只把将执行的操作记进 log, 不真正改场景。"},
 			}, "required": ["code"]},
-			"handler": _handle_gd_batch,
+			"handler": _handle_run_batch,
 		},
 	]
 
 
-static func _handle_gd_batch(args: Dictionary) -> Dictionary:
+static func _handle_run_batch(args: Dictionary) -> Dictionary:
 	if not _root_provider.is_valid():
 		return MCPResult.err_internal("批处理域未绑定宿主", "调用 refresh_tools 重建注册表")
 	var root: Variant = _root_provider.call()

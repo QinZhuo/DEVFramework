@@ -18,17 +18,18 @@ const MCPFormat := preload("res://addons/DEVFramework/MCP/MCPFormat.gd")
 const MCPToolContract := preload("res://addons/DEVFramework/MCP/MCPToolContract.gd")
 ## 工具元数据(分类/工具集/确认策略): 服务器要按它过滤与判定, 故编译期绑定。
 const MCPToolMeta := preload("res://addons/DEVFramework/MCP/MCPToolMeta.gd")
+const MCPIdentity := preload("res://addons/DEVFramework/MCP/MCPIdentity.gd")
 
 ## ------- 工具域文件 -------
 ## 域脚本 = 一个文件一组工具, 统一暴露 static func register(add_tool) 或 static func tools()。
 ## 只有**零编辑器引用**的域才能在这里 const preload(否则编辑器类会进导出包解析图);
-## 含编辑器引用的域(MCPProjectTools / MCPDevToolsEditor / MCPResourceTools 等)走 _mod()。
+## 含编辑器引用的域(MCPProjectTools / MCPEvalEditor / MCPAssetTools 等)走 _mod()。
 ## 判据: 域脚本里出现 Editor* 类的代码引用(注释不算)即为越界。
-const MCPCodeIndex := preload("res://addons/DEVFramework/MCP/MCPCodeIndex.gd")
+const MCPSearchTools := preload("res://addons/DEVFramework/MCP/MCPSearchTools.gd")
 const MCPFileTools := preload("res://addons/DEVFramework/MCP/MCPFileTools.gd")
 const MCPLogTools := preload("res://addons/DEVFramework/MCP/MCPLogTools.gd")
 const MCPUITools := preload("res://addons/DEVFramework/MCP/MCPUITools.gd")
-const MCPValidateTools := preload("res://addons/DEVFramework/MCP/MCPValidateTools.gd")
+const MCPCheckTools := preload("res://addons/DEVFramework/MCP/MCPCheckTools.gd")
 
 ## MCP 目录(域脚本都在这儿), 供 _mod() 按路径取用。
 ## MCP 目录保持扁平: 域脚本里既有编辑器专用域, 也有运行时域(勾 runtime_enabled 时进包),
@@ -136,13 +137,13 @@ var _game_breaked := false
 ## 断点诊断只能靠它。
 var _game_error_digest: Array[Dictionary] = []
 ## 断点期间仍可安全执行的工具(只读缓冲, 不依赖主循环)。
-## game_control 必须在内: 它正是解暂停的那把钥匙, 拦它等于把出口锁在里面。
-const _BREAK_SAFE_TOOLS := ["get_logs", "clear_logs", "game_control"]
+## control_game 必须在内: 它正是解暂停的那把钥匙, 拦它等于把出口锁在里面。
+const _BREAK_SAFE_TOOLS := ["get_logs", "clear_logs", "control_game"]
 ## 错误副本条数上限(见 LogCaptureTool.error_sink)
 const GAME_ERROR_DIGEST_KEEP := 20
 ## 游戏用例运行期间仍放行的工具。用例是长任务, 轮询/取消必须能进来;
-## wait_for 也必须在内 —— 用例常"点了等结果"。
-const _GAME_TESTS_OPEN_TOOLS := ["run_tests", "job_wait", "job_cancel", "job_list", "wait_for"]
+## wait_for_state 也必须在内 —— 用例常"点了等结果"。
+const _GAME_TESTS_OPEN_TOOLS := ["run_tests", "job_wait", "job_cancel", "job_list", "wait_for_state"]
 
 ## 本次注册表对应的"脚本世代"(见 MCPRegistryGuard.generation)。空 = 未重建过(启动时的注册)。
 var _registry_generation := ""
@@ -278,8 +279,8 @@ func _call_runtime_tool_async(req_id: int, tool_name: String, args: Dictionary) 
 	var result: Dictionary
 	# 用例运行期间, 需要主循环的工具会被拖慢到超时。
 	if _game_tests_running and not _GAME_TESTS_OPEN_TOOLS.has(tool_name) and not _BREAK_SAFE_TOOLS.has(tool_name):
-		result = _err("游戏用例正在运行, 工具 %s 需要主循环, 现在调用既会拖慢用例也大概率超时。\n请用 job_wait(job_id) 或 run_tests(process=game, script=...) 读进度直到 running=false, 再调本工具; 要中断用 job_cancel 或 game_control(action=stop)。" % tool_name,
-			"busy", true, "job_wait(job_id)读进度至running=false后再调用; 或job_cancel/game_control(action=stop)中断用例")
+		result = _err("游戏用例正在运行, 工具 %s 需要主循环, 现在调用既会拖慢用例也大概率超时。\n请用 job_wait(job_id) 或 run_tests(process=game, script=...) 读进度直到 running=false, 再调本工具; 要中断用 job_cancel 或 control_game(action=stop)。" % tool_name,
+			"busy", true, "job_wait(job_id)读进度至running=false后再调用; 或job_cancel/control_game(action=stop)中断用例")
 	elif _tool_handlers.has(tool_name):
 		result = await _tool_handlers[tool_name].call(args)
 	else:
@@ -333,16 +334,16 @@ func _on_session_stopped(session_id: int) -> void:
 	_game_breaked = false
 	_game_started_at = 0
 	# 进程已没了, 能说明原因的只有游戏侧之前推上来的错误。
-	var msg := _with_game_error("游戏进程已停止(正常结束或崩溃), 所有未完成的运行时调用被取消。请先 game_control(action=start) 重新启动游戏后再试。")
+	var msg := _with_game_error("游戏进程已停止(正常结束或崩溃), 所有未完成的运行时调用被取消。请先 control_game(action=start) 重新启动游戏后再试。")
 	for req_id in _pending:
 		if _pending[req_id] == null:
-			_pending[req_id] = _err_game_stopped(msg, "调用 game_control(action=start) 重新启动游戏, 等待调试线就绪后重试")
+			_pending[req_id] = _err_game_stopped(msg, "调用 control_game(action=start) 重新启动游戏, 等待调试线就绪后重试")
 
 
 ## 游戏进入断点暂停(脚本错误/断点触发, 主循环暂停但调试线仍在)。
 func _on_session_breaked(_session_id: int, can_debug: bool) -> void:
 	_game_breaked = true
-	LogTool.log("MCP", "游戏已进入断点暂停(调试循环=%s)。运行时工具会立即返回明确错误, 可用 game_control(action=continue) 让游戏继续。" % str(can_debug))
+	LogTool.log("MCP", "游戏已进入断点暂停(调试循环=%s)。运行时工具会立即返回明确错误, 可用 control_game(action=continue) 让游戏继续。" % str(can_debug))
 	# 断点后主循环停摆, 能用的只有错误发生当时推过来的副本。
 	var msg := _with_game_error("游戏被断点暂停(脚本错误/断点)。get_logs(process=game) 仍可用, 先查错误; 再game_control(action=continue)继续; 要修脚本则game_control(action=stop)后改代码重跑。")
 	for req_id in _pending:
@@ -358,14 +359,14 @@ func _on_session_continued(_session_id: int) -> void:
 
 ## 把宿主侧状态注入各域(bind 也可重复调用: 域是同一份静态状态)。
 func _bind_domains() -> void:
-	if _bind_domain("MCPDevActions", "tools"):
-		_mod("MCPDevActions").bind(_rebuild_registry, _runtime)
+	if _bind_domain("MCPActions", "tools"):
+		_mod("MCPActions").bind(_rebuild_registry, _runtime)
 	if _bind_domain("MCPSessionTools", "tools"):
 		_mod("MCPSessionTools").bind(_runtime)
 	if _bind_domain("MCPInstanceTools", "tools"):
 		_mod("MCPInstanceTools").bind(_hub, _router())
-	if _bind_domain("MCPBatchTools", "tools"):
-		_mod("MCPBatchTools").bind(Callable(_mod("MCPEditorEnv"), "edited_root"))
+	if _bind_domain("MCPBatch", "tools"):
+		_mod("MCPBatch").bind(Callable(_mod("MCPEditorEnv"), "edited_root"))
 
 
 ## 编辑器进程: 编辑器模式显式启动(由 plugin.gd 在启用插件时调用)。
@@ -395,7 +396,7 @@ func start_editor() -> void:
 	_record_infra_digests()
 	_seed_scene_baselines()
 	# project.godot 也是"整份写": 启动时补基线, 让启动之后别人改过的设置能被发现(域含编辑器引用, 走 _mod)。
-	var resource_tools: Variant = _mod("MCPResourceTools")
+	var resource_tools: Variant = _mod("MCPAssetTools")
 	if resource_tools != null and resource_tools is GDScript and (resource_tools as GDScript).has_script_method("seed_project_baseline"):
 		resource_tools.seed_project_baseline()
 	# 启动时建出来的这张表就是"磁盘这一代"的产物: 记下世代, 第一次 refresh_tools 才能走快路径。
@@ -853,14 +854,6 @@ func _restart_required() -> Array:
 
 
 ## 资源文档域(devframework://docs/...)。不可用时返回 null, 请求侧降级而不是崩。
-func _docs_domain() -> Variant:
-	var docs: Variant = _mod("MCPResourceDocs")
-	if docs == null or not (docs is GDScript) or not (docs as GDScript).has_script_method("list_all"):
-		return null
-	return docs
-
-
-## 注册表守护脚本(纯函数域)。它自己坏了就返回 null —— 调用方据此拒绝重建。
 func _registry_guard() -> Variant:
 	var g: Variant = _mod("MCPRegistryGuard")
 	if g == null or not (g is GDScript):
@@ -1141,8 +1134,8 @@ func _register_editor_tools() -> void:
 
 ## 注册"编辑器与运行时都可用"的域。走 _mod: 编辑器侧热重载, 运行时侧也能读源码。
 func _register_shared_domains() -> void:
-	# MCPLogTools / MCPDevTools 不在此注册工具(get_logs / eval_code 等在游戏侧域注册)。
-	for name in ["MCPValidateTools", "MCPFileTools", "MCPCodeIndex"]:
+	# MCPLogTools / MCPEval 不在此注册工具(get_logs / eval_code 等在游戏侧域注册)。
+	for name in ["MCPCheckTools", "MCPFileTools", "MCPSearchTools"]:
 		if _bind_domain(name):
 			_mod(name).register(_add_tool)
 
@@ -1151,12 +1144,12 @@ func _register_shared_domains() -> void:
 func _register_editor_only_domains() -> void:
 	_register_scene_tools()
 	_register_project_tools()
-	# restart_editor / script_status(依赖编辑器类); eval_code 留在导出安全的 MCPDevTools 里。
-	for name in ["MCPDevToolsEditor", "MCPResourceTools"]:
+	# restart_editor / check_script_freshness(依赖编辑器类); eval_code 留在导出安全的 MCPEval 里。
+	for name in ["MCPEvalEditor", "MCPAssetTools"]:
 		if _bind_domain(name):
 			_mod(name).register(_add_tool)
 	# 运维域(游戏运行/重建注册表/构建原生扩展)、多实例域与批处理域: 只提供工具表, 状态由宿主经 bind 注入。
-	for name in ["MCPDevActions", "MCPInstanceTools", "MCPBatchTools"]:
+	for name in ["MCPActions", "MCPInstanceTools", "MCPBatch"]:
 		if not _bind_domain(name, "tools"):
 			continue
 		for t in _mod(name).tools():
@@ -1197,8 +1190,8 @@ func _session_facts_provider() -> Dictionary:
 func _register_providers() -> void:
 	# 资源注册表与服务器说明都随每轮工具注册一起重建(与 _reset_tools 同节奏), 避免残留。
 	var docs: Variant = null
-	if _bind_domain("MCPResourceDocs", "register_builtin"):
-		docs = _mod("MCPResourceDocs")
+	if _bind_domain("MCPDocs", "register_builtin"):
+		docs = _mod("MCPDocs")
 		docs.clear()
 		# 内置长文(工具描述里按 devframework://docs/... 引用)。必须在 clear 之后注册,
 		# 否则会被清掉; 放在 provider 之前, 让 provider 同 uri 时能覆盖内置版本。
@@ -1305,73 +1298,18 @@ func _notifications():
 	return _notifications_obj
 
 
-## ======= 调用方身份(多 agent 共用一个实例时的归属) =======
-## 所有协作原语 —— "谁的 job"、"谁能取消"、"谁改了这个文件" —— 都要先知道"这是谁发的"。
-## 2026-07-28 取消了会话头, 身份只可能来自两处: 客户端在 _meta 里自报的 clientInfo(自动),
-## 或工具参数里显式传的 actor(手动)。两处都没有时记 shared —— 不误拦, 但也护不住。
-static var _actor_now := "shared"
-static var _sessions := {}   # actor -> {actor, first_seen, last_seen, calls, last_method, client_info}
-
-## 一条请求的归属标识: clientInfo 的 "name@version" 或内部转发显式带的 actor。
-static func _actor_key(ctx: Dictionary) -> String:
-	var forwarded := str((ctx.get("meta", {}) as Dictionary).get(META_ACTOR_KEY, "")).strip_edges()
-	if not forwarded.is_empty():
-		return forwarded
-	var info: Dictionary = ctx.get("client_info", {})
-	var name := str(info.get("name", "")).strip_edges()
-	if name.is_empty():
-		return "shared"
-	var ver := str(info.get("version", "")).strip_edges()
-	return name if ver.is_empty() else "%s@%s" % [name, ver]
-
-
-## 进入一条请求: 记归属 + 登记会话表(每次请求都重算, 不跨请求留存状态)。
+## ======= 调用方身份(实现见 MCPIdentity) =======
+## 身份只来自 _meta.clientInfo 或工具参数 actor, 两处都没有记 shared。
 func _enter_request(ctx: Dictionary) -> void:
-	_actor_now = _actor_key(ctx)
-	_touch_session(_actor_now, str(ctx.get("method", "")), ctx.get("client_info", {}))
+	MCPIdentity.enter(ctx)
 
 
-## 会话表上限: 它是诊断用的"谁在连我", 不是审计日志 —— 长跑实例(几万个请求/多 agent)只增不减
-## 会一直涨内存。超过就按 last_seen 淘汰最久没动的那个(shared 是兜底身份, 永不淘汰)。
-const MAX_SESSIONS := 64
-
-
-## 每处理一条请求登记一次(给 whoami 与排查"谁在连我"用)。
-static func _touch_session(actor: String, rpc_method: String, client_info: Dictionary = {}) -> void:
-	var rec: Dictionary = _sessions.get(actor, {})
-	if rec.is_empty():
-		rec = {"actor": actor, "first_seen": int(Time.get_unix_time_from_system()), "calls": 0, "client_info": ""}
-		_evict_sessions_if_needed()
-	rec["last_seen"] = int(Time.get_unix_time_from_system())
-	rec["calls"] = int(rec.get("calls", 0)) + 1
-	rec["last_method"] = rpc_method
-	if not client_info.is_empty():
-		rec["client_info"] = "%s v%s" % [str(client_info.get("name", "?")), str(client_info.get("version", "?"))]
-	_sessions[actor] = rec
-
-
-## 会话表满了就淘汰最久没动的非 shared 记录(LRU 近似: last_seen 越小越先走)。
-static func _evict_sessions_if_needed() -> void:
-	while _sessions.size() >= MAX_SESSIONS:
-		var victim := ""
-		var oldest := 0
-		for k in _sessions:
-			var key := str(k)
-			if key == "shared":
-				continue
-			var seen := int((_sessions[k] as Dictionary).get("last_seen", 0))
-			if victim.is_empty() or seen < oldest:
-				victim = key
-				oldest = seen
-		if victim.is_empty():
-			return
-		_sessions.erase(victim)
-
-
-## 当前请求的调用方标识; 工具显式传了 actor 就用它(兜底: 客户端不发会话头)。
 func actor(args: Dictionary = {}) -> String:
-	var explicit := str(args.get("actor", "")).strip_edges()
-	return explicit if not explicit.is_empty() else _actor_now
+	return MCPIdentity.actor(args)
+
+
+func sessions_snapshot() -> Array:
+	return MCPIdentity.sessions_snapshot()
 
 
 ## 注册表健康摘要: 给 whoami / get_project_info 这类"一眼看全"的工具用。
@@ -1379,7 +1317,7 @@ func actor(args: Dictionary = {}) -> String:
 func registry_health() -> Dictionary:
 	return {
 		"tool_count": _tool_defs.size(),
-		"visible_tool_count": _rpc().toolsets_report().get("visible_tool_count", 0),
+		"visible_tool_count": _rpc().toolsets_snapshot().get("visible_tool_count", 0),
 		"schema_bytes": schema_bytes(),
 		"generation": _registry_generation,
 		"disk_generation": _domain_generation(),
@@ -1415,25 +1353,15 @@ func changes_since(since: int) -> Dictionary:
 	return {"rev": _rev, "since": since, "count": items.size(), "items": items}
 
 
-## 本进程见过的调用方快照(按调用次数降序)。
-func sessions_snapshot() -> Array:
-	var out: Array = []
-	for k in _sessions:
-		out.append((_sessions[k] as Dictionary).duplicate(true))
-	out.sort_custom(func(a, b): return int(a.get("calls", 0)) > int(b.get("calls", 0)))
-	return out
-
-
-
 ## ======= 多实例: tools/list 整形与路由 =======
-## 这三处(本节 + _hub_tools_for_list / _resolve_route / _serve_hub_path)的**唯一**前置条件是
+## 这三处(本节 + tools_for_list / _resolve_route / _serve_hub_path)的**唯一**前置条件是
 ##   · 编辑器进程        → _hub 非 null, 多实例全功能可用;
 ##   · F5 游戏进程       → _hub 为 null(走调试线分支, 不开端口), 不注入、不路由;
 ##   · 导出包/独立运行   → _hub 为 null(见 _start_runtime_server), 同上;
 
 ## tools/list 的出口整形：交给路由层（每个工具多一个可选 `instance` 参数），按名字排序保证
 ## 同一份清单每次字节一致 —— 上游 prompt cache 按前缀命中, 顺序抖动会让缓存整段失效。
-func _hub_tools_for_list() -> Array:
+func tools_for_list() -> Array:
 	var defs: Array = _router().tools_for_list(_tool_defs)
 	defs.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return str(a.get("name", "")) < str(b.get("name", "")))
 	return defs
@@ -1485,12 +1413,12 @@ func _server_card_json() -> String:
 
 
 ## 工具集: 查询与收窄(工具处理器经这里转给协议层, 状态也只存在那边)。
-func toolsets_report() -> Dictionary:
-	return _rpc().toolsets_report()
+func toolsets_snapshot() -> Dictionary:
+	return _rpc().toolsets_snapshot()
 
 
-func enable_toolset(spec: String) -> Dictionary:
-	return _rpc().enable_toolset(spec)
+func set_toolsets(spec: String) -> Dictionary:
+	return _rpc().set_toolsets(spec)
 
 
 func search_tools(query: String, detail := "brief", limit := 8) -> Dictionary:
@@ -1573,10 +1501,10 @@ func _safe_call_handler(handler: Callable, arguments: Dictionary) -> Dictionary:
 		return {}
 	if _logger and _logger.get_error_count() > err_before:
 		var outcome := _collect_runtime_error(err_before)
-		# 全部命中忽略模式(如 UID 缓存重建期的噪音)时不附加诊断: 模式表与判定都在 MCPDevTools
+		# 全部命中忽略模式(如 UID 缓存重建期的噪音)时不附加诊断: 模式表与判定都在 MCPEval
 		# (含编辑器引用, 导出包不加载) —— 只在编辑器构建里做忽略判定, 否则直接附加诊断。
 		if _is_editor_build():
-			var dev_tools: Variant = _mod("MCPDevTools")
+			var dev_tools: Variant = _mod("MCPEval")
 			if dev_tools.is_all_ignored(outcome, dev_tools.get_ignored_error_patterns()):
 				return result
 		var base: Dictionary = result
@@ -1746,9 +1674,9 @@ func _register_game_play_tools() -> void:
 	# 绑定日志捕获器: get_logs / clear_logs 复用 MCPLogTools 的底层件。server 侧用的是
 	# preload 实例, 故必须绑这个对象而非 _mod 出的那份。
 	MCPLogTools.bind_logger(_logger)
-	# eval ctx provider: eval_code(process=game) 经 MCPDevTools.eval_code 取运行上下文。
-	if _bind_domain("MCPDevTools", "set_eval_ctx_provider"):
-		_mod("MCPDevTools").set_eval_ctx_provider(_eval_ctx_provider)
+	# eval ctx provider: eval_code(process=game) 经 MCPEval.eval_code 取运行上下文。
+	if _bind_domain("MCPEval", "set_eval_ctx_provider"):
+		_mod("MCPEval").set_eval_ctx_provider(_eval_ctx_provider)
 	# 输入模拟域(先查后点 + 等待条件): 整域一张表, 注册顺序即工具表顺序。
 	if _bind_domain("MCPSimulateTools", "tools"):
 		for t in _mod("MCPSimulateTools").tools():
@@ -1828,7 +1756,7 @@ func _call_debug_continue(_args: Dictionary) -> Dictionary:
 	if debugger_plugin.debug_continue():
 		_game_breaked = false
 		return _ok("已让游戏继续运行(解除断点暂停)")
-	return _err_internal("无法解除断点暂停", "尝试 game_control(action=stop) 后 game_control(action=start) 重启")
+	return _err_internal("无法解除断点暂停", "尝试 control_game(action=stop) 后 control_game(action=start) 重启")
 
 
 ## 读游戏调用单次等待上限并裁剪边界(实时读取, 改设置无需重启)。
@@ -1839,8 +1767,8 @@ func _game_call_timeout_ms() -> int:
 ## 转发工具调用到游戏进程(经 EngineDebugger 调试线)。仅编辑器模式。
 func _call_runtime_proxy(tool_name: String, args: Dictionary) -> Dictionary:
 	if debugger_plugin == null or not debugger_plugin.has_active_session():
-		return _err_game_stopped(_with_game_error("游戏未运行。请先使用 game_control(action=start) 启动游戏"),
-			"调用 game_control(action=start) 启动游戏, 等待调试线就绪后重试")
+		return _err_game_stopped(_with_game_error("游戏未运行。请先使用 control_game(action=start) 启动游戏"),
+			"调用 control_game(action=start) 启动游戏, 等待调试线就绪后重试")
 	if _game_breaked and tool_name == "get_logs" and not _game_error_digest.is_empty() \
 			and VariantTool.get_string(args, "kind", "log") == "error":
 		# 断点期间主循环停摆, 请求式 get_logs 收不到响应: 直接给推上来的错误副本。
@@ -1850,16 +1778,16 @@ func _call_runtime_proxy(tool_name: String, args: Dictionary) -> Dictionary:
 		# 断点暂停: 依赖主循环的工具必然挂起; get_logs/clear_logs(process=game) 仍可用。
 		var diagnose := await _fetch_recent_game_error(tool_name)
 		if diagnose != "":
-			return _err_game_breaked("游戏被断点暂停, 工具 %s 需要主循环无法执行。\n已自动读取错误:\n%s\n\n修正脚本后 game_control(action=continue) 继续, 或 game_control(action=stop) 重启。" %
+			return _err_game_breaked("游戏被断点暂停, 工具 %s 需要主循环无法执行。\n已自动读取错误:\n%s\n\n修正脚本后 control_game(action=continue) 继续, 或 control_game(action=stop) 重启。" %
 				[tool_name, diagnose])
-		return _err_game_breaked("游戏被断点暂停, 工具 %s 需要主循环无法执行。\n错误缓冲无内容(可能是手动断点)。get_logs(process=game,kind=error)复核后 game_control(action=continue), 或 game_control(action=stop) 重启。" %
+		return _err_game_breaked("游戏被断点暂停, 工具 %s 需要主循环无法执行。\n错误缓冲无内容(可能是手动断点)。get_logs(process=game,kind=error)复核后 control_game(action=continue), 或 control_game(action=stop) 重启。" %
 			tool_name, "get_logs(process=game,kind=error)复核后game_control(action=continue); 或game_control(action=stop)修复重启")
 	if not _game_ready:
 		# 启动期编译错误会让桥接永远不 ready, 那时只能靠编辑器侧的编译失败记录说明原因。
 		if _describe_game_error() != "":
 			return _err_validation(_with_game_error("游戏调试线未就绪(启动期大概率有脚本错误)。"),
-				"修正上方脚本错误后 game_control(action=stop), 再 game_control(action=start) 重启")
-		return _err_transient("游戏调试线尚未就绪", "等待游戏启动完成(可稍后重试, 或 game_control(action=start) 重启)")
+				"修正上方脚本错误后 control_game(action=stop), 再 control_game(action=start) 重启")
+		return _err_transient("游戏调试线尚未就绪", "等待游戏启动完成(可稍后重试, 或 control_game(action=start) 重启)")
 	var req_id := _next_req_id
 	_next_req_id += 1
 	_pending[req_id] = null
@@ -1874,8 +1802,8 @@ func _call_runtime_proxy(tool_name: String, args: Dictionary) -> Dictionary:
 			return _normalize_wire_result(result, tool_name)
 		if not debugger_plugin.has_active_session():
 			_pending.erase(req_id)
-			return _err_game_stopped("游戏进程已停止/崩溃(工具 %s 请求被取消)。先 game_control(action=start) 重启。" % tool_name,
-				"game_control(action=start)重启后重试")
+			return _err_game_stopped("游戏进程已停止/崩溃(工具 %s 请求被取消)。先 control_game(action=start) 重启。" % tool_name,
+				"control_game(action=start)重启后重试")
 		await get_tree().process_frame
 	if _pending.has(req_id):
 		_pending.erase(req_id)
@@ -1886,9 +1814,9 @@ func _call_runtime_proxy(tool_name: String, args: Dictionary) -> Dictionary:
 		# 原样重发必然再超时一次, 故 is_retryable=false。
 		return _err_validation("游戏进程响应超时(%ss), 工具: %s。已发现运行期脚本错误:\n%s\n\n修正代码后重试; 若无疑错误仍超时再考虑死循环。" %
 			[secs, tool_name, diagnose],
-			"修正上方脚本错误后重试; 仍超时则 game_control(action=stop) 后 game_control(action=start) 重启")
+			"修正上方脚本错误后重试; 仍超时则 control_game(action=stop) 后 control_game(action=start) 重启")
 	return _err("游戏进程响应超时(%ss), 工具: %s。错误缓冲无脚本错误, 可能是死循环/卡死或无响应。" % [secs, tool_name],
-		MCPResult.CAT_TRANSIENT, true, "查 eval_code(process=game) 是否死循环; 必要时 game_control(action=stop) 后 game_control(action=start) 重启")
+		MCPResult.CAT_TRANSIENT, true, "查 eval_code(process=game) 是否死循环; 必要时 control_game(action=stop) 后 control_game(action=start) 重启")
 
 
 ## 超时诊断: 回查游戏错误缓冲, 返回最近一条脚本错误描述(无则返回 "")。
@@ -2015,7 +1943,7 @@ func _normalize_wire_result(result: Dictionary, _tool_name: String) -> Dictionar
 func _call_eval_code_local(args: Dictionary) -> Dictionary:
 	if _require_process(args) != "game":
 		return _fail("导出运行时没有独立的编辑器进程; eval_code 的 process 只能是 'game'")
-	return await _mod("MCPDevTools")._call_eval_code(args)
+	return await _mod("MCPEval")._call_eval_code(args)
 
 
 ## eval_code 的 editor 侧: process=editor 就地执行, process=game 经预检 + 调试线转发。
@@ -2023,13 +1951,13 @@ func _call_eval_code_local(args: Dictionary) -> Dictionary:
 func _call_eval_code_routed(args: Dictionary) -> Dictionary:
 	if _require_process(args) == "game":
 		return await _call_game_eval_proxy(args)
-	return await _mod("MCPDevTools")._call_eval_code(args)
+	return await _mod("MCPEval")._call_eval_code(args)
 
 
 ## 编辑器侧 eval_code(process=game) 的转发: 先本地预编译 + 静态检查, 通过后才发到游戏进程。
 ## 语法错误在编辑器内拦截, 避免污染游戏进程(运行时解析错误可能中断游戏)。
 func _call_game_eval_proxy(args: Dictionary) -> Dictionary:
-	var precheck: String = _mod("MCPDevTools").precheck_eval_code(VariantTool.get_string(args, "code"), _logger)
+	var precheck: String = _mod("MCPEval").precheck_eval_code(VariantTool.get_string(args, "code"), _logger)
 	if precheck != "":
 		return _err_validation("eval_code(process=game) 被编辑器侧预检拦截: %s" % precheck, "修正代码后重新调用 eval_code(语法错误无法通过重试解决, 需修改代码)")
 	# auto_resume: 调用方明确要求时先解除断点暂停再执行(默认不开, 避免掩盖真错误)。

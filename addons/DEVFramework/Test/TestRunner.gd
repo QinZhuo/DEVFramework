@@ -83,7 +83,7 @@ static func _run_all(script: String, mode: String, logger: Object) -> Dictionary
 	if mode == MODE_EDITOR or mode == MODE_GAME:
 		var stale: Array = FreshnessTool.stale_cached_scripts()
 		var policy := freshness_mode()
-		var recovery := "请重启编辑器后重跑" if mode == MODE_EDITOR else "请重启游戏进程后重跑（game_control stop/start）"
+		var recovery := "请重启编辑器后重跑" if mode == MODE_EDITOR else "请重启游戏进程后重跑（control_game stop/start）"
 		if not stale.is_empty() and policy == "strict":
 			return _error_result("检测到 %d 个脚本的磁盘内容与已加载版本不一致，本轮拒绝执行（避免测旧代码）。\n%s\n%s，或改用 headless：\n  godot --headless --path . -s res://addons/DEVFramework/Test/run_headless.gd -- --script %s" % [
 				stale.size(), FreshnessTool.describe(stale), recovery, script if not script.is_empty() else "all"], script, mode)

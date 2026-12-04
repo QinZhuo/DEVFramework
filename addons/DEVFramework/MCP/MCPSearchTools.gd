@@ -2,7 +2,7 @@
 extends RefCounted
 
 ## ======= 代码与资源索引域 =======
-## 工具面: list_dir / search_symbols / find_resource_users。
+## 工具面: list_dir / search_symbols / search_resource_users。
 ## 必须带 @tool 且不声明 class_name, 见 MCPDevServer 顶部说明。
 const MCPResult := preload("res://addons/DEVFramework/MCP/MCPResult.gd")
 const MCPToolContract := preload("res://addons/DEVFramework/MCP/MCPToolContract.gd")
@@ -30,7 +30,7 @@ static func register(add_tool: Callable) -> void:
 		}, "required": ["query"]},
 		_handle_search_symbols)
 
-	add_tool.call("find_resource_users",
+	add_tool.call("search_resource_users",
 		"查任意资源的双向依赖: users=谁引用该资源(反向), deps=该资源依赖谁(正向依赖链, 含脚本/配置/场景/资产类型标签)。兼容 Godot4 的 res://路径 与 uid://xxx 两种引用形式。目标为带全局类名的脚本时, 额外扫描其它 .gd 中类名的词边界使用点(类型注解/extends/静态调用等, kind=class_ref)。改名/删除/移动资源前查完整影响面。",
 		{"type": "object", "properties": {
 			"path": MCPToolContract.str_arg("目标资源路径(如 res://Scenes/<场景>.tscn, 也可省略 res://)"),
@@ -38,7 +38,7 @@ static func register(add_tool: Callable) -> void:
 			"include_script_refs": {"type": "boolean", "description": "是否包含 .gd 脚本里的 preload/load 引用, 默认 true"},
 			"include_class_refs": {"type": "boolean", "description": "是否包含全局类名在 .gd 中的词边界引用扫描(仅目标是带 class_name 的脚本时生效), 默认 true"}
 		}, "required": ["path"]},
-		_handle_find_resource_users)
+		_handle_search_resource_users)
 
 
 ## ======= 实现 =======
@@ -320,7 +320,7 @@ static func _match_scene_symbol(line: String, needles: Array) -> Variant:
 	return null
 
 
-static func _handle_find_resource_users(args: Dictionary) -> Dictionary:
+static func _handle_search_resource_users(args: Dictionary) -> Dictionary:
 	if not Engine.is_editor_hint():
 		return MCPResult.fail("仅在编辑器模式可用")
 	var path := VariantTool.get_string(args, "path")

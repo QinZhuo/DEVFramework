@@ -42,22 +42,22 @@ static func tools() -> Array:
 			"handler": _handle_whoami,
 		},
 		{
-			"name": "tool_search",
-			"desc": "按关键词检索全部工具(含当前未列出的域)。detail=names|brief|full 控制详略。**隐藏工具仍可直接调用**, 查到名字就能 call; 要让它出现在 tools/list 里用 enable_toolset。",
+			"name": "search_tools",
+			"desc": "按关键词检索全部工具(含当前未列出的域)。detail=names|brief|full 控制详略。**隐藏工具仍可直接调用**, 查到名字就能 call; 要让它出现在 tools/list 里用 set_toolsets。",
 			"schema": {"type": "object", "properties": {
 				"query": {"type": "string", "description": "关键词, 空格分隔多个词(全部命中才返回); 空=列出全部工具名。"},
 				"detail": {"type": "string", "enum": ["names", "brief", "full"], "description": "names=只有名字; brief=名字+域+一句说明(默认); full=完整定义含 inputSchema。"},
 				"limit": {"type": "integer", "description": "最多返回条数, 默认 8。"},
 			}, "required": ["query"]},
-			"handler": _handle_tool_search,
+			"handler": _handle_search_tools,
 		},
 		{
-			"name": "enable_toolset",
+			"name": "set_toolsets",
 			"desc": "切换 tools/list 里可见的工具集: core|scene|live|verify|assets|project, 逗号分隔多个; all=全开。立即推 list_changed。默认只有 core。",
 			"schema": {"type": "object", "properties": {
 				"toolset": {"type": "string", "description": "工具集名, 逗号分隔; all=全部。"},
 			}, "required": ["toolset"]},
-			"handler": _handle_enable_toolset,
+			"handler": _handle_set_toolsets,
 		},
 		{
 			"name": "list_toolsets",
@@ -127,7 +127,7 @@ static func tools() -> Array:
 			"handler": _handle_job_cancel,
 		},
 		{
-			"name": "perf",
+			"name": "measure_perf",
 			"desc": "性能采样: snapshot|fps|history|reset。测帧率必须 process=game(编辑进程被空闲节流)。逻辑微基准改用 run_tests 的内联断言。",
 			"schema": {"type": "object", "properties": {
 				"process": MCPToolContract.process_arg("采样进程 —— 测帧率必须 game"),
@@ -136,7 +136,7 @@ static func tools() -> Array:
 				"warmup": {"type": "integer", "description": "丢弃的预热帧, 默认 30。"},
 				"key": {"type": "string", "description": "history 时的 key 子串过滤(如 'test:'), 省略=全部。"},
 			}, "required": ["process", "action"]},
-			"handler": _handle_perf,
+			"handler": _handle_measure_perf,
 		},
 	]
 
@@ -158,7 +158,7 @@ static func _handle_whoami(args: Dictionary) -> Dictionary:
 	return MCPResult.ok_json(payload)
 
 
-static func _handle_tool_search(args: Dictionary) -> Dictionary:
+static func _handle_search_tools(args: Dictionary) -> Dictionary:
 	var srv: Variant = _server()
 	if srv == null:
 		return MCPResult.err_internal("会话域未绑定运行时", "调用 refresh_tools 重建注册表")
@@ -172,14 +172,14 @@ static func _handle_list_toolsets(_args: Dictionary) -> Dictionary:
 	var srv: Variant = _server()
 	if srv == null:
 		return MCPResult.err_internal("会话域未绑定运行时", "调用 refresh_tools 重建注册表")
-	return MCPResult.ok_json(srv.toolsets_report())
+	return MCPResult.ok_json(srv.toolsets_snapshot())
 
 
-static func _handle_enable_toolset(args: Dictionary) -> Dictionary:
+static func _handle_set_toolsets(args: Dictionary) -> Dictionary:
 	var srv: Variant = _server()
 	if srv == null:
 		return MCPResult.err_internal("会话域未绑定运行时", "调用 refresh_tools 重建注册表")
-	return srv.enable_toolset(str(args.get("toolset", "")))
+	return srv.set_toolsets(str(args.get("toolset", "")))
 
 
 static func _handle_changes_since(args: Dictionary) -> Dictionary:
@@ -205,8 +205,8 @@ static func _handle_job_cancel(args: Dictionary) -> Dictionary:
 	return await _dispatch("job_cancel", args)
 
 
-static func _handle_perf(args: Dictionary) -> Dictionary:
-	return await _dispatch("perf", args)
+static func _handle_measure_perf(args: Dictionary) -> Dictionary:
+	return await _dispatch("measure_perf", args)
 
 
 static func _handle_get_logs(args: Dictionary) -> Dictionary:

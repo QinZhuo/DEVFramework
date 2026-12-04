@@ -6,7 +6,7 @@ extends RefCounted
 ## 零状态依赖: 所有 handler 都调它, 它不调任何人。
 
 ## error_category 取值(唯一定义处)。新代码用下面的**语义化封装**, 不要拼裸字符串。
-## game_breaked 的恢复入口是 game_control(action=continue); 与 game_stopped 分开的理由:
+## game_breaked 的恢复入口是 control_game(action=continue); 与 game_stopped 分开的理由:
 ## 一个只能人工介入, 一个重启即可。
 const CAT_VALIDATION := "validation"      # 输入/代码问题: 同参数重试永远失败(改参数后重试有效)
 const CAT_TRANSIENT := "transient"        # 暂时性故障(超时/未就绪): 等待后重试可能成功

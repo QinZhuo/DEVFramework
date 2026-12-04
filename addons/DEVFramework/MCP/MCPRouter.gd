@@ -9,7 +9,7 @@ const MCPResult := preload("res://addons/DEVFramework/MCP/MCPResult.gd")
 
 ## 实例管理工具名。它们**不**注入 `instance` 参数, 也不参与转发 ——
 ## 它们本身就在操作"实例"这个维度, 必须在收到请求的进程上执行。
-const HUB_TOOLS := ["list_instances", "use_instance", "list_toolsets", "enable_toolset"]
+const HUB_TOOLS := ["list_instances", "use_instance", "list_toolsets", "set_toolsets"]
 
 ## 注入进每个工具 schema 的 `instance` 参数说明。
 ## **这段文字会在每个工具里各存一份**, 故只留"怎么填"一行;

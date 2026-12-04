@@ -31,7 +31,7 @@ const LIST_PAGE_SIZE := 100
 ## 扩展标识: 只声明**真实现了**的。skills 已实现(list/get + 与文档同源)。
 const EXT_SKILLS := "io.modelcontextprotocol/skills"
 ## 服务器级使用说明(discover 的 instructions 字段), 面向模型。
-const BASE_INSTRUCTIONS := "Godot 开发调试 MCP 服务器(编辑器/游戏双模式): 改场景节点前先 get_scene_tree/get_node_info; 不确定 Godot 原生 API 先 classdb_query; get_logs / clear_logs / eval_code 用**必填** process 参数选进程(editor|game; 游戏进程工具需游戏在跑、导出运行时=本进程); simulate_*/take_screenshot(game) 作用于游戏进程(编辑器里调用经调试线转发)。长任务(run_tests/build_native)用 job_wait 轮询; 工作流入口见 prompts/list。"
+const BASE_INSTRUCTIONS := "Godot 开发调试 MCP 服务器(编辑器/游戏双模式): 改场景节点前先 get_scene_tree/get_node_info; 不确定 Godot 原生 API 先 query_classdb; get_logs / clear_logs / eval_code 用**必填** process 参数选进程(editor|game; 游戏进程工具需游戏在跑、导出运行时=本进程); simulate_*/take_screenshot(game) 作用于游戏进程(编辑器里调用经调试线转发)。长任务(run_tests/build_native)用 job_wait 轮询; 工作流入口见 prompts/list。"
 
 ## MCPDevServer（Variant：跨编译代次不信任类型标注）
 var server = null
@@ -83,7 +83,7 @@ func handle(req: Dictionary, ctx: Dictionary = {}) -> Dictionary:
 		"tools/list":
 			return _rpc_list(req_id, "tools", _enabled_tool_defs(), params)
 		"prompts/list":
-			return _rpc_list(req_id, "prompts", _prompts_domain().list_all(), params)
+			return _rpc_list(req_id, "prompts", server._mod("MCPPrompts").list_all(), params)
 		"resources/list":
 			return _docs_list(req_id, "resources", "list_all", params)
 		"resources/templates/list":
@@ -158,9 +158,9 @@ func _params(req: Dictionary) -> Dictionary:
 
 ## 文档域的列表出口: 域不可用要如实报错, 不能回空表 —— 空表会让调用方以为真的没有资源。
 func _docs_list(req_id: Variant, key: String, method: String, params: Dictionary) -> Dictionary:
-	var docs: Variant = server._docs_domain()
+	var docs: Variant = server._mod("MCPDocs")
 	if docs == null:
-		return _jsonrpc_error(req_id, ERR_INTERNAL, "资源文档域不可用(MCPResourceDocs.gd 编译失败或缺少入口); 修好后 refresh_tools 重试")
+		return _jsonrpc_error(req_id, ERR_INTERNAL, "资源文档域不可用(MCPDocs.gd 编译失败或缺少入口); 修好后 refresh_tools 重试")
 	var items: Variant = docs.call(method)
 	if not (items is Array):
 		return _jsonrpc_error(req_id, ERR_INTERNAL, "资源文档域缺少 %s() 或返回值不是数组" % method)
@@ -170,7 +170,7 @@ func _docs_list(req_id: Variant, key: String, method: String, params: Dictionary
 ## 当前启用的工具定义。工具集为空 = 全开(默认); 关闭的集在 tools/list 里不出现,
 ## 也不接受调用 —— 否则"隐藏"只是把上下文省了, 模型仍会照着旧记忆瞎调。
 func _enabled_tool_defs() -> Array:
-	var defs: Array = server._hub_tools_for_list()
+	var defs: Array = server.tools_for_list()
 	if _enabled_toolsets.is_empty():
 		return defs
 	var out: Array = []
@@ -216,7 +216,7 @@ func search_tools(query: String, detail := "brief", limit := 8) -> Dictionary:
 		"matched": hits.size(),
 		"returned": out.size(),
 		"tools": out,
-		"note": "隐藏的工具可以直接调用; 要让它出现在 tools/list 里用 enable_toolset(域)。",
+		"note": "隐藏的工具可以直接调用; 要让它出现在 tools/list 里用 set_toolsets(域)。",
 	})
 
 
@@ -242,7 +242,7 @@ static func _match_score(name: String, desc: String, terms: Array) -> int:
 
 
 ## list_toolsets 的返回体: 每个集里"当前真注册了的"工具。
-func toolsets_report() -> Dictionary:
+func toolsets_snapshot() -> Dictionary:
 	var sets := {}
 	for name in _meta().TOOLSET_NAMES:
 		var items: Array = []
@@ -259,10 +259,10 @@ func toolsets_report() -> Dictionary:
 	}
 
 
-## enable_toolset 的实现: 改启用集 → 立刻推 list_changed。
+## set_toolsets 的实现: 改启用集 → 立刻推 list_changed。
 ## 不回传被放开工具的 schema —— 那是给"不处理 list_changed"的客户端做的兜底;
 ## 本服务器只对齐 2026-07-28: 要新清单就按通知重拉 tools/list。
-func enable_toolset(spec: String) -> Dictionary:
+func set_toolsets(spec: String) -> Dictionary:
 	var raw := spec.strip_edges()
 	if raw.is_empty() or raw.to_lower() == "all":
 		_enabled_toolsets = []
@@ -275,7 +275,7 @@ func enable_toolset(spec: String) -> Dictionary:
 					"可用: %s; 或传 all 全部启用" % ", ".join(_meta().TOOLSET_NAMES))
 			want.append(name)
 		_enabled_toolsets = want
-	var report := toolsets_report()
+	var report := toolsets_snapshot()
 	notify_tools_changed()
 	return MCPResult.ok_json(report)
 
@@ -306,7 +306,7 @@ func _server_capabilities() -> Dictionary:
 		"resources": {"listChanged": false},
 		"completions": {},
 		"extensions": {
-			# 约定文档同时以 skill 目录形式暴露(见 MCPResourceDocs.skills_list)。
+			# 约定文档同时以 skill 目录形式暴露(见 MCPDocs.skills_list)。
 			EXT_SKILLS: {"directoryRead": false},
 		},
 	}
@@ -429,7 +429,7 @@ func _toolset_hint(tool_name: String) -> String:
 	var set_name: String = _meta().toolset_of(tool_name)
 	if set_name.is_empty() or _enabled_toolsets.has(set_name):
 		return ""
-	return "该工具属于未启用的工具集 '%s'; 先调 enable_toolset(toolset=\"%s\")。" % [set_name, set_name]
+	return "该工具属于未启用的工具集 '%s'; 先调 set_toolsets(toolset=\"%s\")。" % [set_name, set_name]
 
 
 # ======= 编辑器忙碌闸门 =======
@@ -466,7 +466,7 @@ func _read_resource(uri: String) -> Array:
 	if uri.begins_with("godot://"):
 		var text: String = await _read_live_resource(uri)
 		return [] if text.is_empty() else [{"uri": uri, "mimeType": "text/plain", "text": text}]
-	var docs: Variant = server._docs_domain()
+	var docs: Variant = server._mod("MCPDocs")
 	if docs == null:
 		return []
 	var res: Variant = docs.read(uri)
@@ -514,14 +514,11 @@ func _read_live_resource(uri: String) -> String:
 
 # ======= prompts / completion / skills =======
 
-func _prompts_domain() -> Variant:
-	return server._mod("MCPPrompts")
-
 
 func _rpc_prompts_get(req_id: Variant, params: Dictionary) -> Dictionary:
 	var name := str(params.get("name", ""))
 	var args: Variant = params.get("arguments", {})
-	var got: Variant = _prompts_domain().prompt(name, args if args is Dictionary else {})
+	var got: Variant = server._mod("MCPPrompts").prompt(name, args if args is Dictionary else {})
 	if not (got is Dictionary) or (got as Dictionary).is_empty():
 		return _jsonrpc_error(req_id, ERR_INVALID_PARAMS, "Unknown prompt: %s" % name)
 	return {"jsonrpc": "2.0", "id": req_id, "result": _complete_result(got)}
@@ -536,9 +533,9 @@ func _rpc_complete(req_id: Variant, params: Dictionary) -> Dictionary:
 	var values: Array = []
 	match str(refobj.get("type", "")):
 		"ref/prompt":
-			values = _prompts_domain().complete(arg_name, value)
+			values = server._mod("MCPPrompts").complete(arg_name, value)
 		"ref/resource":
-			var docs: Variant = server._docs_domain()
+			var docs: Variant = server._mod("MCPDocs")
 			var uris: Array = [] if docs == null else docs.uris()
 			for u in uris:
 				if value.is_empty() or str(u).contains(value):
@@ -548,7 +545,7 @@ func _rpc_complete(req_id: Variant, params: Dictionary) -> Dictionary:
 
 
 func _rpc_skills_get(req_id: Variant, params: Dictionary) -> Dictionary:
-	var docs: Variant = server._docs_domain()
+	var docs: Variant = server._mod("MCPDocs")
 	var entry: Variant = null if docs == null else docs.skill_entry(str(params.get("uri", "")))
 	if not (entry is Dictionary) or (entry as Dictionary).is_empty():
 		return _jsonrpc_error(req_id, ERR_INVALID_PARAMS, "Unknown skill: %s" % str(params.get("uri", "")))

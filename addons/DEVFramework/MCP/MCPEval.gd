@@ -4,7 +4,7 @@ extends RefCounted
 ## ======= 开发辅助域 =======
 ## 收录"在宿主进程里就地执行开发动作"的能力。**本文件必须导出安全**(运行时服务器也要注册它):
 ##   · 本域只留 eval_code —— 唯一运行时可用的开发辅助工具;
-##   · restart_editor / script_status 依赖 EditorInterface / MCPScriptSync, 在 MCPDevToolsEditor。
+##   · restart_editor / check_script_freshness 依赖 EditorInterface / MCPScriptSync, 在 MCPEvalEditor。
 const MCPResult := preload("res://addons/DEVFramework/MCP/MCPResult.gd")
 const MCPToolContract := preload("res://addons/DEVFramework/MCP/MCPToolContract.gd")
 
@@ -38,7 +38,7 @@ static func _tree() -> SceneTree:
 const EVAL_CTX_KEYS := ["mode", "game_started_at", "logger"]
 
 ## 降级文案里的"后果说明": 让看到告警的人立刻知道漏了这一项会怎样, 而不只是"少了这一项"。
-const EVAL_CTX_DEGRADED_HINT := "后果: game_started_at 缺失使新鲜度守卫全部放行(跑旧代码也不拦); logger 缺失使运行期错误一条不捕获; mode 缺失使守卫走错判据分支。修法: 在服务器侧(编辑器与游戏两个进程分支都要)调用 MCPDevTools.set_eval_ctx_provider(...)。"
+const EVAL_CTX_DEGRADED_HINT := "后果: game_started_at 缺失使新鲜度守卫全部放行(跑旧代码也不拦); logger 缺失使运行期错误一条不捕获; mode 缺失使守卫走错判据分支。修法: 在服务器侧(编辑器与游戏两个进程分支都要)调用 MCPEval.set_eval_ctx_provider(...)。"
 
 
 ## 取本次 eval 用的运行上下文: provider 现取现用, [param override] 非空时按键覆盖。
