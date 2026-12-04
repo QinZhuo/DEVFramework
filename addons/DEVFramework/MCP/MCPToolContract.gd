@@ -19,29 +19,24 @@ static func process_arg(desc: String = "") -> Dictionary:
 		"description": desc if not desc.is_empty() else "在哪个进程执行: editor=编辑器进程; game=游戏进程(需游戏运行; 导出运行时=本进程)。必填。",
 	}
 
-## 通用字符串参数。
 static func str_arg(desc: String) -> Dictionary:
 	return {"type": "string", "description": desc}
 
 ## 通用文件路径描述(多处文案相同)。
 const _FILE_PATH_DESC := "文件路径(res:// 或 user://)"
 
-## 无参工具的标准 schema。
 static func no_arg() -> Dictionary:
 	return {"type": "object", "properties": {}}
 
 ## code 参数的默认文案, 集中在此以免转发层再抄一份。
 const _CODE_ARG_DEFAULT := "要执行的 GDScript 代码(方法体内容, 缩进由服务器自动处理)"
 
-## code 参数。
 static func code_arg(desc: String = "") -> Dictionary:
 	return str_arg(desc if not desc.is_empty() else _CODE_ARG_DEFAULT)
 
-## eval_code 的等待上限。
 static func code_timeout_arg() -> Dictionary:
 	return {"type": "integer", "description": "可选: 含await代码的等待上限毫秒, 默认 8000, 上限 15000"}
 
-## 文件写类工具的预演参数。
 static func dry_run_arg() -> Dictionary:
 	return {"type": "boolean", "description": "预演模式: true=只返回将要发生的改动(目标是否存在/大小/是否覆盖), **不做任何实际改动**, 默认 false"}
 
@@ -78,8 +73,7 @@ static func actor_arg() -> Dictionary:
 	return {"type": "string", "description": "可选: 你的调用方标识。默认取请求 _meta 里的 clientInfo(未自报时为 shared)。多子代理共用一个实例时强烈建议每个代理传自己的名字 —— 长任务的归属与取消校验都靠它。"}
 
 
-## eval_code 的完整 schema: 唯一一个"不在契约里"的内联 schema —— 它曾直接写死在 MCPDevServer 的
-## 注册处, 于是两处 schema 风格漂移时没人发现。放这里, 与其它工具共用同一套字段工厂。
+## eval_code 的完整 schema: 唯一一个内联 schema, 与其它工具共用同一套字段工厂 —— 放在这里而不是注册处, 免得两处风格漂移。
 static func eval_code_schema() -> Dictionary:
 	return {"type": "object", "properties": {
 		"process": {"type": "string", "enum": ["editor", "game"], "description": "在哪个进程执行: editor=编辑器进程; game=游戏进程(需游戏运行; 导出运行时=本进程)。必填。"},
@@ -90,8 +84,7 @@ static func eval_code_schema() -> Dictionary:
 	}, "required": ["process"]}
 
 
-## 一次性凭据(启动任务/游戏时返回)。身份不可验证(shared)时, 它是"这东西是我起的"的唯一证明。
-## 比 actor 更可信: 它不依赖客户端是否自报 clientInfo, 也不依赖调用方自觉报名字。
+## 一次性凭据(启动任务/游戏时返回): 身份不可验证(shared)时它是"这东西是我起的"的唯一证明, 且比 actor 更可信 —— 不依赖客户端是否自报 clientInfo。
 static func token_arg(what: String) -> Dictionary:
 	return {"type": "string", "description": "可选但建议: %s 时返回的一次性凭据。带上它就能在不依赖 actor 的情况下证明归属; 传错会被直接拒绝。"}
 

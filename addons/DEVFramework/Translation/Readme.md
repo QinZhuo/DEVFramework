@@ -1,13 +1,7 @@
 # Translation 运行时语言表与编辑器 CSV 翻译
 
-游戏侧用 `TranslationTool` 从 `*.translation` 挑语言、切语言；编辑器侧用 `EditorTranslationTool` 直接读 CSV，把 Def 的名字与描述翻成当前编辑器语言。
+游戏侧用 `TranslationTool` 从 `*.translation` 挑语言、切语言；编辑器侧用 `EditorTranslationTool` 直接读 CSV，把 Def 的名字与描述翻成当前编辑器语言；`CSVDataAccess` 是两者的读写底层。
 CSV 是数据源（第一列 `id`，其余每列一个 locale），Godot 导入时按列生成各语言的 `.translation`，运行时只认后者。
-
-| 类 | 职责 |
-|---|---|
-| `TranslationTool` | 运行时：`initialize` / `get_locales` / `get_current_locale` / `set_locale` / `get_display_name` |
-| `EditorTranslationTool` | 仅编辑器（`@tool`）：`editor_settings` / `editor_locale` / `editor_text` / `editor_text_for` / `clear_cache` |
-| `CSVDataAccess` | 读写 CSV：`load_csv_data` / `save_csv_data` / `set_translation_value` / `apply_translation` |
 
 ```gdscript
 TranslationTool.initialize()                       # 启动调一次：扫描 + 按 OS.get_locale() 选最佳 + set_locale

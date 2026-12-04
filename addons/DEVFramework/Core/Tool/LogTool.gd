@@ -1,4 +1,4 @@
-## 通用日志工具 — 标签标记、自动配色、项目设置集成
+## 通用日志工具 — 标签标记、自动配色、项目设置集成。
 class_name LogTool
 ## Reset: 进程级（日志镜像缓冲）
 
@@ -10,7 +10,7 @@ enum Level {LOG, WARN, ERROR}
 
 static var _last_ts_usec: int = 0
 
-## 镜像缓冲：把日志同时写进文件，供**另一个进程**读取（典型场景：编辑器工具读游戏侧进度）。
+## 把日志同时写进文件供**另一个进程**读取(编辑器工具读游戏侧进度)。
 const MIRROR_FLUSH_LINES := 50
 const MIRROR_FLUSH_MS := 200
 
@@ -18,7 +18,7 @@ static var _mirror_path: String = ""
 static var _mirror_buffer: PackedStringArray = PackedStringArray()
 static var _mirror_last_flush: int = 0
 
-## 开启日志镜像（会清空目标文件）；传空字符串等于关闭。
+## 会清空目标文件; 传空字符串等于关闭。
 static func set_mirror_path(path: String) -> void:
 	_mirror_flush()
 	_mirror_path = path
@@ -29,7 +29,7 @@ static func set_mirror_path(path: String) -> void:
 	FileTool.ensure_dir(path)
 	FileTool.write_text(path, "")
 
-## 关闭镜像（退出前调用，把缓冲写完）
+## 退出前调用, 把缓冲写完。
 static func close_mirror() -> void:
 	_mirror_flush()
 	_mirror_path = ""
@@ -69,7 +69,7 @@ static func _out(level: Level, tag: String, objs: Array) -> void:
 
 	var msg := " ".join(objs.map(str))
 	_mirror(str("[", tag, "] ", msg))
-	# print_rich 会把 [ ] 当 BBCode 解析, 消息里含源码/路径/字典时需转义, 否则 [img]…
+	# print_rich 把 [ ] 当 BBCode: 消息里含源码/路径/字典时需转义。
 	msg = msg.replace("[", "[lb]").replace("]", "[rb]")
 	var now := Time.get_ticks_usec()
 	var diff_usec := now - _last_ts_usec if _last_ts_usec > 0 else 0
@@ -83,7 +83,7 @@ static func _out(level: Level, tag: String, objs: Array) -> void:
 		Level.ERROR:
 			print_rich(_colored_tag(tag), ts, "[color=#ff4040]", msg, "[/color]")
 
-## 追加一行到镜像（无镜像时零成本）
+## 无镜像时零成本。
 static func _mirror(line: String) -> void:
 	if _mirror_path.is_empty():
 		return
@@ -92,7 +92,7 @@ static func _mirror(line: String) -> void:
 			or Time.get_ticks_msec() - _mirror_last_flush >= MIRROR_FLUSH_MS:
 		_mirror_flush()
 
-## 把缓冲批量追加到文件（打开-写-关闭，句柄不跨帧持有）
+## 打开-写-关闭, 句柄不跨帧持有。
 static func _mirror_flush() -> void:
 	if _mirror_buffer.is_empty() or _mirror_path.is_empty():
 		_mirror_buffer.clear()
@@ -102,7 +102,7 @@ static func _mirror_flush() -> void:
 	_mirror_buffer.clear()
 	var f := FileAccess.open(_mirror_path, FileAccess.READ_WRITE)
 	if f == null:
-		## 文件存在却打不开(被占用/只读)时**不能**回退 WRITE: 那会把已累积的日志截断成只剩这一批。
+		# 打不开(被占用/只读)时**不能**回退 WRITE: 会把已累积的日志截断成只剩这一批。
 		if FileAccess.file_exists(_mirror_path):
 			_mirror_buffer.insert(0, text.substr(0, maxi(text.length() - 1, 0)))
 			return
@@ -120,7 +120,7 @@ static func _colored_tag(tag: String) -> String:
 	var c: Color = Color.from_hsv(hue, 0.45, 0.82)
 	return "[color=#%s][b][%s][/b][/color]" % [c.to_html(false), tag]
 
-## 计时器 — 创建时传入日志信息，调用 stop() 输出自创建起的耗时
+## 创建时传入日志信息, stop() 输出耗时。
 class LogTimer:
 	var _start: int
 	var _tag: String
@@ -136,7 +136,7 @@ class LogTimer:
 		_start_timeout_watch()
 
 	func _start_timeout_watch():
-		# <=0 关闭泄漏告警: 基准/长任务场景本来就要跑很久, 5s 就报错是误报
+		# <=0 关闭泄漏告警: 长任务本来就要跑很久, 报错是误报。
 		if _timeout_sec <= 0.0:
 			return
 		var tree := Engine.get_main_loop() as SceneTree
@@ -150,7 +150,7 @@ class LogTimer:
 			return
 		LogTool.error(_tag, str("计时器超时(>%ss): " % _timeout_sec, _msg))
 
-	## 自创建起的耗时(毫秒), 不打印
+	# 毫秒, 不打印。
 	func elapsed_ms() -> float:
 		return float(Time.get_ticks_usec() - _start) / 1000.0
 
@@ -158,6 +158,5 @@ class LogTimer:
 		_stopped = true
 		LogTool.log(_tag, str(_msg, " (", elapsed_ms(), "ms)"))
 
-## 创建计时器，返回 LogTimer 对象，调用 stop() 输出耗时
 static func timer(tag: String, msg: String, timeout_sec := 5.0) -> LogTimer:
 	return LogTimer.new(tag, msg, timeout_sec)

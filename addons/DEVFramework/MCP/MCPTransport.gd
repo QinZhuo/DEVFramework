@@ -2,9 +2,8 @@
 extends RefCounted
 
 ## ======= HTTP 传输层(协议 2026-07-28, 无会话/无 GET 流) =======
-## 本文件只做三件事: ①把一条 HTTP 请求变成(已校验的)JSON-RPC 请求上下文;
-## ②把结果/错误写成 HTTP 响应; ③把 subscriptions/listen 的长流交给 MCPNotifications。
-## 协议语义(方法表/结果形状)一律在 MCPDevServer, 这里不重复判定。
+## 本文件只做三件事: ①把一条 HTTP 请求变成已校验的 JSON-RPC 上下文; ②把结果/错误写成 HTTP 响应; ③把 subscriptions/listen 的长流交给 MCPNotifications。
+## 协议语义(方法表/结果形状)一律在 MCPRpc, 这里不重复判定。
 
 const MCPFormat := preload("res://addons/DEVFramework/MCP/MCPFormat.gd")
 
@@ -52,8 +51,7 @@ func _init(owner) -> void:
 	server = owner
 
 
-## HTTP 入口：POST /mcp、OPTIONS、/server-card、/hub/*。
-## GET/DELETE 一律 405 —— 2026-07-28 取消了 GET 流与 DELETE 会话。
+## HTTP 入口: POST /mcp、OPTIONS、/server-card、/hub/*。GET/DELETE 一律 405 —— 2026-07-28 取消了 GET 流与 DELETE 会话。
 func on_request(method: String, path: String, query: String, headers: Dictionary, body: PackedByteArray, stream) -> void:
 	# 服务器已关闭时忽略请求（编辑器重启期间）
 	if server._http == null:
@@ -117,9 +115,8 @@ func on_request(method: String, path: String, query: String, headers: Dictionary
 	server._http.send_response(stream, 200, _cors_headers(headers), MCPFormat.json_safe(JSON.stringify(response)))
 
 
-## 校验并提取每条请求自带的协议元信息(2026-07-28: 无握手, 版本与客户端能力逐请求声明)。
-## 这里**只接受** 2026-07-28 的完整形状: 缺头、缺 _meta、版本不一致一律拒绝。
-## 不做"缺了就按当前版本猜"的兜底 —— 猜出来的语义与客户端真实意图无关, 只会把错误推迟到工具执行。
+## 校验并提取每条请求自带的协议元信息(2026-07-28: 无握手, 版本与客户端能力逐请求声明)。这里**只接受**完整形状:
+## 缺头/缺 _meta/版本不一致一律拒绝 —— "缺了就按当前版本猜"的兜底与客户端真实意图无关, 只会把错误推迟到工具执行。
 func _context(req: Dictionary, headers: Dictionary) -> Dictionary:
 	var method := str(req.get("method", ""))
 	var header_version := str(headers.get(HEADER_VERSION, "")).strip_edges()

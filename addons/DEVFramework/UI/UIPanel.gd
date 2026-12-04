@@ -1,13 +1,13 @@
 ## 2D UI 面板基类
 class_name UIPanel extends Control
 
-## 进入/离开动画，为空则直接切换显隐
+## 为空则直接切换显隐。
 @export var show_tween: TweenAnimation
 
-## UI 层级（[UITool.Layer] 枚举值，数字越大越靠前）
+## UITool.Layer 枚举值, 越大越靠前。
 @export var layer: UITool.Layer = UITool.Layer.PANEL
 
-## 打开时的返回键提示文案 key（tip.csv），留空则不提示
+## tip.csv 的 key, 留空不提示。
 @export var back_tip: StringName
 
 ## 点击面板外的空白是否退一层（查看类面板用；操作型面板保持关闭，避免误触）。
@@ -17,22 +17,16 @@ var is_open: bool = false
 ## 每次 open() 自增，用于 await_closed() 检测版本是否过期
 var _open_version := 0
 
-## 打开动画开始前触发
 signal on_open()
-## 打开动画完成后触发
 signal on_opened()
-## 关闭动画开始前触发
 signal on_close()
-## 关闭动画完成后触发
 signal on_closed()
 
-## 打开面板。
 func open() -> void:
 	await UIPanelTool.open(self)
 	if back_tip != &"" and is_open:
 		TipTool.show_tip([[[&"menu"], back_tip]], self, 0)
 
-## 关闭面板。
 func close() -> void:
 	TipTool.hide_tip(self)
 	await UIPanelTool.close(self)
@@ -41,7 +35,6 @@ func close() -> void:
 func _exit_tree() -> void:
 	UIPanelTool.on_exit_tree(self)
 
-## 切换打开/关闭。
 func toggle() -> void:
 	await UIPanelTool.toggle(self)
 
@@ -61,20 +54,18 @@ func open_version() -> int:
 func await_closed_since(version: int) -> bool:
 	return await UIPanelTool.await_closed_since(self, version)
 
-## 返回键处理，由 [method UITool.back] 调用。
+## 由 [method UITool.back] 调用。
 func _back() -> bool:
 	close()
 	return true
 
-## 获取焦点时由 UITool 调用。
 func _focus_enter() -> void:
 	pass
 
-## 失去焦点时由 UITool 调用。
 func _focus_exit() -> void:
 	pass
 
-## 应用面板显隐（[UIPanelTool.open] / [UIPanelTool.close] 调用）。
+## 由 [UIPanelTool.open] / [UIPanelTool.close] 调用。
 func apply_visibility(shown: bool) -> void:
 	visible = shown
 

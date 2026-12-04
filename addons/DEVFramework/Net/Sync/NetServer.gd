@@ -1,17 +1,13 @@
 class_name NetServer extends RefCounted
 
 ## 权威服务端: 拥有唯一可信的世界状态, 收输入、跑 tick、发快照。
-##
-## 关键设计(每条都是为了让 4~10 人局域网既低延迟又简单):
-##   · **服务器权威**: 玩家输入只是"意图", 位置/血量由服务端算。客户端改不了游戏。
-##   · **按客户端差分**: 每个客户端各自 ack 了不同帧, 所以必须给每个人算不同的增量,
-##     不能一份广播包糊弄所有人(那要么带宽爆炸, 要么有人收到错误的基线)。
-##   · **关键帧兜底**: ack 基线太旧/新客户端加入 -> 直接发全量, 避免差分行号错位。
-##   · **输入缓冲**: 每 tick 只消费对应 tick 的输入, 没到的用"上次输入"顶替(不卡全场)。
+## 服务器权威: 玩家输入只是"意图", 位置/血量由服务端算, 客户端改不了游戏。
+## 按客户端差分: 每个客户端 ack 的帧不同, 必须各算一份增量 —— 一份广播包要么带宽爆炸,
+## 要么有人收到错误的基线; ack 太旧或新客户端加入时直接发全量, 避免差分行号错位。
 
 signal client_joined(peer_id: int)
 signal client_left(peer_id: int)
-## 服务端本地玩家也会产生输入, 这里回调让上层去驱动世界
+## 服务端本地玩家也会产生输入, 这里回调让上层驱动世界
 signal input_applied(peer_id: int, tick: int, input: int)
 
 
@@ -39,21 +35,15 @@ var registry: NetEntityRegistry
 var clock: NetClock
 
 ## 游戏层钩子: func(input_bits, player_id, tick) -> void  应用**单个玩家**的输入。
-## ⚠ 每 tick 对每个玩家各调一次(含服务端本地玩家), 不要在里面推进整个世界 ——
-##    那样 4 个玩家会让世界推进 4 遍。世界推进请用 on_world_tick。
+## ⚠ 每 tick 对每个玩家各调一次(含本地玩家), 别在这里推进世界 —— 4 个玩家会推进 4 遍。
 var on_tick: Callable = Callable()
-## 游戏层钩子: func(tick) -> void  每 tick 调**恰好一次**, 在所有输入应用完之后。
-## 世界的统一演化(子弹飞行/敌人 AI/碰撞)放在这里。
+## 游戏层钩子: func(tick) -> void  每 tick 恰好一次, 在所有输入应用完之后(世界演化放这里)。
 var on_world_tick: Callable = Callable()
 ## 游戏层钩子: func() -> Dictionary  收集当前世界快照 {netId: {comp: {field: value}}}
 var on_collect_snapshot: Callable = Callable()
 ## 游戏层钩子: func(net_id) -> int  返回该实体的发送优先级等级。
-##   0(或缺省) = 每帧都发 —— 玩家自己、当前目标这类必须跟手的东西;
-##   1 = 每 2 帧, 2 = 每 3 帧 ... 数字越大越省带宽、越滞后。
-##
-## 只对"有变化"的字段降频: 真有变化且轮到它时才发, 不会让远处实体永久停更。
-## 不给这个钩子时行为不变(全量每帧), 所以是渐进式优化。
-## 实现建议: 按到本地玩家的距离分段, 或按实体类型(子弹/特效给高等级)。
+## 0(或缺省) = 每帧都发(玩家自己/当前目标这类必须跟手的东西); 1 = 每 2 帧, 2 = 每 3 帧…
+## 只对"有变化"的字段降频, 远处实体不会永久停更; 不实现此钩子则全量每帧, 行为不变。
 var tier_of: Callable = Callable()
 ## 游戏层钩子: func(net_entity: int, player_id: int) -> int  为新玩家创建角色, 返回该角色的 netId
 var on_spawn_player: Callable = Callable()
@@ -250,13 +240,12 @@ func push_custom_event_to(peer_id: int, payload: String, net_id: int = 0) -> voi
 	_push_event(peer_id, {type = NetProtocol.EVT_CUSTOM, net_id = net_id, payload = payload})
 
 
-## 单帧最多携带多少条事件。超出就丢弃最旧的**生命周期**事件(DESPAWN 优先保留,
-## 因为丢了会留幽灵), 业务事件(CUSTOM)一条都不丢 —— 击杀播报丢一次玩家就懵了。
+## 单帧最多携带多少条事件。超出就丢弃最旧的**生命周期**事件(DESPAWN 优先保留, 丢了会留幽灵),
+## 业务事件(CUSTOM)一条都不丢 —— 击杀播报丢一次玩家就懵了。
 const MAX_EVENTS_PER_FRAME := 64
 
-## 推出待发事件。
-## ⚠ 必须有容量上限: 子弹这类高频实体每帧都在生灭, 事件会无限堆积,
-##    一次发不完就会把真正的业务事件(击杀/得分)淹没在后面, 表现为"客户端永远收不到击杀"。
+## 推出待发事件。⚠ 必须有容量上限: 子弹这类高频实体每帧都在生灭, 事件会无限堆积,
+## 一次发不完就会把真正的业务事件(击杀/得分)淹没在后面, 表现为"客户端永远收不到击杀"。
 func _flush_events_for(c: ClientState, tick: int) -> void:
 	var evs: Array = _pending_events.get(c.peer_id, [])
 	if evs.is_empty():
@@ -293,9 +282,8 @@ func _broadcast_snapshots() -> void:
 	var tick := clock.current_tick
 	var full: Dictionary = _snapshot_history.get(tick, {})
 
-	# 事件与快照必须**解耦**: 事件走可靠通道, 不该因为"这一帧没有快照"而被跳过。
-	# (曾经的 bug: 整个函数在 full 为空时 early-return, 连事件一起吞掉,
-	#  表现为客户端永远收不到击杀播报。)
+	# 事件与快照必须**解耦**: 事件走可靠通道, 不该因为"这一帧没有快照"而被跳过 ——
+	# 整个函数在 full 为空时 early-return 会把事件一起吞掉, 表现为客户端永远收不到击杀播报。
 	for pid in _clients.keys():
 		_flush_events_for(_clients[pid], tick)
 
@@ -324,9 +312,8 @@ func _encode_for(c: ClientState, tick: int, full: Dictionary) -> PackedByteArray
 	var base: Dictionary = _snapshot_history[c.snapshot_ack]
 	var changed := NetSnapshotCodec.diff_fields(base, full)
 
-	# 分级降频: 上层可以声明"这个实体不重要"(远处的敌人/装饰物), 服务端就按
-	# 更低频率发它 —— 但**只降没变化的**, 真有变化立刻发。
-	# 10 人局里最贵的不是玩家, 是那几十个不常动的杂项实体; 降频能省掉大半。
+	# 分级降频: 上层可以声明"这个实体不重要"(远处敌人/装饰物), 就按更低频率发它 ——
+	# 但**只降没变化的**, 真有变化立刻发。10 人局里最贵的是那几十个不常动的杂项实体。
 	if tier_of.is_valid():
 		var keep := {}
 		for key in changed:
@@ -436,9 +423,8 @@ func _handle_hello(peer_id: int, data: PackedByteArray) -> void:
 			c.net_entity = int(spawned)
 	_clients[peer_id] = c
 
-	# 新客户端必须收到"当前世界里所有已有实体"的生成事件。
-	# 否则它只知道加入之后新生成的实体, 加入前就存在的敌人/子弹永远不会出现,
-	# 而且之后这些实体被销毁时还会发 DESPAWN —— 客户端收到一个它从没生成过的 id。
+	# 新客户端必须收到"当前世界里所有已有实体"的生成事件, 否则它只知道加入之后新生成的;
+	# 而那些早就在的实体被销毁时还会发 DESPAWN —— 客户端收到一个它从没生成过的 id。
 	var tick := clock.current_tick
 	var full: Dictionary = _snapshot_history.get(tick, {})
 	for nid in full:
@@ -535,19 +521,15 @@ func get_snapshot_at(tick: int) -> Dictionary:
 	return _snapshot_history.get(tick, {})
 
 
-## 客户端渲染"别人"时落后的 tick 数。
-##
-## 必须与 NetClient.interp_delay_ticks 保持一致 —— 这是回溯判定正确的前提:
-## 服务器要还原"射手开火那一刻屏幕上看到的位置", 而那个位置既有网络往返的延迟,
-## 也有客户端自己的插值缓冲。少算这一段, 命中点就会落在玩家准星前方。
-##
-## 为什么由服务端配置而不是从协议里读: 它是**部署参数**(两端版本一致),
-## 每帧传输没有意义; 而写死成魔数又会让改动两端不同步。集中在这里, 由 NetTool 统一注入。
+## 客户端渲染"别人"时落后的 tick 数。必须与 NetClient.interp_delay_ticks 一致 ——
+## 回溯判定要还原"射手开火那一刻屏幕上看到的位置", 那段既有网络往返延迟, 也有客户端
+## 自己的插值缓冲, 少算就会让命中点落在准星前方。
+## 集中在这里而不是写死魔数: 它是部署参数(两端版本必须一致), 由 NetTool 统一注入。
 var client_interp_delay_ticks := 6
 
 
-## 处理一次射击: 按射手的延迟回溯目标位置再判定。
-## 返回命中的 netId 列表; 延迟过高时自动退回"按当前位置判定"。
+## 处理一次射击: 按射手的延迟回溯目标位置再判定, 返回命中的 netId 列表;
+## 延迟过高时退回"按当前位置判定"。
 func resolve_shot(peer_id: int, origin: Vector2, dir: Vector2, targets: Array,
 		radius: float = 8.0, target_radii := {}) -> Array:
 	if lag_compensation == null:

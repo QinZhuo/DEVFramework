@@ -5,7 +5,7 @@ class_name ConditionSignalDef extends SignalDef
 ## 被包装的信号定义
 @export var signal_def: SignalDef
 
-## 条件（为空时不进行过滤）
+## 为空时不过滤。
 @export var condition: ConditionDef
 
 func connect_signal(data, callable: Callable) -> void:
@@ -20,7 +20,6 @@ func disconnect_signal(data, callable: Callable) -> void:
 	signal_def.disconnect_signal(data, _on_signal.bind(data, callable))
 
 func _on_signal(...args) -> void:
-	# 参数布局: (信号实参..., data, callable) —— bind(data, callable) 追加在参数表末尾。
 	if args.size() < 2:
 		return
 	var data: Variant = args[args.size() - 2]

@@ -2,8 +2,7 @@
 extends RefCounted
 
 ## ======= 资源与项目设置域 =======
-## 打开场景、读写项目设置、创建/读取 .tres、重新导入、预览与离屏渲染。
-## 全部走 res:// 路径, 依赖 EditorInterface —— 只在编辑器进程注册。
+## 打开场景、读写项目设置、创建/读取 .tres、重新导入、预览与离屏渲染。全部走 res:// 路径, 依赖 EditorInterface —— 只在编辑器进程注册。
 const MCPResult := preload("res://addons/DEVFramework/MCP/MCPResult.gd")
 const MCPToolContract := preload("res://addons/DEVFramework/MCP/MCPToolContract.gd")
 const MCPEditorEnv := preload("res://addons/DEVFramework/MCP/MCPEditorEnv.gd")
@@ -13,12 +12,10 @@ const ProcessState := preload("res://addons/DEVFramework/MCP/MCPProcessState.gd"
 
 ## project.godot 是"整份写"的共享文件: 见 _project_write_guard 的说明。
 const PROJECT_FILE := "res://project.godot"
-## 上一次由本进程写 project.godot 之后的磁盘 hash(基线)。空 = 还没写过, 证明不了冲突。
-## 实际存放在 MCPProcessState.project_baseline: 每次 refresh_tools 重建域脚本都会重置域自己的 static,
-## 而"project.godot 在我读之后被改过"必须跨重建记住, 否则刷新一次守卫就失效。
+## 上一次由本进程写 project.godot 之后的磁盘 hash(基线), 空 = 还没写过(证明不了冲突)。
+## 实际存放在 MCPProcessState: 每次 refresh_tools 重建域脚本都会重置域名下的 static, 而基线必须跨重建记住。
 
-## 预览/渲染图每调用一次新增一个文件, 不设上限会堆出几百个没人看的中间产物。
-## 落盘产物属"可重建", 保留最近 N 个足够回看; 要长期留存请自己挪出这个目录。
+## 预览/渲染图每调用一次新增一个文件, 不设上限会堆出几百个没人看的中间产物; 落盘产物属"可重建", 保留最近 N 个够回看。
 const MAX_PREVIEWS := 32
 ## 截图留得比预览多一点(截图常被拿去当对照证据), 但同样要有上限。
 const MAX_SHOTS := 64
@@ -109,12 +106,9 @@ static func _handle_open_scene(args: Dictionary) -> Dictionary:
 
 
 ## ======= project.godot 是"整份写"的共享文件 =======
-## ProjectSettings.save() 把**内存里的整份设置表**序列化回 project.godot, 而引擎没有"先重新读取再合并"
-## 的接口 —— 所以这个文件天生做不到"只改一个键": 谁的内存旧, 谁 save 就把别人的新键抹掉。
-## 跨进程只能拒绝不能合并, 最低限度是把**静默覆盖**变成可发现的 conflict。
-## 基线为空(本进程还没写过)时不拦: 证明不了冲突。
-## 启动时调 seed_project_baseline() 把基线补上, 否则"编辑器刚启动、别人先改了 project.godot"这段
-## 窗口里我们的第一次写入会把别人的键整份覆盖, 而且不报错。
+## ProjectSettings.save() 把**内存里的整份设置表**序列化回去, 而引擎没有"先重新读取再合并"的接口 —— 故这个文件天生做不到
+## "只改一个键": 谁的内存旧, 谁 save 就把别人的新键抹掉。跨进程只能拒绝不能合并, 最低限度是把**静默覆盖**变成可发现的 conflict;
+## 基线为空(本进程还没写过)时不拦 —— 证明不了冲突。启动时 seed_project_baseline() 补基线, 否则"编辑器刚启动、别人先改了"那段窗口里首次写入会整份覆盖且不报错。
 static func seed_project_baseline() -> void:
 	var hash := MCPFileTools.content_hash(PROJECT_FILE)
 	if not hash.is_empty():
@@ -141,7 +135,6 @@ static func _project_write_guard(args: Dictionary) -> Dictionary:
 		{"path": PROJECT_FILE, "expected_hash": base, "current_hash": current, "wrote_bytes": 0})
 
 
-## 设置主场景。
 static func _handle_set_main_scene(args: Dictionary) -> Dictionary:
 	var path := VariantTool.get_string(args, "path").strip_edges()
 	if path.is_empty():
@@ -176,7 +169,6 @@ static func _to_res_path(ref: String) -> String:
 	return FileTool.to_res_path(s)
 
 
-## 项目设置项读写统一入口: value 缺省=读取, 提供=写入并保存。
 static func _handle_set_project_setting(args: Dictionary) -> Dictionary:
 	if args.has("value"):
 		return _handle_write_project_setting(args)
@@ -193,8 +185,7 @@ static func _handle_get_project_setting(args: Dictionary) -> Dictionary:
 
 
 ## ======= 一处合法的裸读: "value" =======
-## 读写合一: value 缺省=读取, 提供=写入, 故不能用 VariantTool.get_* 判别缺省。
-## 这是**约定而非守卫**: 契约自检只校验 VariantTool 写法, 新增 handler 需自律。
+## 读写合一: value 缺省=读取, 提供=写入, 故不能用 VariantTool.get_* 判别缺省。这是**约定而非守卫**(契约自检只校验 VariantTool 写法)。
 static func _handle_write_project_setting(args: Dictionary) -> Dictionary:
 	var name := VariantTool.get_string(args, "name")
 	if name.is_empty():
@@ -299,8 +290,7 @@ static func _handle_save(args: Dictionary) -> Dictionary:
 	})
 
 
-## 重新导入资源。
-## **必须先确认该资源归导入系统管**: reimport_files 是拿同名 .import 去驱动导入器的, 目录里的源文件不归它管。
+## 重新导入资源。**必须先确认该资源归导入系统管**: reimport_files 是拿同名 .import 去驱动导入器的, 目录里的源文件不归它管。
 static func _handle_reimport(args: Dictionary) -> Dictionary:
 	var path := VariantTool.get_string(args, "path")
 	if path.is_empty() or not ResourceLoader.exists(path):
@@ -316,7 +306,6 @@ static func _handle_reimport(args: Dictionary) -> Dictionary:
 	return MCPResult.ok("已触发重新导入: %s" % path)
 
 
-## 创建 .tres 资源配置
 static func _handle_create_resource(args: Dictionary) -> Dictionary:
 	var path := VariantTool.get_string(args, "path")
 	var script_ref := VariantTool.get_string(args, "script")
@@ -369,8 +358,7 @@ static func _handle_create_resource(args: Dictionary) -> Dictionary:
 		var fs := EditorInterface.get_resource_filesystem()
 		if fs:
 			fs.scan()
-	# 回读自检: 属性设错(set 静默失败)或脚本 @export 类型不符时, 上面的 set() 不会报错,
-	# 只有落盘后重新 load 才看得出来。不校验就会得到"创建成功但字段是默认值"的假成功。
+	# 回读自检: set() 属性设错或 @export 类型不符时不会报错, 只有落盘后重新 load 才看得出来 —— 不校验就会得到"创建成功但字段是默认值"的假成功。
 	var readback := ResourceLoader.load(path)
 	if readback == null:
 		return MCPResult.fail("资源已写入但无法回读加载(文件可能损坏): %s" % path)
@@ -442,7 +430,6 @@ static func _inspect_tree(args: Dictionary) -> Dictionary:
 
 ## ======= 专属辅助函数(只被本域使用) =======
 
-## 递归收集资源导出属性(含嵌套子资源)
 static func _resource_property_tree(res: Resource, depth: int, max_depth: int) -> Dictionary:
 	var out := {}
 	if depth > max_depth:
@@ -467,8 +454,7 @@ static func _resource_property_tree(res: Resource, depth: int, max_depth: int) -
 	return out
 
 
-## .tscn 的节点结构: PackedScene 本身只有内建属性, 节点树要实例化才拿得到。
-## 实例化后不入树、读完即 free, 对当前编辑场景零副作用 —— 未打开的场景也能看清结构。
+## .tscn 的节点结构: PackedScene 只有内建属性, 节点树要实例化才拿得到; 读完即 free、不入树, 对当前编辑场景零副作用。
 static func _scene_structure(res: Resource, max_depth: int) -> Dictionary:
 	if not (res is PackedScene):
 		return {}
@@ -482,8 +468,7 @@ static func _scene_structure(res: Resource, max_depth: int) -> Dictionary:
 	return out
 
 
-## 递归收集节点: {path, name, type[, script][, children]}; path 自己拼, 因为实例化但未入树的
-## 节点没有可用的 get_path()。_count 供上层统计节点总数, 返回前会被摘掉。
+## 递归收集节点 {path, name, type[, script][, children]}: path 自己拼 —— 实例化但未入树的节点没有可用的 get_path()。_count 供上层统计总数, 返回前摘掉。
 static func _walk_scene_nodes(node: Node, path: String, depth: int, max_depth: int) -> Dictionary:
 	var out := {"path": path, "name": String(node.name), "type": node.get_class(), "_count": 1}
 	if node.get_script() != null:
@@ -532,8 +517,7 @@ static func _inspect_image(args: Dictionary) -> Dictionary:
 		return await _preview_by_render(path, args)
 	if mode != "thumbnail":
 		return MCPResult.fail("未知的 mode: '%s'(只能是 thumbnail 或 render)" % mode)
-	# thumbnail 走的是**源文件**路径(如 .vox), 它可能还没被导入成 Resource,
-	# 但既然编辑器都没有它的缩略图, 早点给出可读的原因比等 5 秒超时有用。
+	# thumbnail 走的是**源文件**路径(如 .vox), 它可能还没被导入成 Resource; 早点给出可读原因比等 5 秒超时有用。
 	if not ResourceLoader.exists(path) and not FileAccess.file_exists(path):
 		return MCPResult.fail("资源不存在: %s" % path)
 	var recv := PreviewReceiver.new()
@@ -561,8 +545,7 @@ static func _inspect_image(args: Dictionary) -> Dictionary:
 	})
 
 
-## 目录超量后按修改时间删最旧的(previews 与 screenshots 共用)。
-## **只碰自己产出的文件**: 同一个截图目录里还有用户手工截的图与测试产物(前缀各不相同),
+## 目录超量后按修改时间删最旧的(previews 与 screenshots 共用)。**只碰自己产出的文件**: 同目录里还有用户手工截的图与测试产物,
 ## 按目录全清会替别人删证据 —— 所以必须给前缀, 只统计/淘汰匹配前缀的那些。
 static func _prune_dir(dir_res: String, keep: int, prefix: String) -> void:
 	var dir := DirAccess.open(dir_res)
@@ -622,8 +605,7 @@ static func _preview_by_render(path: String, args: Dictionary) -> Dictionary:
 
 
 ## ======= 离屏渲染的共用底座(预览 / 场景缩略图都走这里) =======
-## 只有这一个底座: 相机/灯光/环境/尺寸/透明底全由 args 决定, 调用方只选"渲染什么"。
-## 各写一套的后果是同样的模型在不同入口亮度不同 —— 差异纯属实现漂移。
+## 只有这一个底座: 相机/灯光/环境/尺寸/透明底全由 args 决定。各写一套的后果是同样的模型在不同入口亮度不同 —— 差异纯属实现漂移。
 
 ## 离屏渲染一个节点子树, 返回 Image(null = 拿不到画面)。不落盘, 由调用方决定存哪。
 ## args: size(默认 512) / yaw / pitch / dist / bg / transparent
@@ -685,8 +667,7 @@ static func save_shot(img: Image, capture_type: String, args: Dictionary) -> Dic
 	return out
 
 
-## 给"当前编辑场景"拍一张缩略图 —— 截图域 take_screenshot(capture_type=scene) 的编辑器侧实现。
-## 走同一个渲染底座, 只是把"当前场景"实例化后交给它; 参数可覆盖 size/bg/transparent/相机。
+## 给"当前编辑场景"拍缩略图 —— 截图域 take_screenshot(capture_type=scene) 的编辑器侧实现: 走同一个渲染底座, 只把"当前场景"实例化后交给它。
 static func scene_thumbnail(args: Dictionary) -> Dictionary:
 	if not Engine.is_editor_hint():
 		return MCPResult.fail("仅在编辑器模式可用")
@@ -743,7 +724,6 @@ static func _renderable_from(res: Resource) -> Node:
 	return null
 
 
-## 一个带环境(背景色 + 环境光)与主光的 WorldEnvironment。
 static func _make_render_env(bg: String) -> WorldEnvironment:
 	var env := Environment.new()
 	env.background_mode = Environment.BG_COLOR

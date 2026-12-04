@@ -3,16 +3,7 @@
 基于 `CompositorEffect` 的两个全屏后处理：`OutlineEffect` 做单色描边，`GLSLShaderEffect` 用一段 GLSL 改写颜色/深度。
 场景侧提供 `SubView3D`（子视口贴到 3D 面并转发输入）、`Trail3D`（逐帧拖尾）、`DefMeshView`（Def 驱动网格）；`Lightmap/` 负责烘焙光照导出与运行时挂载，`Screenshot/` 是唯一的画面捕获管线。
 
-| 类 | 职责 |
-|---|---|
-| `OutlineEffect` | `set_outlined(on, ...meshes)`（固定槽位 0）/ `set_marked(on, ...meshes)`；`outline_color`、`outline_width`、`marker_slot` |
-| `GLSLShaderEffect` | `define_code` + `main_code` 拼成计算着色器，逐像素改 `color` |
-| `SubView3D` | `viewport` + `area`；`viewport_rect_to_screen(rect)` 把子视口矩形映射到屏幕 |
-| `Trail3D` | `lifetime`、`min_vertex_distance`、`width_curve`、`color_gradient`、`alignment`、`texture_mode` |
-| `AssetLightmapStage` | 编辑器烘焙舞台：收集网格、同步副本、`export_all()` 产出 `*_lightmap_set.res` |
-| `AssetLightmapSet` | `current` / `attach` / `bind_to(mi)`；`BakedMeshInstance3D` 进树自动挂光 |
-| `ScreenshotTool` | `capture(viewport, opts)` 取图→缩放→颜色归一→PNG，返回结果字典 |
-| `ScreenshotCapture` | 窗口就绪后延迟自动截图的节点 |
+入口：`OutlineEffect.set_outlined(on, ...meshes)`（静态入口固定走槽位 0）/ 实例的 `set_marked`；`GLSLShaderEffect` 的 `define_code` + `main_code` 拼成计算着色器；`SubView3D.viewport_rect_to_screen(rect)` 把子视口矩形映射到屏幕；`AssetLightmapStage.export_all()` 产出 `*_lightmap_set.res`，`AssetLightmapSet.current` / `bind_to(mi)` 负责运行时挂光；`ScreenshotTool.capture(viewport, opts)` 取图→缩放→颜色归一→PNG，`ScreenshotCapture` 是窗口就绪后延迟自动截图的节点。
 
 ```gdscript
 # 描边：Compositor 上挂 OutlineEffect 实例（最多 3 个，marker_slot 不能重复）

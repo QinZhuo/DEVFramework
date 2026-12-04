@@ -11,15 +11,10 @@ CameraTool.activate(vcam, 0.5)   # 等价静态入口
 
 竞争规则：`priority` 大者胜；同级取**最后激活者**。
 
-| 对象 | 关键成员 |
-|---|---|
-| `VirtualCamera3D` | `active` / `priority` / `blend_time`（`<0` 用 Brain 默认）/ `blend_trans` `blend_ease`（默认 CUBIC、IN_OUT）/ `blend_style`（默认 `SPHERICAL`）/ `lens_fov`（`>0` 覆盖 Brain fov）/ `target` / `behaviors` / `standby_update` |
-| 静态 | `VirtualCamera3D.current`、`VirtualCamera3D.active_cameras` |
-| 方法 | `set_active` / `activate(blend)` / `deactivate` / `get_pose()` / `snap_pose()` / `add_behavior()` / `clear_behaviors()` |
-| 信号 | `active_changed(value)`、`current_changed(value)` |
-| 行为资源 | `FollowBehaviorDef`（`offset` / 按轴 `damping` / `dead_zone` / `soft_zone`）、`LookAtBehaviorDef`、`NoiseBehaviorDef` |
-| `CameraBrain3D` | `default_blend_time` / `blends` / `tracking_damping` / `ignore_time_scale` / `snap_on_ready` / `blend_pivot` / `position_offset` / `rotation_offset`；`snap_to_current()` / `refresh()` / `is_blending()` / `get_current_camera()` / `update_camera(delta)`；信号 `blend_started` / `blend_finished` |
-| `CameraTool` | `get_brain()` / `get_camera()` / `get_current()` / `activate()` / `deactivate()` / `find(level,&"Name")` / `snap()` / `interpolate_transform()` / `impulse(pos,strength)` / `shake(strength)` / `clear_impulses()` |
+取景相关的都在 `VirtualCamera3D` 上：`active` / `priority` / `blend_time`（`<0` 用 Brain 默认）/ `blend_trans` `blend_ease`（默认 CUBIC、IN_OUT）/ `blend_style`（默认 `SPHERICAL`）/ `lens_fov`（`>0` 覆盖 Brain fov）/ `target` / `behaviors` / `standby_update`；静态 `current`、`active_cameras`。
+行为资源三种：`FollowBehaviorDef`（`offset` / 按轴 `damping` / `dead_zone` / `soft_zone`）、`LookAtBehaviorDef`、`NoiseBehaviorDef`。
+Brain 侧调参用 `default_blend_time` / `blends` / `tracking_damping` / `ignore_time_scale` / `snap_on_ready` / `blend_pivot` / `position_offset` / `rotation_offset`，查询用 `is_blending()` / `get_current_camera()`。
+`CameraTool` 是静态门面：`get_brain` / `get_camera` / `get_current` / `activate` / `deactivate` / `find(level,&"Name")` / `snap` / `impulse` / `shake` / `clear_impulses`。
 
 ## 坑
 

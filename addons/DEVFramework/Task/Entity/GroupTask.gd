@@ -1,9 +1,9 @@
 ## 分组任务实体 — 由 GroupTaskDef 驱动，管理多个子任务完成。
 class_name GroupTask extends Task
 
-## 某个子任务完成(index 为其在 tasks 中的下标, child 为子任务实体) —— 供任务日志/埋点
+## 供任务日志/埋点。
 signal child_completed(index: int, child: Task)
-## 进入某个子步骤(游标所指; SEQUENTIAL 下每步一次) —— 供"分步驱动 UI"(教程/日志/进度条)直接订阅。
+## 供"分步驱动 UI"(教程/日志/进度条)订阅; SEQUENTIAL 下每步一次。
 signal step_entered(step: Task)
 
 var _child_entities: Array[Task] = []
@@ -29,7 +29,6 @@ func get_current_desc() -> String:
 func get_progress() -> Vector2i:
 	return Vector2i(_completed_count, _child_entities.size())
 
-## 当前活跃子任务的 def
 var active_child_def: TaskDef:
 	get:
 		var group := def as GroupTaskDef
@@ -37,14 +36,12 @@ var active_child_def: TaskDef:
 			return null
 		return group.tasks[_active_child_index]
 
-## 当前活跃子任务实体
 var active_child_entity: Task:
 	get:
 		if _active_child_index >= _child_entities.size():
 			return null
 		return _child_entities[_active_child_index]
 
-## 重置整组(可重复任务用): 子任务全部复位, 进度归零
 func reset() -> void:
 	for child in _child_entities:
 		child.reset()
@@ -69,7 +66,7 @@ func _activate_children(data) -> void:
 		if group.mode == GroupTaskDef.Mode.COMPLETE_ANY:
 			break
 
-## 组级 skip_if: 整组跳过 —— 子任务静默标记完成后整组完成(不发子任务信号/不执行 next)
+## 整组跳过: 子任务静默标记完成后整组完成(不发子任务信号/不执行 next)。
 func _apply_skip_if(data) -> void:
 	var group := def as GroupTaskDef
 	if not group or not group.skip_if or not group.skip_if.is_met(data):
@@ -81,7 +78,6 @@ func _apply_skip_if(data) -> void:
 	_recompute_progress()
 	complete()
 
-## 从当前进度恢复子任务激活(只激活"该激活的"那几个, 已完成的不重跑)
 func _resume_children(data) -> void:
 	var group := def as GroupTaskDef
 	if not group:
@@ -101,7 +97,6 @@ func _resume_children(data) -> void:
 					child.activate(data)
 					break
 
-## 断开全部子任务(子类清理协议; 本组状态由基类处理)
 func _teardown() -> void:
 	for child in _child_entities:
 		child.deactivate()
@@ -128,7 +123,7 @@ func _on_child_completed(child_index: int) -> void:
 	entity_changed.emit()
 	progress_changed.emit()
 
-## 发出"进入当前步骤"信号(游标所指且未完成才发; 整组完成/被跳过的步骤不发)
+## 游标所指且未完成才发; 整组完成/被跳过的步骤不发。
 func _emit_step_entered() -> void:
 	var step := active_child_entity
 	if step and not step.is_completed:
@@ -156,7 +151,7 @@ func load_data(dict: Dictionary, data = null) -> void:
 	_recompute_progress()
 	super(dict, data)                       # 还原状态 + _resume_from_save()
 
-## 按 def 建立缺失的子实体(已存在则复用, 保证 activate/load_data 可重复调用)
+## 已存在则复用, 保证 activate/load_data 可重复调用。
 func _ensure_children() -> void:
 	var group := def as GroupTaskDef
 	if not group:
@@ -168,7 +163,7 @@ func _ensure_children() -> void:
 		_child_entities.append(child)
 		child.completed.connect(_on_child_completed.bind(i))
 
-## 依据子任务完成状态重算进度游标(游标 = 首个未完成子任务; 全完成时为 size)
+## 游标 = 首个未完成子任务; 全完成时为 size。
 func _recompute_progress() -> void:
 	_completed_count = 0
 	_active_child_index = _child_entities.size()
@@ -178,7 +173,7 @@ func _recompute_progress() -> void:
 		elif _active_child_index == _child_entities.size():
 			_active_child_index = i
 
-## 读档后恢复: 全部子任务已完成则收尾; 未完成且有上下文则激活当前步骤(不重跑已完成步骤)
+## 全部完成则收尾; 未完成且有上下文则激活当前步骤(不重跑已完成步骤)。
 func _resume_from_save() -> void:
 	if is_completed:
 		return

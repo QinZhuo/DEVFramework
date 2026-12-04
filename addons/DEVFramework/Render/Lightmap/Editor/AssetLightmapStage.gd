@@ -16,7 +16,6 @@ const SPACING := 10.0
 
 @export_tool_button("烘焙并导出") var export_button: Callable = export_all
 
-## 键 → 资源。
 func _collect() -> Dictionary:
 	var out := {}
 	for res in meshes:
@@ -39,7 +38,6 @@ static func _take(out: Dictionary, res: Resource) -> void:
 	if not key.is_empty():
 		out[key] = res
 
-## 导出。
 func export_all() -> void:
 	if not Engine.is_editor_hint():
 		return
@@ -101,7 +99,6 @@ static func _report(set: AssetLightmapSet, all: Dictionary) -> void:
 	if not missing.is_empty():
 		LogTool.warn("烘焙", "这些资源没烘出光照（检查 UV2，或副本被遮挡）:", missing)
 
-## 同步副本：补缺、清多余、按顺序摆位
 func sync(all := {}) -> void:
 	if all.is_empty():
 		all = _collect()
@@ -191,7 +188,6 @@ static func _bake_button(node: Node) -> Button:
 			return found
 	return null
 
-## 舞台下的副本。
 func _copies() -> Array[Node3D]:
 	var out: Array[Node3D] = []
 	for child in get_children():
@@ -214,7 +210,6 @@ func _scene_path() -> String:
 	var root := tree.edited_scene_root if tree else null
 	return root.scene_file_path if root else ""
 
-## 把烘焙结果读成位置表。
 func _export_set(all: Dictionary) -> AssetLightmapSet:
 	var gi := _lightmap()
 	if gi == null or gi.light_data == null:
@@ -252,7 +247,6 @@ static func _key_of_path(path: String) -> String:
 func _root() -> Node:
 	return owner if owner else self
 
-## LightmapGI 放在舞台里还是场景根节点下都能找到
 func _lightmap() -> LightmapGI:
 	var found := _root().find_children("*", "LightmapGI", true, false)
 	return found[0] as LightmapGI if not found.is_empty() else null

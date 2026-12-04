@@ -2,8 +2,7 @@
 extends RefCounted
 
 ## ======= 日志 / 错误域 =======
-## 绑定必须发生在捕获器建好之后; 漏绑不崩, 只报"日志捕获器未就绪"。
-## 必须带 @tool 且不声明 class_name, 见 MCPDevServer 顶部说明。
+## 绑定必须发生在捕获器建好之后; 漏绑不崩, 只报"日志捕获器未就绪"。必须带 @tool 且不声明 class_name, 见 MCPDevServer 顶部说明。
 const MCPResult := preload("res://addons/DEVFramework/MCP/MCPResult.gd")
 const MCPToolContract := preload("res://addons/DEVFramework/MCP/MCPToolContract.gd")
 
@@ -19,7 +18,6 @@ static func bind_logger(logger: LogCaptureTool) -> void:
 
 ## ======= 实现 =======
 
-## get_logs: 只读**本进程**(编辑器侧)缓冲, kind=log/warning/error。
 static func _call_get_logs(args: Dictionary) -> Dictionary:
 	var kind := VariantTool.get_string(args, "kind", "log")
 	var is_errors := kind == "error" or kind == "warning"

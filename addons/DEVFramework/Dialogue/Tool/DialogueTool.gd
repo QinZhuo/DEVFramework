@@ -1,12 +1,5 @@
-## 对话子系统入口。三条命令够用：
-##
-##     DialogueTool.bind(ui_layer)          # 只需一次（遮罩会自动做）
-##     DialogueTool.show("点这里继续", rect) # 一条提示
-##     DialogueTool.play(script)            # 一段对话
-##
-## 表现层默认是 `BubbleView`；想要自己的样子：
-##     DialogueTool.view_scene = preload("res://你的气泡.tscn")
-##     或 DialogueTool.register(MyDialogueView.new())
+## 对话子系统入口。bind(ui_layer) 一次即可(遮罩自动做), show(text, rect) 出提示,
+## play(script) 播一段对话。表现层默认 BubbleView, 可用 view_scene 或 register() 换成自己的。
 class_name DialogueTool
 
 ## 项目可替换的表现场景（须继承 DialogueView）

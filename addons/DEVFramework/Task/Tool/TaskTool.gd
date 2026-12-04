@@ -1,11 +1,11 @@
 class_name TaskTool
 
-## 任务跟踪表(可选基建): 显式注册任务, 提供"活动列表 / 按 Def 查找 / 聚合存读档"。
+## 任务跟踪表(可选基建): 活动列表 / 按 Def 查找 / 聚合存读档。
 
 static var _active: Array[Task] = []
 static var _finished: Array[Task] = []
 
-## 注册任务(重复注册忽略; 终态时自动转入 finished)
+## 重复注册忽略; 终态时自动转入 finished。
 static func track(task: Task) -> void:
 	if task == null or _active.has(task) or _finished.has(task):
 		return
@@ -14,29 +14,27 @@ static func track(task: Task) -> void:
 	task.failed.connect(_on_terminal.bind(task))
 	task.cancelled.connect(_on_terminal.bind(task))
 
-## 注销任务(场景销毁/不再关心时调用, 释放强引用)
+## 场景销毁/不再关心时调用, 释放强引用。
 static func untrack(task: Task) -> void:
 	if task == null:
 		return
 	_active.erase(task)
 	_finished.erase(task)
 
-## 活动中任务(含前置被拒而未激活的)
+## 含前置被拒而未激活的。
 static func get_active() -> Array[Task]:
 	return _active
 
-## 已结束任务(终态)
 static func get_finished() -> Array[Task]:
 	return _finished
 
-## 按 Def 查找(先活动表后已结束表; key 为 Def 相对路径, 内置 Def 退化为 resource_name)
+## 先活动表后已结束表; key 为 Def 相对路径, 内置 Def 退化为 resource_name。
 static func find(def_key: String) -> Task:
 	for t in _all():
 		if _key_of(t) == def_key:
 			return t
 	return null
 
-## 聚合存档: {def_key: save_data}。
 static func save_all() -> Dictionary:
 	var out := {}
 	for t in _all():
@@ -46,7 +44,6 @@ static func save_all() -> Dictionary:
 		out[key] = t.save_data()
 	return out
 
-## 聚合读档: 按存档逐条 Task.restore 并注册, 返回还原出的任务列表。
 static func load_all(saved: Dictionary, data = null) -> Array[Task]:
 	var out: Array[Task] = []
 	for key: String in saved:
@@ -57,11 +54,10 @@ static func load_all(saved: Dictionary, data = null) -> Array[Task]:
 		out.append(task)
 	return out
 
-## 会话级复位：清空跟踪表
 static func reset() -> void:
 	clear()
 
-## 清空跟踪表(不 touch 任务本身)
+## 不 touch 任务本身。
 static func clear() -> void:
 	_active.clear()
 	_finished.clear()
@@ -72,7 +68,7 @@ static func _all() -> Array:
 	out.append_array(_finished)
 	return out
 
-## 存档键: 优先 Def 相对路径; 无路径的内置 Def 用 resource_name(仅运行期查找用, 不可存档)
+## 优先 Def 相对路径; 无路径的内置 Def 用 resource_name(仅运行期查找, 不可存档)。
 static func _key_of(task: Task) -> String:
 	if task.def == null:
 		return ""

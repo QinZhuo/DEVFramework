@@ -76,29 +76,15 @@ C++ 原生能力（ECS）需编译，见 [Native/Readme.md](Native/Readme.md)。
 
 ## 六、按需测试
 
-**不要每次改完都跑全量。** 全量一次要 10~30 秒（并行后），改动越碎越亏时间 ——
-真实做法是按改动范围挑最窄的选择器：
+**不要每次改完都跑全量**（全量一次 10~30 秒，改动越碎越亏），按改动范围挑最窄的选择器：
 
 ```
-run_tests process=editor script=<改动相关的脚本名>   # 例如 test_voxel_view_layer
+run_tests process=editor script=<改动相关的脚本名>       # 例如 test_voxel_view_layer
 run_tests process=editor script=test_framework_compile  # 只改了框架核心时
 ```
 
-只在下面这些时机跑全量（`--script all`）：
-
-- 一次改动的收尾（准备提交时），跑一次确认没有连带影响
-- 改到了被大量用例依赖的公共层（`TestCase` / `TestRunner` / 工具类）
-- 怀疑某处改动影响到别处，需要确认范围时
-
-其余情况**跑最窄的那个选择器就够了**。选择器支持逗号分隔多个脚本名，
-也可以只点名一个用例所在的文件。
-
-```
-godot --headless --path . -s res://addons/DEVFramework/Test/run_headless.gd -- --script all
-```
-
-`run_tests` 是 job 模型：`wait_sec` 内跑完直接给汇总，否则返回 `{job_id, running:true}`，此后只调 `job_wait(job_id)` 续等（不重跑）。
-0 个用例或脚本解析失败一律判失败。断言与用例写法见 [Test/Readme.md](Test/Readme.md)。
+只在准备提交、改到被大量用例依赖的公共层（`TestCase` / `TestRunner` / 工具类）、或需要确认影响范围时用 `--script all`。
+选择器、job 模型、断言与用例写法见 [Test/Readme.md](Test/Readme.md)。
 
 ## 七、MCP 调试服务器
 
@@ -109,25 +95,18 @@ godot --headless --path . -s res://addons/DEVFramework/Test/run_headless.gd -- -
 ### 7.2 常用工具与自定义 provider
 
 - 常用：`validate` / `get_logs` / `eval_code` / `run_tests` / `perf` / `build_native` / `control_game` / `restart_editor`。
-- 场景批量改动：`apply_scene_edits`（一次事务，失败整体回滚）+ `undo_redo`；文件改名用 `move_file`。
-- 点完等结果用 `wait_for`，别写死 sleep。
-- 项目自定义工具：`dev_framework/mcp/providers` 列脚本路径，脚本写 `static func register(add_tool: Callable, ctx: Dictionary = {})`；
-  `ctx.schema` / `ctx.result` 是契约工厂，`ctx.tool_kinds` 为真时可自报分类（`read_only` / `non_destructive` / `destructive`）。
-- MCP 域脚本热重载：`refresh_tools` 按磁盘源码重编译，所以域文件**不能声明 `class_name`**（动态副本会与已注册全局类重名），
-  身份靠路径 + 文件名，域间引用走 `const X := preload(...)`。域内 preload 的**叶子**不随域换代，
-  `refresh_tools` 用 `stale_leaves` 回报"磁盘已改但仍是旧版"的叶子；改名或移位域文件后必须 `restart_editor`。
+- 场景批量改动：`apply_scene_edits`（一次事务，失败整体回滚）+ `undo_redo`；文件改名用 `move_file`。点完等结果用 `wait_for`，别写死 sleep。
+- 项目自定义工具：`dev_framework/mcp/providers` 列脚本路径，脚本写 `static func register(add_tool: Callable, ctx: Dictionary = {})`；`ctx.schema` / `ctx.result` 是契约工厂，`ctx.tool_kinds` 为真时可自报分类（`read_only` / `non_destructive` / `destructive`）。
+- MCP 域脚本热重载：`refresh_tools` 按磁盘源码重编译，所以域文件**不能声明 `class_name`**，身份靠路径 + 文件名，域间引用走 `const X := preload(...)`；域内 preload 的**叶子**不随域换代，`refresh_tools` 用 `stale_leaves` 回报。改名或移位域文件后必须 `restart_editor`。
 - 改 `addons/<插件>/Native/src/**` 后必须 `build_native`（`action=status` 查过期 → `action=build`），否则测试跑的是旧库且全绿。
-- 目录约定：插件的 C++ 放 `addons/<插件>/Native/src`（随插件分发），最终库同目录；构建中间产物（CMakeLists、`generated/*.cmake`）由工具生成在 `res://.godot/gdextension_build/src/`（缓存，不入库）；godot-cpp 在**项目外**的 `../godot-cpp/`（三项目共用一份，不再是 submodule）。
+- 目录约定：插件的 C++ 放 `addons/<插件>/Native/src`（随插件分发），最终库同目录；构建中间产物由工具生成在 `res://.godot/gdextension_build/src/`（缓存，不入库）；godot-cpp 在**项目外**的 `../godot-cpp/`（三项目共用一份）。
 - 导出包默认不带入口（`dev_framework/mcp/runtime_enabled = false`）。
 
 ### 7.3 多实例鉴权
 
 - 多项目并存：`list_instances` → `use_instance` 选默认，或单次调用带 `instance`。
 - 各实例若配了 `dev_framework/mcp/token`，必须是同一个值。
-- **报错里的实例列表可能是过期快照**：某个工具报"默认目标离线"时，附带的实例清单
-  是进入该分支前拿到的，未必是当前状态。实测见过报出 6 个实例、而
-  `list_instances` 当场只返回 1 个（进程也确实只有 1 个）。
-  **要判断真实状态，一律现查 `list_instances`，别信错误消息里的列表。**
+- **报错里附带的实例列表可能是过期快照**，判别真实状态一律现查 `list_instances`，别信错误消息。
 
 ## 八、引擎陷阱
 
@@ -146,21 +125,17 @@ godot --headless --path . -s res://addons/DEVFramework/Test/run_headless.gd -- -
 | 测一段逻辑多快 | `PerfTool.measure(callable)` / `bench(callable, iters, warmup, setup)` / `bench_auto(callable, 预算ms)` |
 | 测环境帧率 / 稳定性 | `PerfTool.sample_frames(帧数, 预热帧)` 或 MCP `perf action=fps process=game` |
 
-- **预热丢弃**：`warmup` 次样本不进统计。
-- **看分位与 `cv`，不看平均**：给 `avg / p50 / p95 / p99 / min / max / std_ms / cv`，`cv > 10%` 记 `noisy: true`。
-- **迭代自适应**：`bench_auto` 先把 batch 翻倍到测得出来，再按预算定样本数；单次计时会被 1µs 精度量化成 0（`bench` 置 `below_resolution`）。
-- **准备与计时分离**：`setup` 每次样本前执行但不计时。
+- **看分位与 `cv`，不看平均**：给 `avg / p50 / p95 / p99 / min / max / std_ms / cv`，`cv > 10%` 记 `noisy: true`。`warmup` 次样本不进统计，`setup` 每次样本前执行但不计时。
 - **帧率口径**：`fps_p50 / fps_p95 / fps_1pct_low`；卡顿阈值 `max(中位帧时间×2, 16.7ms)` 并回传 `stutter_ms`；结果附 `env`（GPU/CPU/max_fps/vsync/窗口/焦点），`env` 不同的数字互不可比。
-- 编辑器进程采样会被空闲节流压到 ~10fps，测真实性能必须 `process=game`。
-- 引擎 Monitor 面板已有 FPS / 绘制调用（`Performance.TIME_FPS`、`RENDER_TOTAL_DRAW_CALLS_IN_FRAME`），框架不再注册同名 `Perf/*`。
-- 基线条目多了用 `perf action=history key=test:` 过滤；进程级共享、跨轮次复用，`perf action=reset` 清空。
+- 编辑器进程采样会被空闲节流压到 ~10fps，测真实性能必须 `process=game`；单次计时会被 1µs 精度量化成 0，所以 `bench_auto` 先把 batch 翻倍到测得出来。
+- 基线条目多了用 `perf action=history key=test:` 过滤；进程级共享、跨轮次复用，`perf action=reset` 清空。引擎 Monitor 面板已有 FPS / 绘制调用，框架不再注册同名 `Perf/*`。
 
 ```gdscript
 extends TestCase
 
 func test_query_cost() -> void:
     assert_under_ms(5.0, func(): world.query(...).count())     # 硬上限
-    measure_ms("ecs/query", func(): world.query(...).count())  # 只记基线，不判失败
+    measure_ms("ecs/query", func(): world.query(...).count())  # 只记基线, 不判失败
 
 func test_frame_rate() -> void:
     await assert_fps_at_least(55.0, 120, 30)                   # 需游戏进程

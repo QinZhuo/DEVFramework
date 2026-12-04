@@ -2,8 +2,7 @@
 extends RefCounted
 
 ## ======= 批处理域: 一段脚本做完多步(读+改+验) =======
-## run_batch 把"查 N 次 + 改 M 处 + 校验"压成一次调用, 中间结果留在进程里不进上下文。
-## 这是 code-mode 的服务端形态: 保留扁平工具表, 但链式任务走一段脚本(研究显示链式与中间结果才是 token 大头)。
+## run_batch 把"查 N 次 + 改 M 处 + 校验"压成一次调用, 中间结果留在进程里不进上下文 —— 这是 code-mode 的服务端形态: 保留扁平工具表, 但链式任务走一段脚本(链式与中间结果才是 token 大头)。
 const MCPResult := preload("res://addons/DEVFramework/MCP/MCPResult.gd")
 const MCPToolMeta := preload("res://addons/DEVFramework/MCP/MCPToolMeta.gd")
 const VariantTool := preload("res://addons/DEVFramework/Core/Tool/VariantTool.gd")

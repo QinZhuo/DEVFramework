@@ -2,14 +2,13 @@
 ## 槽位数组视图：**Node3D 子节点 = 槽位**（其他类型子节点忽略），`data[i]` 的视图挂在槽位 i 下。
 class_name SlotArrayView3D extends Node3D
 
-## 视图场景（每个数据项实例化一个）
 @export var view_scene: PackedScene:
 	set(value):
 		view_scene = value
 		pool = ArrayViewTool.resolve_pool(pool_key, view_scene)
 		_preview_setup()
 
-## 对象池 key（留空 = 每次现场实例化）。
+## 留空 = 每次现场实例化。
 @export var pool_key: String = "":
 	set(value):
 		pool_key = value
@@ -17,7 +16,7 @@ class_name SlotArrayView3D extends Node3D
 ## 池容量（0 = 不预热、空闲不限）：首次使用前预建这么多个空闲实例，同时作为空闲上限
 @export var pool_size: int = 0
 
-## 数据数组（赋值即刷新）
+## 赋值即刷新。
 var data: Array:
 	set(value):
 		data = value
@@ -29,7 +28,7 @@ var data: Array:
 		auto_hide_empty = value
 		_update_slot_visibility()
 
-## 对象池（pool_key 自动解析到这里；也可直接注入）
+## pool_key 自动解析到这里; 也可直接注入。
 var pool: Pool
 
 ## 与 data 一一对应的视图列表（框架每次刷新都会把长度对齐到槽位数；业务侧只读）
@@ -48,30 +47,28 @@ func _get_slots() -> Array[Node3D]:
 			slots.append(child)
 	return slots
 
-## ---- 公开接口（实现见 ArrayViewTool.slot_*）----
+## ---- 公开接口(实现见 ArrayViewTool.slot_*) ----
 
-## 按 data 重建全部槽位视图
 func refresh() -> void:
 	ArrayViewTool.ensure_pool(self)
 	ArrayViewTool.slot_refresh(self)
 
-## 清空所有槽位视图（不改 data）
+## 不改 data。
 func clear() -> void:
 	ArrayViewTool.slot_clear(self)
 
-## 按 data 重新对齐全部槽位（拖拽排序 / 删项后调用；复用已有实例，不重建节点）
+## 拖拽排序 / 删项后调用; 复用已有实例, 不重建节点。
 func resync_views() -> void:
 	ArrayViewTool.slot_resync(self)
 
-## 把第 index 项对齐到 data[index]（含整体重排；下标越界 / 空数据位返回 null）
+## 含整体重排; 越界 / 空数据位返回 null。
 func refresh_at(index: int) -> Node3D:
 	return ArrayViewTool.slot_refresh_at(self, index) as Node3D
 
-## 刷新某个数据项：不在 data 里时按"已有视图重绑"或"新增一项"处理
 func refresh_item(item) -> Node3D:
 	return ArrayViewTool.refresh_item(self, item) as Node3D
 
-## 追加一项到第一个空槽（满槽则落到最后一格）
+## 满槽则落到最后一格。
 func add_item(item) -> Node3D:
 	return ArrayViewTool.slot_add_item(self, item) as Node3D
 
@@ -79,23 +76,23 @@ func add_item(item) -> Node3D:
 func set_item(index: int, item) -> Node3D:
 	return ArrayViewTool.slot_set_item(self, index, item) as Node3D
 
-## 槽位数量（= 本节点的 Node3D 子节点数；业务侧按容器容量裁剪数据时用它）
+## 按容器容量裁剪数据时用它。
 func get_slot_count() -> int:
 	return _get_slots().size()
 
-## 移除第 index 个视图（不改 data）并补洞重排
+## 之后补洞重排。
 func remove_at(index: int) -> void:
 	ArrayViewTool.slot_remove_at(self, index)
 
-## 移除某个数据项的视图（item 为 null 时不动：null 是空槽位的合法值）
+## item 为 null 时不动(null 是空槽位的合法值)。
 func remove_item(item) -> void:
 	ArrayViewTool.remove_item(self, item)
 
-## 取第 index 槽位上的视图（越界 / 空槽返回 null）
+## 越界 / 空槽返回 null。
 func get_view(index: int) -> Node3D:
 	return ArrayViewTool.get_view(views, index) as Node3D
 
-## 某个数据项所在槽位的全局位置（找不到时报错并返回原点）
+## 找不到时报错并返回原点。
 func get_item_position(item) -> Vector3:
 	_resize_views()
 	var view := get_view(ArrayViewTool.index_of_item(data, views, item))

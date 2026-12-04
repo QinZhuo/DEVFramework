@@ -19,7 +19,6 @@ func _init(p_world: ECSWorld = null, p_anchor = null) -> void:
 	anchor = p_anchor
 
 
-## 由 ECSRuleContext / ECSSystemContext.for_each 实例化后调用。
 func _init_rule(p_world: ECSWorld, p_anchor, p_must: Array = [], p_without: Array = []) -> ECSQuery:
 	world = p_world
 	anchor = p_anchor
@@ -27,7 +26,7 @@ func _init_rule(p_world: ECSWorld, p_anchor, p_must: Array = [], p_without: Arra
 	without = p_without
 	return self
 
-## 查询对象池复用: 重置查询为可重新构建状态(清空动作/条件/遍历字段)。
+## 池化复用: 重置为可重新构建状态。
 func _reset(p_world: ECSWorld, p_anchor, p_must: Array = [], p_without: Array = []) -> void:
 	world = p_world
 	anchor = p_anchor
@@ -39,7 +38,7 @@ func _reset(p_world: ECSWorld, p_anchor, p_must: Array = [], p_without: Array = 
 	_executed = false
 	_norm_conds.clear()   # 对象被池化复用: 条件即将重建, 规范化缓存必须失效(否则跨帧返回陈旧条件)
 
-## 规范化条件(comp 已 resolve 类名), 供批量收集/执行直接使用(按需构建, 条件变更即失效)。
+## 条件变更即失效。
 func get_norm_conditions() -> Array:
 	if conditions.is_empty():
 		return []
@@ -63,27 +62,22 @@ func where_cond(field: StringName, op: int, value) -> ECSQuery:
 
 # ---------- 标量声明动作(规则层, C++ batch 执行) ----------
 
-## 动作: 给字段加值
 func add(field: StringName, amount) -> ECSQuery:
 	actions.append({"type": "add", "field": field, "amount": amount})
 	return self
 
-## 动作: 给字段减量(等价 add(-amount))
 func sub(field: StringName, amount) -> ECSQuery:
 	actions.append({"type": "sub", "field": field, "amount": amount})
 	return self
 
-## 动作: 给字段乘系数
 func mul(field: StringName, factor) -> ECSQuery:
 	actions.append({"type": "mul", "field": field, "factor": factor})
 	return self
 
-## 动作: 给字段除以除数
 func div(field: StringName, divisor) -> ECSQuery:
 	actions.append({"type": "div", "field": field, "divisor": divisor})
 	return self
 
-## 动作: 给字段设置值
 func set_value(field: StringName, value) -> ECSQuery:
 	actions.append({"type": "set", "field": field, "value": value})
 	return self
@@ -121,7 +115,7 @@ func set_from(field: StringName, src, src_field: StringName, factor: float = 1.0
 			"op": ECSWorld.ColOp.COL_SET, "factor": factor, "addend": addend})
 	return self
 
-## 动作: 仅满足条件的实体 目标字段 = clamp(目标字段, min, max)(列间边界)
+## 仅满足条件的实体: 目标字段 = clamp(目标字段, min, max)。
 func clamp_where(field: StringName, min_comp, min_field: StringName,
 		max_comp, max_field: StringName) -> ECSQuery:
 	actions.append({"type": "clamp", "field": field,
@@ -132,7 +126,6 @@ func clamp_where(field: StringName, min_comp, min_field: StringName,
 
 # ---------- Callback 动作(手写层, GDScript 执行) ----------
 
-## 声明要遍历的锚组件字段(数组), 配合 .process(cb) 使用。
 func with(fields: Array) -> ECSQuery:
 	_with_fields = fields
 	return self
@@ -151,7 +144,7 @@ func process(cb: Callable, fields = {}) -> ECSQuery:
 	return self
 
 
-## 执行查询(返回处理实体数)。通常无需手动调用 —— 系统 _run 结束后框架自动执行本系统未 execute 的查询。
+## 通常无需手动调用: 系统 _run 结束后框架自动执行未 execute 的查询。
 func execute() -> int:
 	if _executed:
 		return _last_count
@@ -163,7 +156,6 @@ func execute() -> int:
 var _last_count := 0
 
 
-## 用预收集的行集执行本查询的全部动作(跳过收集)。rows 为 anchor 行号。
 func _apply_rows(rows: PackedInt32Array) -> int:
 	if world == null:
 		return 0

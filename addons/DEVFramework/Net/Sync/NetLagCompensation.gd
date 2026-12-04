@@ -1,17 +1,10 @@
 class_name NetLagCompensation extends RefCounted
 
-## 服务器回溯命中判定(lag compensation)。
-##
-## 问题: 150ms ping 的玩家看到的世界晚 150ms。他瞄准、开枪, 屏幕上是干净命中,
-##       但子弹到服务器时目标早走了 —— 按"当前位置"判定就是打空气。
-##
-## 解法: 服务器保留每个角色逐帧的位置历史, 收到射击时把目标位置**回溯到射手开火那一刻**,
-##       在那个旧状态上做射线/命中判定, 判完恢复。
-##
-## 必须设上限(这条最容易被忽略, 但它是体验与安全的分界):
-##   回滚不消除不公平, 只是把延迟代价从射手转移给目标。延迟过高时目标会"已经进掩体还被杀",
-##   那种体验比吞子弹更糟。所以超过阈值就停止回滚, 退回纯服务器权威判定,
-##   让高延迟玩家自己承担延迟 —— 因为到那个程度只有他能承担。
+## 服务器回溯命中判定(lag compensation): 150ms ping 的玩家看到的世界晚 150ms, 他屏幕上干净命中,
+## 子弹到服务器时目标早已走开 —— 解法是保留每个角色逐帧位置历史, 收到射击时把目标位置回溯到射手
+## 开火那一刻再判定, 判完恢复。
+## 必须设上限: 回滚不消除不公平, 只是把延迟代价从射手转给目标, 延迟过高时目标会「已经进掩体还被杀」,
+## 比吞子弹更糟 —— 超过阈值就退回纯服务器权威判定, 让高延迟玩家自己承担。
 
 ## 每个 netId 的历史: [{tick, pos}]
 var _history := {}
@@ -40,10 +33,8 @@ func get_position_at(net_id: int, tick: int) -> Variant:
 	var arr: Array = _history.get(net_id, [])
 	if arr.is_empty():
 		return null
-	# 早于最早记录: 用最旧的
 	if tick <= int(arr[0]["tick"]):
 		return arr[0]["pos"]
-	# 晚于最新记录: 用最新的
 	if tick >= int(arr[-1]["tick"]):
 		return arr[-1]["pos"]
 	for i in arr.size() - 1:
@@ -58,15 +49,10 @@ func get_position_at(net_id: int, tick: int) -> Variant:
 	return arr[-1]["pos"]
 
 
-## 计算某客户端"应该回溯到哪个 tick"。
-## 返回 -1 表示不该回溯(延迟过高)。
-##
-## ⚠ 必须把**客户端自己的插值延迟**算进去, 否则会少回溯。
-## 客户端看到的目标位置 = rtt/2 之前 + 插值缓冲(interp_delay_ticks) 之前,
-## 两者相加才是"玩家开火时屏幕上真实呈现的时刻"。
-## 只按 rtt/2 回溯, 命中点会落在玩家准星前方 —— 表现为"明明打中了却没伤害"。
-##
-## [param interp_delay_ticks] 客户端渲染别人时落后的 tick 数, 应与 NetClient.interp_delay_ticks 一致。
+## 计算某客户端「应该回溯到哪个 tick」; 返回 -1 表示不该回溯(延迟过高)。
+## ⚠ 必须把**客户端自己的插值延迟**算进去: 客户端看到的目标位置滞后 rtt/2 + 插值缓冲, 只按 rtt/2
+## 回溯会让命中点落在玩家准星前方 —— 表现为「明明打中了却没伤害」。
+## [param interp_delay_ticks] 应与 NetClient.interp_delay_ticks 一致。
 func rewind_tick_for(client_rtt_ms: int, server_tick: int, interp_delay_ticks := 0) -> int:
 	if client_rtt_ms < 0:
 		return server_tick
@@ -79,11 +65,9 @@ func rewind_tick_for(client_rtt_ms: int, server_tick: int, interp_delay_ticks :=
 	return maxi(server_tick - mini(total, max_rewind_ticks), server_tick - max_rewind_ticks)
 
 
-## 在回溯后的世界状态上做命中判定。
+## 在回溯后的世界状态上做命中判定, 返回命中的 netId 列表(按距离排序)。
 ## [param shots] 形如 [{origin: Vector2, dir: Vector2, radius: float}]
-## [param target_radii] 可选: {netId: 半径}。不同体积的目标(玩家/小怪/拾取物)必须分别给,
-##   否则用一个统一半径判定, 大目标会漏判、小目标会误判。
-## 返回命中的 netId 列表(按距离排序)
+## [param target_radii] 可选 {netId: 半径}: 不同体积的目标(玩家/小怪/拾取物)必须分别给, 统一半径会大目标漏判、小目标误判。
 func resolve_hits(targets: Array, shots: Array, at_tick: int, target_radii := {}) -> Array:
 	var hits: Array = []
 	for shot in shots:

@@ -1,5 +1,4 @@
 @tool
-## DefTable 类型化单元格基类。
 class_name DefTableCell
 extends Control
 
@@ -20,17 +19,15 @@ const TOOLTIP_MAX_WIDTH := 1000.0
 ## tooltip 字长上限: 超长文本换行后仍会拖慢气泡构建/渲染, 截断到该字符数(加省略号)。
 const TOOLTIP_MAX_CHARS := 2000
 
-## 当前显示类型
 var kind: int = Kind.TEXT
 
-## 背景色(斑马纹), 由 View 设置
 var bg_color := Color(0, 0, 0, 0.06):
 	set(c):
 		bg_color = c
 		if is_instance_valid(_back):
 			_back.color = c
 
-## 行染色(颜色列的值染色整行, 参考 resources_spreadsheet_view)
+## 颜色列的值染色整行。
 var row_tint := Color(1, 1, 1, 0):
 	set(c):
 		row_tint = c
@@ -156,7 +153,6 @@ func _make_custom_tooltip(for_text: String) -> Object:
 	lb.text = _wrap_text(for_text, font, fsize, TOOLTIP_MAX_WIDTH)
 	return lb
 
-## 按像素宽手动折行; 文本先截断到 TOOLTIP_MAX_CHARS。
 func _wrap_text(text: String, font: Font, fsize: int, max_w: float) -> String:
 	var raw := text if text.length() <= TOOLTIP_MAX_CHARS else text.substr(0, TOOLTIP_MAX_CHARS) + "…"
 	var out := PackedStringArray()
@@ -179,11 +175,9 @@ func _wrap_text(text: String, font: Font, fsize: int, max_w: float) -> String:
 func _text_width(s: String, font: Font, fsize: int) -> float:
 	return font.get_string_size(s, HORIZONTAL_ALIGNMENT_LEFT, -1, fsize).x
 
-## 由子类/工厂构建内容节点。
 func _build_content() -> void:
 	pass
 
-## 通用文本内容节点(RichTextLabel, 单元格内布局)
 func _build_label_cell() -> void:
 	var lb := RichTextLabel.new()
 	lb.name = &"Content"
@@ -193,7 +187,6 @@ func _build_label_cell() -> void:
 	var sb := StyleBoxEmpty.new()
 	lb.add_theme_stylebox_override("normal", sb)
 	lb.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	# 单元格内容: 垂直居中 + 水平左对齐(长文本/数字列表时左对齐更易阅读)
 	lb.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
 	lb.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	lb.set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -204,7 +197,6 @@ func _build_label_cell() -> void:
 	add_child(lb)
 	_content = lb
 
-## 设置内容水平对齐(由 View 按列类型调用: 数值右对齐/bool 居中/文本左对齐)
 func set_content_align(align: int) -> void:
 	if kind == Kind.RESOURCE:
 		var rlb := _content.get_node_or_null(NodePath("Label")) as RichTextLabel
@@ -216,7 +208,6 @@ func set_content_align(align: int) -> void:
 		rtl.horizontal_alignment = align
 
 func _build_color_cell() -> void:
-	# 色块(填满单元格, 上下留边)
 	var sw := ColorRect.new()
 	sw.name = &"Content"
 	sw.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -229,7 +220,6 @@ func _build_color_cell() -> void:
 	_content = sw
 
 func _build_resource_cell() -> void:
-	# 预览图 + 文本
 	var box := HBoxContainer.new()
 	box.name = &"Content"
 	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -272,7 +262,6 @@ func _build_resource_cell() -> void:
 ## 上次填充的文本(同值跳过守卫): 池复用/滚动重填时避免 RichTextLabel 同文重解析
 var _last_text := ""
 
-## 设置内容值。
 func set_value_text(text: String) -> void:
 	if kind == Kind.COLOR:
 		return
@@ -289,7 +278,6 @@ func set_value_text(text: String) -> void:
 			if rtl:
 				rtl.text = text
 
-## 设置颜色值(仅 COLOR 类型)
 func set_color_value(color: Color) -> void:
 	if kind != Kind.COLOR:
 		return
@@ -297,7 +285,6 @@ func set_color_value(color: Color) -> void:
 	if sw:
 		sw.color = color
 
-## 设置资源预览图(仅 RESOURCE 类型, 异步加载后调用)
 func set_resource_preview(texture: Texture2D) -> void:
 	if kind != Kind.RESOURCE:
 		return

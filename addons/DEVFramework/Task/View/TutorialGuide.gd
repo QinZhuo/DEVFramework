@@ -2,20 +2,18 @@
 ## 教程流程控制器 — 订阅任务步骤, 把每一步翻译成"聚焦哪几个目标 + 提示什么", 表现交给 FocusMaskTool。
 class_name TutorialGuide extends Node
 
-## 步骤进入(供外部绑定步骤 UI/进度条/埋点)
+## 供外部绑定步骤 UI/进度条/埋点。
 signal step_started(step: Task)
-## 步骤完成(skip_if 直接跳过的步骤不发)
+## skip_if 直接跳过的步骤不发。
 signal step_completed(step: Task)
-## 教程被提前结束/跳过
 signal stopped()
 
-## 无目标步骤的"继续"动作(键盘/手柄); 空 = 只能点击
+## 无目标步骤的"继续"动作; 空 = 只能点击。
 @export var advance_action: StringName = &"ui_accept"
-## 暗区颜色(全流程统一)。
 @export var dim_color := Color(0.039, 0.039, 0.051, 0.5)
-## 目标提亮倍数(>1 = 比平时更亮, 与压暗的周围拉开对比)
+## >1 = 比平时更亮。
 @export var focus_boost := 1.6
-## 拖拽放行(可选): 返回 true 时放行移动/松手/右键(拖出可交互区域不被截断), 左键按下照旧按目标拦
+## 返回 true 时放行移动/松手/右键(拖出可交互区域不被截断), 左键按下照旧按目标拦。
 var drag_checker: Callable
 
 var _task: GroupTask
@@ -45,7 +43,6 @@ func start(flow: GroupTaskDef, host: Node, opts: Dictionary = {}) -> GroupTask:
 	bind_task(task, host, opts.get("on_step_changed", Callable()))
 	return task
 
-## 绑定外部创建的任务(自己持有实体, 便于存档/连接 completed)
 func bind_task(task: GroupTask, host: Node, on_step_changed: Callable = Callable()) -> void:
 	if task == null:
 		return
@@ -61,7 +58,7 @@ func bind_task(task: GroupTask, host: Node, on_step_changed: Callable = Callable
 	# activate 已发过一次 step_entered(此时未连), 补首次渲染
 	_on_step_entered(task.active_child_entity)
 
-## 提前结束/跳过(不触发 completed, 发 stopped, 供"跳过教程"按钮调用)
+## 不触发 completed, 发 stopped。
 func stop() -> void:
 	if is_instance_valid(_task):
 		_task.deactivate()
@@ -73,16 +70,15 @@ func stop() -> void:
 
 ## 注: 本类不接管任何"退出/跳过"按键 —— 需要的话由项目在自己的 _input 里调 stop()。
 
-## 重新渲染当前步骤(离开子界面返回、目标重新可见时刷新)
+## 离开子界面返回、目标重新可见时刷新。
 func refresh() -> void:
 	if _active_step and not _active_step.is_completed:
 		show_step(_active_step)
 
-## 临时收起表现(任务与进度保留, 稍后再 show_step/refresh 恢复)
+## 任务与进度保留, 稍后 show_step/refresh 恢复。
 func blur() -> void:
 	_clear_mask()
 
-## 覆盖气泡文案(步骤内需要换说法时用)。
 func set_tip(text: String) -> void:
 	if text.is_empty():
 		DialogueTool.hide()
@@ -90,14 +86,13 @@ func set_tip(text: String) -> void:
 	var anchor := _mask.get_focus_rect() if _mask else Rect2()
 	DialogueTool.show(text, anchor)
 
-## 纯提示气泡的顶部下限(屏幕 Y, -1 = 不限)
+## -1 = 不限。
 func set_tip_limit(max_y: float) -> void:
 	var view := DialogueTool.view()
 	if view:
 		view.limit_top = max_y
 		view.refresh()
 
-## 渲染某一步: 解析目标 → 交给焦点遮罩, 提示文字取步骤 desc
 func show_step(step: Task) -> void:
 	_active_step = step
 	var def := step.def as TutorialStepDef if step else null

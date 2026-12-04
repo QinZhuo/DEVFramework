@@ -2,16 +2,15 @@
 ## 手持抖动行为: 给机位画面叠加常驻的"手持感"晃动。
 class_name NoiseBehaviorDef extends CameraBehaviorDef
 
-## 各机位共用的默认噪声。
 static var _default_noise: FastNoiseLite
 
-## 位置抖动振幅(机位局部空间, 米)
+## 机位局部空间, 米。
 @export var position_amplitude: Vector3 = Vector3.ZERO
-## 旋转抖动振幅(机位局部空间, 角度)
+## 机位局部空间, 角度。
 @export var rotation_amplitude: Vector3 = Vector3.ZERO
-## 抖动快慢(Hz): 时间推进速度, 与噪声资源自身的 frequency 相乘
+## Hz: 与噪声资源自身的 frequency 相乘。
 @export_range(0.01, 30, 0.01, "or_greater") var frequency: float = 1.0
-## 噪声源(Godot 原生 [Noise] 资源, 可换 FastNoiseLite 的任意类型/种子); 留空用默认 Perlin
+## 原生 Noise 资源(可换 FastNoiseLite 任意类型/种子); 留空用默认 Perlin。
 @export var noise: Noise
 
 func apply_offset(vcam: VirtualCamera3D, pose: Transform3D) -> Transform3D:

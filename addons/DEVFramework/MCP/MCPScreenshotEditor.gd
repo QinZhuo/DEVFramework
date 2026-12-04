@@ -9,7 +9,6 @@ const MCPAssetTools := preload("res://addons/DEVFramework/MCP/MCPAssetTools.gd")
 
 ## ======= 域入口: 编辑器侧捕获 =======
 static func capture_editor_side(capture_type: String, args: Dictionary) -> Dictionary:
-	# 本函数只服务编辑器进程。
 	if not Engine.is_editor_hint():
 		return MCPResult.fail("take_screenshot: editor/scene 只能在编辑器进程捕获, 当前进程不可用(检查主服务器是否漏了 _mode 判断)")
 	# scene 的渲染归属在资源域(与 inspect_resource 的 render 同一个底座), 这里只转发。

@@ -41,7 +41,7 @@ var _current_index: int = 0
 
 @export var wrap_around: bool = true
 
-## 是否禁用：禁用后置灰并屏蔽交互（调用方的焦点链需自行跳过禁用项）
+## 调用方的焦点链需自行跳过禁用项。
 @export var disabled: bool = false:
 	set(v):
 		if disabled == v:
@@ -111,7 +111,6 @@ func _build_content() -> void:
 	_sync_display()
 	_apply_disabled()
 
-## 同步描述标签：文本跟随 label，空值或默认占位符时隐藏整个标签节点
 func _apply_label() -> void:
 	if not _description_label:
 		return
@@ -177,7 +176,6 @@ func set_index_no_signal(idx: int) -> void:
 	_current_index = _clamp_index(idx)
 	_sync_display()
 
-## 设置可用状态（即 disabled 的取反写法，便于外部一行调用）
 func set_enabled(value: bool) -> void:
 	disabled = not value
 
@@ -286,7 +284,7 @@ func _apply_theme() -> void:
 	)
 
 	var arrow_sz := _read_const("arrow_min_size", 28)
-	# 箭头宽度可单独放宽（点击范围），未配置时回退到 arrow_min_size 以保持既有主题行为
+	# 未配置时回退到 arrow_min_size 以保持既有主题行为。
 	var arrow_w := _read_const("arrow_min_width", arrow_sz)
 	var arrow_h := _read_const("arrow_min_height", arrow_sz)
 	if _prev_btn:

@@ -1,9 +1,8 @@
 @tool
 class_name DivideValueDef extends ValueDef
 
-## 除法计算: value / divisor, 作为公式节点用(可嵌套其它 ValueDef)。
-## 与 FractionValueDef 的区别: 这个是"算一个除法", 除零按极限给 ±INF; 那个是"表示分数/比例", 除零回 0。
-## 两者语义不同, 不要互相替代。
+## 除法计算: value / divisor(可嵌套其它 ValueDef)。
+## 与 FractionValueDef 的区别: 这个是"算一个除法", 除零给 ±INF; 那个表示分数/比例, 除零回 0。
 
 @export var value: ValueDef
 @export var divisor: ValueDef

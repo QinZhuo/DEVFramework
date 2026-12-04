@@ -3,39 +3,33 @@ class_name ExportTemplateDeployTool
 extends RefCounted
 
 ## 编译产物落地: 从源码 bin/ 找出模板文件, 按 Godot 官方命名复制到目标目录。
-## 官方命名见 platform/windows/export/export_plugin.cpp:374-376(windows_<target>_<arch>.exe)
-## 与 editor/export/export_template_manager.cpp:396-426 的 file_list 对照。
+## 官方命名见 platform/windows/export/export_plugin.cpp:374-376 与 editor/export/export_template_manager.cpp:396-426。
 
-## 平台 → 官方模板名前缀与扩展名。
-## arch_in_name 决定分隔符: Windows 用 "_x86_64", Linux 用 ".x86_64"(见 file_name)。
+## 平台 → 官方模板名前缀与扩展名; arch_in_name 决定分隔符(Windows "_x86_64", Linux ".x86_64")。
 const PLATFORM_RULES := {
 	"windows": {"prefix": "windows", "ext": ".exe", "arch_in_name": true},
 	"linuxbsd": {"prefix": "linux", "ext": "", "arch_in_name": true},
 }
 ## SCons 产物名 → 官方模板名的 target 段映射
 const TARGET_SEGMENT := {"template_release": "release", "template_debug": "debug"}
-## 官方模板名的架构段写法(注意 Windows 用 "_x86_64", Linux 用 ".x86_64"):
-## editor/export/export_template_manager.cpp:403 windows_release_x86_64.exe
-## editor/export/export_template_manager.cpp:425 linux_release.x86_64
+## 官方模板名的架构段: Windows 用 "_x86_64", Linux 用 ".x86_64"
+## (export_template_manager.cpp:403 windows_release_x86_64.exe / :425 linux_release.x86_64)
 ## 模板体积下限(MB): 低于它基本等于链接失败或残留旧文件
 const MIN_TEMPLATE_MB := 10.0
 
-## macOS 自定义模板是**整包 zip**(platform/macos/export/export_plugin.cpp:1926-2050 逐条解包,
-## 每条先去掉 "macos_template.app/" 前缀再写进 .app), 不是单个可执行文件。
-## 外壳取自源码树的 misc/dist/macos_template.app; 里面的 Info.plist 全是 $binary/$name
-## 占位符, 导出期由 _fix_plist 替换, 必须原样带进去。
+## macOS 自定义模板是**整包 zip**, 不是单个可执行文件(export_plugin.cpp:1926-2050 逐条解包,
+## 每条先去掉 "macos_template.app/" 前缀再写进 .app)。外壳取自源码树 misc/dist/macos_template.app,
+## 里面的 Info.plist 全是 $binary/$name 占位符, 导出期由 _fix_plist 替换, 必须原样带进去。
 const MACOS_APP_DIR := "misc/dist/macos_template.app"
 const MACOS_TEMPLATE_PREFIX := "macos_template.app/"
 const MACOS_BINARY_DIR := "Contents/MacOS/"
 ## universal 二进制由 lipo 合并; lipo 随 Xcode 命令行工具装在 /usr/bin
 const LIPO := "/usr/bin/lipo"
-## ZIPPacker.start_file 的 permissions 是 FileAccess.UnixPermissionFlags 位域, 不是 POSIX 八进制数。
-## 本模块最初写成 0644 / 0755 —— GDScript 里那是**十进制** 644 / 755, 落到 zip 的 external_fa
-## 就成了 0o1204 / 0o1363 这种乱权限(实测 zipinfo 显示 --w----r--), 手工解压后二进制不可读。
-## 用枚举常量拼: READ_OWNER=0x100, WRITE_OWNER=0x080, EXECUTE_OWNER=0x040, READ_GROUP=0x020,
-## EXECUTE_GROUP=0x008, READ_OTHER=0x004, EXECUTE_OTHER=0x001(core/io/file_access.h:65-78)。
-## zip_packer.cpp:96-102 会再 |0100000 并 <<16 写进 external_fa, version-made-by 固定 0x0314(Unix),
-## 所以 external_fa 高 16 位就是标准 st_mode, unzip / zipinfo / macOS Finder 都按 POSIX 解。
+## ZIPPacker.start_file 的 permissions 是 FileAccess.UnixPermissionFlags 位域, 不是 POSIX 八进制:
+## 写 0644/0755 在 GDScript 里是**十进制** 644/755, 落到 external_fa 成了 0o1204 这种乱权限
+## (zipinfo 显示 --w----r--, 手工解压后二进制不可读)。用枚举常量拼(file_access.h:65-78:
+## READ_OWNER=0x100, WRITE_OWNER=0x080, EXECUTE_OWNER=0x040, READ_GROUP=0x020 …)。
+## zip_packer.cpp:96-102 会再 |0100000 并 <<16 写进 external_fa, 所以其高 16 位就是标准 st_mode。
 const PERM_FILE := (
 	FileAccess.UNIX_READ_OWNER | FileAccess.UNIX_WRITE_OWNER
 	| FileAccess.UNIX_READ_GROUP | FileAccess.UNIX_READ_OTHER
@@ -46,15 +40,10 @@ const PERM_EXEC := (
 )
 
 ## bin/ 里属于 <platform>/<target>/<arch> 的产物文件。返回 {main, console}, 找不到返回空字典。
-## - 精确到段边界: 只认 bin/godot.<platform>.<target>.<arch> 开头、后面紧跟 "." 或结束的文件名。
-##   否则同一平台带 .llvm / .double 后缀的另一套产物也会被当成本次的(实测本机 bin/ 里同时有
-##   godot.windows.template_release.x86_64.llvm.exe 与去掉 .llvm 的 .exe)。
-## - 取最新: 同名变体多条时按 mtime 取最新的一条。
-## - console 两种写法都认: SCons 出 ".console.", 官方模板是 "_console"
-##   (editor_export_platform_pc.cpp:177-184 的 wrapper_extensions 两种都收)。
-##
-## 早期版本还有个 start_ms 参数(只收本次构建之后修改的文件), 已删除: SCons 认为无需重链接时
-## 不会碰产物, 那个过滤会把"其实好好的产物"判成不存在, 让一次成功构建变成失败。
+## 精确到段边界: 只认 bin/godot.<platform>.<target>.<arch> 后紧跟 "." 或结束 —— 否则同一平台
+## 带 .llvm 后缀的另一套产物也会被当成本次的; 同名变体多条时按 mtime 取最新。
+## console 两种写法都认: SCons 出 ".console.", 官方模板是 "_console"(wrapper_extensions 两种都收)。
+## 不能按"本次构建之后修改"过滤: SCons 认为无需重链接时不会碰产物, 会把好产物判成不存在。
 static func find_output(source_dir: String, platform: String, target: String, arch: String) -> Dictionary:
 	var bin_dir := source_dir.path_join("bin")
 	var want := "godot.%s.%s" % [platform, target]
@@ -85,8 +74,8 @@ static func find_output(source_dir: String, platform: String, target: String, ar
 	return {"main": main, "console": console}
 
 ## 官方模板文件名。Windows: windows_release_x86_64.exe; Linux: linux_release.x86_64
-## macOS 是整包: godot.macos.template_release.universal.zip —— 沿用旧工具的命名,
-## 项目预设里的 custom_template/release 与已有 .tplmeta 都指向这个名字, 改名等于让它们全部失效。
+## macOS 是整包 godot.macos.template_release.universal.zip —— 预设里的 custom_template/release
+## 与已有 .tplmeta 都指向这个名字, 改名等于让它们全部失效。
 static func file_name(platform: String, target: String, arch: String) -> String:
 	if platform == "macos":
 		return "godot.macos.%s.%s.zip" % [target, arch]
@@ -138,13 +127,10 @@ static func deploy(copy_spec: Dictionary, out_dir: String, platform: String, tar
 	return {"ok": true, "files": files, "name": name}
 
 ## 在产物目录里找**该平台已有的模板文件名**; 没有返回空串。
-##
-## 为什么不直接用 file_name(platform, target, template_arch(platform)):
-## template_arch 对非 macOS 返回的是**本机**架构。于是 Apple Silicon 上打开一个 Windows
-## 预设时, 会去找 windows_release_arm64.exe —— 而项目里入库的是 windows_release_x86_64.exe
-## (在 Windows 上编的), 结果"有模板却找不到", 导出回落到官方模板(未加密)。
-## 项目里同一平台通常只有一份模板(架构由编译它的那台机器决定), 所以按平台前缀找即可,
-## 不猜架构。
+## 不用 file_name(platform, target, template_arch(platform)): template_arch 对非 macOS 返回的是
+## **本机**架构, 于是在 Apple Silicon 上打开 Windows 预设会去找 windows_release_arm64.exe,
+## 而入库的是 x86_64 —— "有模板却找不到", 导出回落到官方未加密模板。
+## 同一平台通常只入库一份模板(架构由编译它的机器决定), 所以按平台前缀找即可, 不猜架构。
 static func existing_template(dir_abs: String, platform: String, target: String) -> String:
 	var seg := String(TARGET_SEGMENT.get(target, target))
 	var prefix := ""
@@ -201,8 +187,7 @@ static func write_gdignore(dir: String) -> void:
 	if f != null:
 		f.close()
 
-## 单文件复制 + 体积校验。
-## 体积直接问源文件, 不再 get_buffer(get_length()) 把 90 MB 读进 GDScript 内存只为换算 MB。
+## 单文件复制 + 体积校验: 体积直接问源文件, 不把 90 MB 读进 GDScript 内存只为换算 MB。
 static func _copy(src: String, dst: String) -> Dictionary:
 	var fsrc := FileAccess.open(src, FileAccess.READ)
 	if fsrc == null:
@@ -219,12 +204,10 @@ static func _copy(src: String, dst: String) -> Dictionary:
 
 
 # ── macOS: 两片 → universal → 整包 zip ────────────────────────────────
-## 把 per-arch 产物合并成 universal 二进制, 输出名与 SCons 的命名规则一致:
-## bin/godot.macos.<target>.universal。调用前必须确认两片都编出来了。
-##
-## 为什么必须自己 lipo: 引擎 platform/macos/detect.py:97 的 supported_arches 只有
-## ["x86_64", "arm64"], arch=universal 会被 platform_methods.py:51-57 的 validate_arch
-## 直接 sys.exit(255) —— universal 不是 SCons 的合法取值, 只能各编一遍再合并。
+## 把 per-arch 产物合并成 universal 二进制, 输出名与 SCons 命名一致: bin/godot.macos.<target>.universal。
+## 调用前必须确认两片都编出来了。必须自己 lipo: detect.py 的 supported_arches 只有
+## ["x86_64","arm64"], arch=universal 会被 validate_arch 直接 sys.exit(255),
+## universal 不是 SCons 的合法取值, 只能各编一遍再合并。
 static func assemble_macos(source_dir: String, target: String, arches: Array) -> Dictionary:
 	var bin_dir := source_dir.path_join("bin")
 	var out := bin_dir.path_join("godot.macos.%s.universal" % target)
@@ -261,15 +244,11 @@ static func assemble_macos(source_dir: String, target: String, arches: Array) ->
 		return {"ok": false, "reason": "universal 产物仅 %.1f MB(链接失败?)" % (size / 1048576.0)}
 	return {"ok": true, "path": out, "mbytes": snappedf(size / 1048576.0, 0.1)}
 
-## macOS 模板落地: misc/dist/macos_template.app 外壳 + universal 二进制 → 整包 zip。
-## 用引擎自带的 ZIPPacker(modules/zip, 默认 deflate), 不依赖外部 zip 命令。
-##
-## 目录条目不用自己写: ZIPPacker.start_file 见到带父目录的条目会自动补 add_directory
-## (modules/zip/zip_packer.cpp:73-75, 同一次 open 内按 HashSet 去重), 所以包里会多出
-## ".../Contents/" 这类 0 字节条目 —— 导出插件对它们 make_dir_recursive 后跳过, 无害。
-## 权限照 PERM_FILE / PERM_EXEC 传, 让手工解压出来也是 rw-r--r-- / rwxr-xr-x;
-## 导出期其实不看 zip 里的权限位 —— 编辑器按 Mach-O/LipO 内容判定后 chmod 0755
-## (export_plugin.cpp:1595-1597, :2034-2036)。
+## macOS 模板落地: misc/dist/macos_template.app 外壳 + universal 二进制 → 整包 zip(ZIPPacker, deflate)。
+## 目录条目不用自己写: start_file 见到带父目录的条目会自动 add_directory(同一次 open 内按 HashSet 去重),
+## 所以包里会多出 ".../Contents/" 这类 0 字节条目 —— 导出插件对其 make_dir_recursive 后跳过, 无害。
+## 权限照 PERM_FILE / PERM_EXEC 传, 让手工解压出来也正常; 导出期其实不看 zip 里的权限位
+## (编辑器按 Mach-O 内容判定后 chmod 0755, export_plugin.cpp:1595-1597, :2034-2036)。
 static func deploy_macos(binary: String, out_dir: String, source_dir: String, target: String, arch: String) -> Dictionary:
 	if binary == "" or not FileAccess.file_exists(binary):
 		return {"ok": false, "reason": "没找到编译产物: %s" % binary}

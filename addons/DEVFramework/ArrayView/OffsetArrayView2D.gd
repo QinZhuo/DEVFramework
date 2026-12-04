@@ -1,19 +1,19 @@
 @tool
 class_name OffsetArrayView2D extends SlotArrayView2D
 
-## 相邻槽位的位移向量（含方向 ⇒ 可以斜排）
+## 含方向 ⇒ 可以斜排。
 @export var offset: Vector2:
 	set(value):
 		offset = value
 		update_layout()
 
-## 原点语义：true（默认）= 当前位置是整排**中点**；false = 当前位置是**第一项的槽位**。
+## true(默认) = 当前位置是整排**中点**; false = **第一项的槽位**。
 @export var centered: bool = true:
 	set(value):
 		centered = value
 		update_layout()
 
-## 整排最大长度（0 = 不限制）：可见槽位多到整排超过它时，等比压缩间距使整排刚好等于这个长度
+## 0 = 不限制: 整排超过它时等比压缩间距。
 @export var max_length: float = 0.0:
 	set(value):
 		max_length = value
@@ -24,12 +24,12 @@ func _ready():
 	update_layout()
 	child_entered_tree.connect(_on_child_entered)
 	child_exiting_tree.connect(_on_child_exiting)
-	# 场景里预先摆好的槽位不会触发 child_entered_tree，这里统一补连一次
+	# 预先摆好的槽位不会触发 child_entered_tree, 这里补连一次。
 	for child in get_children():
 		_on_child_entered(child)
 
 func _on_child_entered(node: Node):
-	# 幂等：重挂父节点会先 exiting 再 entered，重复连接会报 "signal already connected"
+	# 幂等: 重挂父节点会先 exiting 再 entered, 重复连接会报 signal already connected。
 	if node is Node2D and not node.visibility_changed.is_connected(_on_visibility_changed):
 		node.visibility_changed.connect(_on_visibility_changed)
 	update_layout.call_deferred()

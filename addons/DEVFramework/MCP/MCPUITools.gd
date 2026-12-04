@@ -229,7 +229,6 @@ static func resolve_ref(ref: String) -> Dictionary:
 		"text": _visible_text(c),
 	}
 
-## 收集可见控件到 out; want_hidden=true 时顺带把"在树里但不可见"的那一层收进 hidden。
 static func _collect_controls(node: Node, out: Array, max_depth: int, depth: int, hidden: Array = [], want_hidden: bool = false) -> bool:
 	# 400 是收集阶段的硬上限: 界面重建时它防住"节点暴涨把一次调用拖死", 不影响结果集大小
 	if depth > max_depth or out.size() >= 400:

@@ -2,16 +2,7 @@
 
 `FocusMask` 做一次屏幕空间合成：读已画好的整帧，目标区域取屏幕原样（可提亮），区域外压暗。
 不挖洞、不改目标节点的 `z_index` / `modulate` / 父子关系，所以 CanvasLayer、SubViewport 嵌套天然正确。
-`FocusMaskTool` 是全局唯一遮罩的门面，首次使用时自动挂到最高层 `CanvasLayer`；气泡由 Dialogue 绘制。
-
-| 入口 | 说明 |
-|---|---|
-| `FocusMaskTool.focus(items, opts = {}, host = null)` | 聚焦一组节点，返回 `FocusMask` |
-| `FocusMaskTool.clear()` | 取消聚焦并隐藏（不释放节点，下次复用） |
-| `FocusMaskTool.set_tip(text)` | 换提示文案，锚点用当前目标包围盒 |
-| `FocusMaskTool.is_active()` / `is_blocking()` | 查询状态；`is_blocking` 用于外部禁用快捷键 |
-| `FocusMaskTool.reset()` | 释放遮罩及其 CanvasLayer（切场景/回标题） |
-| `FocusMask.focus` / `clear` / `get_hit_rects` / `get_focus_rect` | 直接使用实例时的底层接口 |
+`FocusMaskTool` 是全局唯一遮罩的门面（`focus` / `clear` / `set_tip` / `is_active` / `is_blocking` / `reset`），首次使用时自动挂到最高层 `CanvasLayer`；气泡由 Dialogue 绘制。
 
 `opts` 键：`dim`（Color）、`focus_boost`（float）、`block`（bool）、`click_to_complete`（bool）、`advance_action`（StringName）、`drag_checker`（Callable）、`tip`（String）。
 

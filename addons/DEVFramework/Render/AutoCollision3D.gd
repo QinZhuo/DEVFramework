@@ -1,26 +1,9 @@
 @tool
 class_name AutoCollision3D
 extends StaticBody3D
-## 挂在网格下的碰撞体：**形状从可见网格生成，变换跟着父节点自动走**。
-##
-## 解决的是一类反复出现的毛病：手写尺寸的碰撞盒和眼前看得见的模型无关，于是
-## 「看着它却点不到」「看着别处却选中它」「模型转开了盒子还留在原地」。
-## 共同根因是**碰撞体和网格不在同一条父链上** —— 网格绕铰链转，盒子留在世界原位。
-##
-## 用法：把它作为**目标网格的子节点**放进去（位置归零），填好 source。
-## 之后 source 转多少度、移多远，碰撞体都跟着走。
-##
-##     HoodPivot
-##     └── HoodPanel (MeshInstance3D)
-##         └── AutoCollision3D   ← position (0,0,0)，source 指向 HoodPanel
-##
-## 形状一律由 Godot 内置 API 从网格算出（没有任何自研几何算法）：
-##   · CONVEX  → `Mesh.create_convex_shape()`（Quickhull）
-##   · TRIMESH → `Mesh.create_trimesh_shape()`
-##   · BOX     → `BoxShape3D`，尺寸取 `MeshInstance3D.get_aabb()`
-##
-## 尺寸不手填。需要「只包住下半截」这类裁剪用 `fit_to()`，
-## 那仍然是对几何取子区间，而不是另编一个数字。
+## 挂在网格下的碰撞体: **形状从可见网格生成, 变换跟着父节点自动走**。要解决的是「看着它却点不到 / 看着别处
+## 却选中它 / 模型转开了盒子还留在原地」, 共同根因是碰撞体与网格不在同一条父链上 —— 用法是把它作为目标
+## 网格的子节点(位置归零)并填好 source。形状一律由引擎内置 API 从网格算出, 尺寸不手填(裁剪用 fit_to())。
 
 enum Shape {
 	CONVEX,   ## 凸包（create_convex_shape）：跟随旋转，适合会被射线打中的中小件
@@ -52,8 +35,7 @@ enum Shape {
 		min_world_size = maxf(0.0, value)
 		_rebuild.call_deferred()
 
-## 总开关：关掉就完全不建碰撞形状（`_ready` 也不会补建）。
-## 对应"这件道具只要看得见、不要挡人"的场景（纯装饰、可穿过的植被等）。
+## 总开关: 关掉就完全不建碰撞形状(_ready 也不补建) —— 对应「只要看得见、不要挡人」的场景(纯装饰、可穿过的植被)。
 @export var collision_enabled := true:
 	set(value):
 		collision_enabled = value
@@ -71,9 +53,8 @@ enum Shape {
 
 var has_clip := false
 
-## 碰撞层 / 掩码：**直接用 StaticBody3D 自带的 collision_layer / collision_mask**
-## （它们是 CollisionObject3D 的内置属性，不能在本类里重新声明，
-## 否则 GDScript 会报 "Member redefined"）。
+## 碰撞层/掩码直接用 StaticBody3D 自带的 collision_layer / collision_mask: 它们是 CollisionObject3D 的内置属性,
+## 在本类里重新声明会报 Member redefined。
 
 ## 形状子节点的名字。Interactable 需要它叫 "Hitbox"（项目里多处按这个名字取盒）。
 var shape_node_name := "AutoShape"
@@ -92,17 +73,14 @@ func _ready() -> void:
 	_rebuild()
 
 
-## **同步**构建形状（不依赖 _ready 时序）。
-##
-## 装配代码在 add_child() 之后往往立刻就要用碰撞体（测试断言、瞄准、距离判定），
-## 而 `_ready` 要到帧末才跑。调一次它就能马上拿到形状。
+## **同步**构建形状(不依赖 _ready 时序): 装配代码在 add_child() 之后往往立刻就要用碰撞体(测试断言、
+## 瞄准、距离判定), 而 _ready 要到帧末才跑。
 func build() -> void:
 	if source == null:
 		source = _parent_mesh()
 	_rebuild()
 
 
-## 绑定来源网格并重建。
 func setup(mesh_source: MeshInstance3D, mode: Shape = Shape.CONVEX, p_margin := 0.0) -> void:
 	source = mesh_source
 	shape_mode = mode
@@ -110,7 +88,6 @@ func setup(mesh_source: MeshInstance3D, mode: Shape = Shape.CONVEX, p_margin := 
 	_rebuild()
 
 
-## 只包住网格的一个子区间（几何自身坐标系）。
 func fit_to(sub_aabb: AABB) -> void:
 	clip = sub_aabb
 	has_clip = sub_aabb.size != Vector3.ZERO
@@ -131,11 +108,8 @@ func local_bounds() -> AABB:
 	return AABB(bb.position + _shape_node.position, bb.size)
 
 
-## 任意碰撞形状自身的局部包围盒（方盒 / 凸包 / 凹面 / 球 / 胶囊）。
-##
-## 读取方（瞄准点、视觉半径、替身尺寸）只该问"这块体积有多大、中心在哪"，
-## 不该关心它是由哪种形状实现的。以前两处只认 BoxShape3D，凸包一律退回原点，
-## 于是"命中体与模型对得上、准星却指不上"。
+## 任意碰撞形状自身的局部包围盒(方盒/凸包/凹面/球/胶囊): 读取方(瞄准点、视觉半径、替身尺寸)只该问
+## 「这块体积有多大、中心在哪」, 不该关心它由哪种形状实现 —— 只认 BoxShape3D 会让凸包一律退回原点。
 static func shape_local_bounds(shape: Shape3D) -> AABB:
 	if shape == null:
 		return AABB()
@@ -190,8 +164,7 @@ func _rebuild() -> void:
 		_clear()
 		return
 	if not is_inside_tree():
-		# 还没入树：记一笔，等 _ready 再建。
-		# （装配代码常见 add_child 之前就 setup，静默跳过会让形状永远不存在）
+		# 还没入树: 记一笔等 _ready 再建 —— 装配代码常在 add_child 之前 setup, 静默跳过会让形状永远不存在
 		_pending_build = true
 		return
 	_pending_build = false
@@ -200,8 +173,7 @@ func _rebuild() -> void:
 		_clear()
 		return
 	if _shape_node == null:
-		# 已经有同名形状节点就用它：Interactable 会先自己建一个 "Hitbox"（形状由
-		# fit_hitbox_* 决定），这里再新建一个只会多出一个一模一样的兄弟节点。
+		# 已经有同名形状节点就用它: Interactable 会先自建一个 Hitbox(形状由 fit_hitbox_* 决定), 别再多建一个兄弟节点
 		var existing := get_node_or_null(NodePath(shape_node_name)) as CollisionShape3D
 		_shape_node = existing if existing != null else CollisionShape3D.new()
 		if existing == null:

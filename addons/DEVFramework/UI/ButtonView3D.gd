@@ -25,7 +25,7 @@ var is_enter: bool
 signal button_down()
 signal button_up()
 
-## 悬停信号在通知阶段连接，子类重写 _ready 时无需 super
+## 信号在通知阶段连接, 子类重写 _ready 时无需调 super。
 func _ready() -> void:
 	_update_visible(true)
 
@@ -36,9 +36,8 @@ func _notification(what: int) -> void:
 func _exit_tree():
 	_reset_pointer_state()
 
-## 离开场景树（池归还 / 场景卸载）只摘指针与提示状态，**不播退场动画**：
-## 节点已经不在树里，动画没有意义 —— 而且它会在下次复用入树后才开始播，
-## 把 _ready 刚摆正的视图又改乱。补间的收尾由 TweenAnimation._exit_tree 停播。
+## 离开场景树(池归还 / 场景卸载)只摘指针与提示状态, **不播退场动画**: 节点已不在树里,
+## 动画会在下次复用入树后才播, 把 _ready 刚摆正的视图改乱。补间收尾由 TweenAnimation._exit_tree 停播。
 func _reset_pointer_state() -> void:
 	TipTool.hide_tip(self, 0.0)
 	if is_enter:
@@ -105,7 +104,7 @@ func _button_up():
 func _input_event(_camera: Camera3D, event: InputEvent, event_position: Vector3, _normal: Vector3, _shape_idx: int):
 	_game_input(event, event_position)
 
-## 供手柄焦点导航调用的激活方法，模拟一次完整点击。
+## 供手柄焦点导航调用, 模拟一次完整点击。
 func activate() -> void:
 	if not visible:
 		return

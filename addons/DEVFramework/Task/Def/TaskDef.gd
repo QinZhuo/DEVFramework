@@ -1,9 +1,7 @@
 @tool
 @abstract
-## 任务定义抽象基类。
 class_name TaskDef extends EntityDef
 
-## 任务状态
 enum Status {
 	INACTIVE, ## 未激活(初始/已停用, 等待重新 activate)
 	ACTIVE, ## 进行中, 正在监听完成信号
@@ -12,10 +10,9 @@ enum Status {
 	CANCELLED, ## 已取消(终态: 玩家放弃/被替换)
 }
 
-## 创建对应的任务实体
 @abstract func create_entity() -> Task
 
-## 前置条件: 非空时, activate() 仅在条件满足后才真正激活。
+## 非空时 activate() 仅在条件满足后真正激活。
 @export var prerequisite: ConditionDef
 
 ## 跳过条件(门控): 激活时条件已满足则视为"已达成", 直接完成并推进(教程的"老玩家跳过前几步")。

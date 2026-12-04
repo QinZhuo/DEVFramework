@@ -25,7 +25,6 @@ static func register(add_tool: Callable) -> void:
 		_handle_check_script_freshness_freshness)
 
 
-## 取宿主进程的场景树。static 上下文没有 get_tree(), 故经 Engine 取主循环。
 static func _tree() -> SceneTree:
 	return Engine.get_main_loop() as SceneTree
 

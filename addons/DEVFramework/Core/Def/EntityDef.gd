@@ -4,11 +4,8 @@
 @export_multiline var tr_desc: String:
 	get():
 		return get_desc(null)
-## 图标
 @export var icon: Texture2D
-## 主题色
 @export var color: Color = Color.WHITE
-## 效果
 @export var effect: EffectDef
 
 func get_desc(_data) -> String:

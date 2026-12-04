@@ -14,12 +14,7 @@ guide.start(flow_def, host)   # 或 guide.bind_task(task, host)
 guide.stop()                  # 结束（emit stopped，项目在此收尾）
 ```
 
-| `TutorialStepDef` 字段 | 作用 |
-|---|---|
-| `desc` | 气泡文案（直接交给 Dialogue） |
-| 目标 | 有目标 → 只保留它可交互；无目标 + `click_to_complete` → 点任意处继续 |
-| `silent` | 不显示任何引导（纯逻辑步骤） |
-| `dim` | 是否压暗（纯提示可关） |
+步骤字段怎么生效：`desc` 就是气泡文案（直接交给 Dialogue）；有目标 → 只保留它可交互，无目标 + `click_to_complete` → 点任意处继续；`silent` 不显示任何引导（纯逻辑步骤）；`dim` 控制是否压暗（纯提示可关）。
 
 `show_step` 只做两件事：让遮罩聚焦目标、把 `desc` 交给 `DialogueTool.show(desc, mask.get_focus_rect())`。气泡长什么样由项目 `DialogueView` 决定。
 

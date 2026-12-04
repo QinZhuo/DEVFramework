@@ -2,9 +2,8 @@
 extends RefCounted
 
 ## ======= 多实例管理域 =======
-## 实例清单/目标切换/崩溃后拉起/崩溃取证。前两项走 MCPRouter, 后两项直接读中枢记录并
-## spawn 进程 —— 这是"目标实例已经死了"时唯一还能自救的路径, 故必须在**活着的**编辑器进程里执行。
-## **必须带 @tool 且不声明 class_name**, 理由见 MCPDevServer 顶部"工具域文件"一段。
+## 实例清单/目标切换/崩溃后拉起/崩溃取证: 前两项走 MCPRouter, 后两项直接读中枢记录并 spawn 进程 ——
+## 这是"目标实例已经死了"时唯一还能自救的路径, 故必须在**活着的**编辑器进程里执行。**必须带 @tool 且不声明 class_name**。
 const MCPResult := preload("res://addons/DEVFramework/MCP/MCPResult.gd")
 const MCPToolContract := preload("res://addons/DEVFramework/MCP/MCPToolContract.gd")
 
@@ -37,8 +36,7 @@ static func tools() -> Array:
 			"handler": _handle_use_instance,
 		},
 		{
-			# restart_editor 只能在**目标还活着**时用(它调的是该进程的 EditorInterface.restart_editor),
-			# 崩溃/被强杀后没有任何实例能响应它。launch_project 由当前活着的实例直接 spawn 新进程。
+			# restart_editor 只能在**目标还活着**时用(它调的是该进程的 EditorInterface.restart_editor), 崩溃/被强杀后没有实例能响应它; launch_project 由当前活着的实例直接 spawn 新进程。
 			"name": "launch_project",
 			"desc": "启动(或重启)某个项目的 Godot 编辑器 —— **即使那个项目的实例已经崩溃/被关闭**也能用: 由当前活着的实例直接 spawn 新进程。返回 pid、是否已注册、上次离开记录(previous_exit.clean=false 即上次是崩溃/强杀)。默认不阻塞(wait_ms=0), 之后用 list_instances 轮询它上线; 传 wait_ms>0 会在本实例里阻塞等待(最长该值), 期间本编辑器无响应。",
 			"schema": {"type": "object", "properties": {
@@ -69,8 +67,7 @@ static func _handle_use_instance(args: Dictionary) -> Dictionary:
 	return _router.call_use_instance(args)
 
 
-## 拉起一个项目的编辑器。崩溃环保护等价 systemd 的 StartLimitBurst/IntervalSec:
-## 一个必崩的库会被反复拉起, 而"刚崩过"本身就说明该先修而不是再拉。
+## 拉起一个项目的编辑器。崩溃环保护等价 systemd 的 StartLimitBurst: "刚崩过"本身就说明该先修而不是再拉。
 static func _handle_launch_project(args: Dictionary) -> Dictionary:
 	var raw := String(args.get("project_path", "")).strip_edges()
 	if raw == "":
@@ -125,8 +122,7 @@ static func _handle_launch_project(args: Dictionary) -> Dictionary:
 
 
 ## 崩溃取证。"同模块同偏移连续出现"是最有价值的信号: 说明上一个修复没生效。
-## scope=exits 只列退出记录 —— 后两步要起 powershell 查 Get-WinEvent, 在"只想确认它是不是崩了"
-## 的场景里纯属浪费。
+## scope=exits 只列退出记录 —— 后两步要起 powershell 查 Get-WinEvent, 在"只想确认它是不是崩了"的场景里纯属浪费。
 static func _handle_crash_report(args: Dictionary) -> Dictionary:
 	var proj := VariantTool.get_string(args, "project_path").strip_edges()
 	if proj == "":
@@ -212,8 +208,7 @@ static func windows_crash_events(limit: int) -> Array:
 	return windows_crash_events_ex(limit).get("events", [])
 
 
-## 同上, 但把失败原因也带出来 —— 取证工具不能"静默空结果", 那与"没有崩溃"无法区分。
-## 整个 PowerShell 片段只用**单引号**: 经 OS.execute 转发时命令行里的双引号会被再解析一次。
+## 同上, 但把失败原因也带出来 —— 取证工具不能"静默空结果", 那与"没有崩溃"无法区分。整个 PowerShell 片段只用**单引号**: 经 OS.execute 转发时命令行里的双引号会被再解析一次。
 static func windows_crash_events_ex(limit: int) -> Dictionary:
 	if OS.get_name() != "Windows":
 		return {"events": [], "error": "只有 Windows 有应用事件日志"}
@@ -269,8 +264,7 @@ static func _parse_crash_lines(all: String) -> Array:
 		if mc != null:
 			code = mc.get_string(0)
 			after_code = mc.get_end()
-		# 偏移 = 异常代码**之后**的第一个十六进制(>=4 位): 消息顺序是
-		#   Exception code | Fault offset | Faulting process id, 而 time stamp 在代码之前被位置条件排除。
+		# 偏移 = 异常代码**之后**的第一个十六进制(>=4 位): 消息顺序是 Exception code | Fault offset | Faulting process id。
 		var offset := ""
 		for mo in RegEx.create_from_string("0x[0-9a-fA-F]{4,}").search_all(s):
 			if mo.get_start() >= after_code and mo.get_string(0) != code:

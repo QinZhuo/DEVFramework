@@ -92,20 +92,16 @@
 
 ### 2. 无项目引用的模块
 
-`Audio/`（3 文件 507 行）与 `Value/`（11 文件）在项目侧没有任何 `.tscn` / `.tres` / 脚本引用。删它们要同时动 `Core/Tool/ResetTool.gd:17`（`AudioTool.reset`）与 `Signal/ValueConditionDef.gd`（`ValueDef` 字段），故先保留并在此登记，避免被当成死代码删掉。
+`Audio/` 与 `Value/` 在项目侧没有任何 `.tscn` / `.tres` / 脚本引用。删它们要同时动 `Core/Tool/ResetTool.gd:17`（`AudioTool.reset`）与 `Signal/ValueConditionDef.gd`（`ValueDef` 字段），故先保留并在此登记，避免被当成死代码删掉。
 
-- `Audio/AudioTool.gd`（264 行）运行时播放入口：2D/3D 同接口、音乐交叉淡化、总线音量与静音。
-- `Audio/AudioMixerTool.gd`（170 行）编辑器/启动期配置：效果预设与总线布局的构建、应用、保存。
-- `Audio/AudioBakeTool.gd`（76 行）仅编辑器：经效果链真播一遍并用 `AudioEffectRecord` 录回、写 WAV。
-
-要用音频直接调 `AudioTool.play` 等静态入口即可（容器节点 `_Audio` 挂在 `SceneTree.root` 下跨场景存活），不必先搬模块。
+音频直接用 `AudioTool.play` 等静态入口（容器节点 `_Audio` 挂在 `SceneTree.root` 下跨场景存活），不必先搬模块，接口见 [Audio/Readme.md](Audio/Readme.md)。
 `Value/` 里 `DivideValueDef`（公式 A/B，除零给 ±INF）与 `FractionValueDef`（分数/比例，除零回 0）语义不同，**不要合并**。
 
 ### 3. MCP/ 用路径加载脚本（结构必须，不是遗留）
 
 `MCP/` 是唯一"按路径取脚本"的目录：**会被动态重编译的域文件不声明 `class_name`，不会被重编译的三个才声明**（`MCPDevServer`、`MCPTcpHttpServer`、`MCPDebuggerPlugin`）。
 
-- 域装配走 `_mod("MCPResult")` → `_script_from_disk(MCP_DIR + name + ".gd")`：读磁盘源码、`GDScript.new()` 重编译成新对象，所以改完框架代码 `refresh_tools` 就能生效，不必重启编辑器。
-- 换成全局 `class_name` 在这里做不到：动态副本与已注册全局类重名，`reload()` 直接 `ERR_PARSE_ERROR (43)`，报 `Class "X" hides a global script class`（4.7.2 实测）。域脚本的身份 = 路径 + 文件名。
-- 域里引用别的域用 `const X := preload(...)`。**叶子不随域换代**：重编译域只换域自身代码，域内 preload 仍绑定缓存里的叶子对象（`CACHE_MODE_REPLACE` 也是同一对象）。故 `refresh_tools` 用 `stale_leaves` 回报"磁盘已改但当前仍是旧版"的叶子；改名/移位域文件必须 `restart_editor`。
-- 域外没有这条约束：其余模块照常用 `class_name`，`preload` 只用于类型/工具类。插件禁用/启用（`EditorInterface.set_plugin_enabled`）能重扫新增全局类，但会掐断 MCP 自己的连接，只用于"改了 `MCPDevServer.gd` 本身"时替代 `restart_editor`。
+- 域装配走 `_mod("MCPResult")` → `_script_from_disk(MCP_DIR + name + ".gd")`：读磁盘源码、`GDScript.new()` 重编译成新对象，所以改完框架代码 `refresh_tools` 就能生效。
+- 换成全局 `class_name` 在这里做不到：动态副本与已注册全局类重名，`reload()` 直接 `ERR_PARSE_ERROR (43)`（`Class "X" hides a global script class`）。域脚本的身份 = 路径 + 文件名，域间引用用 `const X := preload(...)`。
+- **叶子不随域换代**：重编译域只换域自身代码，域内 preload 仍绑定缓存里的叶子对象。故 `refresh_tools` 用 `stale_leaves` 回报"磁盘已改但当前仍是旧版"的叶子；改名/移位域文件必须 `restart_editor`。用法见顶层 [Readme.md](Readme.md)「7.2」。
+- 域外没有这条约束：其余模块照常用 `class_name`。插件禁用/启用（`EditorInterface.set_plugin_enabled`）能重扫新增全局类，但会掐断 MCP 自己的连接，只用于"改了 `MCPDevServer.gd` 本身"时替代 `restart_editor`。

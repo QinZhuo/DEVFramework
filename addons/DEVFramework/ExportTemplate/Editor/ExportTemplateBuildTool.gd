@@ -3,19 +3,11 @@ class_name ExportTemplateBuildTool
 extends RefCounted
 
 ## 加密导出模板一键构建: 探测环境 → 定密钥 → 打加固补丁 → SCons 编译 → 还原补丁 → 落地产物。
-## 入口是 项目→工具→EditorScript→编译加密导出模板 (ExportTemplate/Editor/ExportTemplateBuild.gd)。
-## 不写成 EditorScript: 项目→工具→EditorScript 菜单只扫 Tool/ 与 Editor/ 目录
-## (Core/Editor/EditorScriptMenuTool.gd:111), 扁平模块放不进菜单; RefCounted 还能在 headless 里跑。
-##
-## 只有一条构建路径。没有"强制重编"开关: 该不该重编由构建指纹决定 —— 源码 HEAD、密钥、
-## 工具链、并行度任何一项变了指纹就变, 自动重编; 全都没变就跳过。留一个"强制"入口只会
-## 让人在什么都没改的时候重跑一遍 20 分钟, 还得为它单独处理"SCons 认为无需重链"的边界。
-##
-## Reset: 进程级 —— static var _running 只是"当前是否有构建在跑"的互斥锁, 不属于会话状态,
-## 切场景不该把它清零(否则构建途中会再启动第二个构建踩坏源码树)。
+## 入口是 项目→工具→EditorScript→编译加密导出模板; 本类不写成 EditorScript 是因为该菜单只扫
+## Tool/ 与 Editor/ 目录(Core/Editor/EditorScriptMenuTool.gd:111), 且 RefCounted 能在 headless 里跑。
+## 无"强制重编": 指纹(源码/密钥/工具链/并行度)没变就跳过; _running 是进程级互斥锁, 不能被 Reset 清。
 
-## 源码树固定约定在项目同一级目录: <项目根>/../godot_source
-## (老 Python 工具也是 `source_dir = "../godot_source"`)。不做设置项: 源码本来就只有一份,
+## 源码树固定约定在 <项目根>/../godot_source。不做设置项: 源码本来只有一份,
 ## 让每个项目各填一遍只会让新项目莫名其妙编不动。
 const SOURCE_DIR_NAME := "godot_source"
 
@@ -24,30 +16,24 @@ const OUTPUT_DIR := "export_templates"
 
 const LOG_PATH := "res://.godot/export_template/build.log"
 ## SCons 子进程自己写的那份日志(用 cmd 的 >> 重定向, 句柄被子进程独占)。
-## **绝不能与 LOG_PATH 用同一个文件**: 子进程持有 >> 句柄期间本进程再写同一文件,
-## Windows 上 _wfsopen 拿不到写权限, 而编辑器开着
-## filesystem/on_save/safe_save_on_backup_then_rename(默认开),
-## FileAccess 会先建 build.log<ticks>.tmp 再 ReplaceFile → 失败 → 每次心跳留一个 .tmp,
-## 同时弹"无法写入文件…文件正被使用、被锁定或权限不足"。实测一次构建留下 22 个 .tmp。
+## **绝不能与 LOG_PATH 用同一个文件**: 子进程持有 >> 句柄期间本进程再写同一文件, Windows 上
+## _wfsopen 拿不到写权限, 编辑器默认开着 safe_save_on_backup_then_rename, FileAccess 的
+## 临时文件 ReplaceFile 失败 → 每次心跳留一个 .tmp 并弹"无法写入文件…文件正被使用"。
 const RAW_LOG_PATH := "res://.godot/export_template/raw_scons.log"
 ## 本机可编译的宿主平台映射(跨平台编译需要目标平台工具链, 不在本期范围)
 const HOST_PLATFORM := {"Windows": "windows", "Linux": "linuxbsd", "macOS": "macos"}
 const TARGET_LABEL := "template_release"
 
 ## macOS 模板是 universal 二进制, 但 universal 不是合法的 SCons arch:
-## platform/macos/detect.py:96-98 的 supported_arches 只有 x86_64/arm64,
-## platform_methods.py:51-57 的 validate_arch 对别的值直接 sys.exit(255)。
+## platform/macos/detect.py 的 supported_arches 只有 x86_64/arm64, 别的值 validate_arch 直接 exit(255)。
 ## 所以产物架构是合成的 universal, 实际要按 MACOS_BUILD_ARCHES 各编一遍再 lipo 合并。
 const MACOS_TEMPLATE_ARCH := "universal"
 const MACOS_BUILD_ARCHES := ["arm64", "x86_64"]
 
 ## 跨进程构建锁: 源码树是整个机器共用的一份, 两个项目同时点构建会互相把补丁还原掉。
 ## 锁文件放系统临时目录(不进仓库、不污染源码树), 名字带源码树路径的哈希。
-## 指纹不用手写版本号 —— 那需要在改代码时记得同步改数字, 忘了就静默拿旧模板当新鲜。
-## 改成把「真正决定产物内容的输入」全部纳入, 其中命令参数与补丁算法直接从内存取:
-##   · _scons_args()      SCons 参数表(改参数 → 指纹自动变)
-##   · 源码 fingerprint() 里已含 source_head / key / python / scons / compiler / jobs
-##   · 本数组           加固补丁改动的引擎源码文件(mtime 变化说明补丁算法或引擎变了)
+## 指纹不用手写版本号 —— 忘了同步就会静默把旧模板当新鲜; 改为纳入所有真正决定产物内容的输入:
+## _scons_args() 参数表、源码 fingerprint()(source_head/key/python/scons/compiler/jobs)、本数组(补丁动到的源文件)。
 const RECIPE_FILES := [
 	"core/core_builders.py",
 	"core/io/file_access_pack.cpp",
@@ -58,6 +44,7 @@ const RECIPE_FILES := [
 const LOCK_PREFIX := "devframework_export_template_"
 const LOCK_STALE_SEC := 12 * 60 * 60
 
+## Reset: 进程级 —— _running 只是"是否有构建在跑"的互斥锁, 不属于会话状态。
 static var _running := false
 ## 日志写失败只警告一次(每次心跳都 push_warning 会刷屏)
 static var _log_warned := false   # 进程内互斥(并发会互相踩源码树与 bin/)
@@ -99,13 +86,13 @@ static func output_dir() -> String:
 static func host_platform() -> String:
 	return String(HOST_PLATFORM.get(OS.get_name(), ""))
 
-## 本机架构: 直接问引擎(ARCH 宏, core/config/engine.cpp:251-270),
-## 不再硬编码 x86_64 —— ARM64 机器上编出来的是 arm64 模板, 名字也必须跟着变。
+## 本机架构: 直接问引擎(ARCH 宏, core/config/engine.cpp:251-270); 硬编码 x86_64
+## 会让 ARM64 机器上编出来的 arm64 模板名字对不上。
 static func host_arch() -> String:
 	return Engine.get_architecture_name()
 
-## 产物架构: macOS 固定是合成出来的 universal, 其余平台跟着本机引擎走。
-## 模板文件名、构建指纹、导出插件的覆写路径三处必须用同一个值, 否则导出时找不到模板。
+## 产物架构: macOS 固定是合成的 universal, 其余平台跟着本机引擎。
+## 模板文件名、构建指纹、导出插件覆写路径三处必须同值, 否则导出时找不到模板。
 static func template_arch(platform := "") -> String:
 	var plat := platform if platform != "" else host_platform()
 	if plat == "macos":
@@ -132,8 +119,7 @@ static func template_ready(platform := "") -> bool:
 		return false
 	return FileAccess.file_exists(output_dir().path_join(name))
 
-## 构建指纹: 决定这次能不能跳过编译的全部输入。
-## 少记任何一项都会留下"源码换了 commit 却复用旧模板"的坑。
+## 构建指纹: 决定这次能不能跳过编译的全部输入; 少记一项就会"源码换了 commit 却复用旧模板"。
 ## 并行度也要记: MinGW 下 -j>1 会让 SCons 加 -flto=<N>(platform/windows/detect.py:781),
 ## 产物因此不同; 加了构建缓存(cache_path)同理。
 static func fingerprint(platform: String) -> String:
@@ -154,8 +140,7 @@ static func fingerprint(platform: String) -> String:
 		"args=" + _args_stamp(platform),
 		# 加固补丁动到的引擎源码: 内容变 = 补丁算法/引擎变了, 必须重编(不看 mtime)
 		"recipe=" + _recipe_stamp(src_dir),
-		# 启动器源码: 它决定 SCons 被怎么启动, 属于构建配方。取常量而非磁盘文件 ——
-		# 文件是派生物, 常量才是真身。改了它就该重编, 不需要手写版本号。
+		# 启动器源码决定 SCons 被怎么启动, 属于构建配方; 取常量而非磁盘文件 —— 文件是派生物。
 		"launcher=" + BuildStampTool.text_digest(ExportTemplateProbeTool.SCONS_LAUNCHER),
 	])
 	return BuildStampTool.parts_digest(parts)
@@ -169,12 +154,9 @@ static func _args_stamp(platform: String) -> String:
 	return " ".join(parts)
 
 ## 补丁相关引擎源码的**内容**摘要(4 个文件共 91 KB, 实测 1.1 ms)。
-##
-## 为什么不记 mtime: 加固补丁每次构建都要改写这四个文件、编完再 git checkout 还原 ——
-## 每编一次它们的 mtime 就被推到现在。三个项目共用同一份源码树时, 于是谁编谁就把
-## 别人的模板判成"输入已变化", 各白编 4~7 分钟(实测: Showdown 04:25 编完, DEV 00:40
-## 编出来的模板立刻被判过期, 而 git status 是干净的)。
-## 按内容算就完全没有这个问题: 打完补丁再还原, 内容与之前一字不差。
+## 不记 mtime: 加固补丁每次构建都要改写这四个文件、编完再 git checkout 还原, mtime 因此被推到
+## 现在 —— 三个项目共用同一份源码树时, 谁编谁就把别人的模板判成"输入已变化"(git status 还是干净的),
+## 各白编 4~7 分钟。按内容算就没有这个问题: 打完补丁再还原, 内容与之前一字不差。
 static func _recipe_stamp(src_dir: String) -> String:
 	var paths := PackedStringArray()
 	for rel in RECIPE_FILES:
@@ -189,9 +171,8 @@ static func template_path(platform: String) -> String:
 	return output_dir().path_join(name)
 
 ## 指纹命中且产物存在 → 返回空串(可以跳过); 否则返回不能跳过的原因。
-##
-## 指纹就记在产物旁边的 .tplmeta 里(见 ExportTemplateMetaTool): 它跟产物同生共死,
-## 模板入库就一起入库 —— 换台机器 clone 下来立刻知道"这份模板是不是当前这把钥匙/这份源码编的"。
+## 指纹记在产物旁的 .tplmeta(见 ExportTemplateMetaTool): 与产物同生共死、一起入库 ——
+## 换台机器 clone 下来立刻知道"这份模板是不是当前这把钥匙/这份源码编的"。
 static func skip_reason(platform: String) -> String:
 	if not template_ready(platform):
 		return "产物还不存在"
@@ -405,14 +386,11 @@ func _restore_source(src_dir: String) -> void:
 	else:
 		_log("警告: 这些文件没能自动还原, 请手工 git checkout: " + ", ".join(bad))
 
-## SCons 命令行: 只发 4.7 真实存在的参数。
-## 旧版工具里的 pch=yes / ccache=yes / cache_dir= / strip=yes / script_encryption_key= 在 4.7 的
-## SConstruct 里根本不存在(见 SConstruct:161-310 的选项表), 会被静默忽略。
-## tools= 也不再发: 4.7 没有这个选项, TOOLS_ENABLED 由 target 决定(SConstruct:548-549)。
-## d3d12 也不再发: platform/windows/detect.py:294 的 Defaults 里本来就是 True。
-## SCons 参数表(**不含** python 与启动器路径: 那两个进指纹的其它字段)。
-## 单独抽出来是为了让指纹直接覆盖它 —— 改这里任何一个参数, 指纹自动变, 不需要
-## 维护一个手写的 'tool=1.1' 版本号。
+## SCons 命令行: 只发 4.7 真实存在的参数。pch / ccache / cache_dir / strip /
+## script_encryption_key / tools / d3d12 在 4.7 的 SConstruct 里不存在或由 target 决定
+## (SConstruct:161-310, :548-549), 发了只会被静默忽略。
+## 参数表(**不含** python 与启动器路径)单独抽出来是为了让指纹直接覆盖它:
+## 改这里任何一个参数指纹自动变, 不需要维护手写的 'tool=1.1' 版本号。
 static func _scons_args(platform: String, arch: String) -> String:
 	var args := PackedStringArray()
 	args.append("platform=" + platform)
@@ -442,8 +420,7 @@ func _q(s: String) -> String:
 		return s
 	return "\"%s\"" % s
 
-## res:// 与 user:// 都能直接 globalize; 静态/实例上下文共用一份(只留静态版,
-## 实例方法也能调静态方法, 没必要写两个名字)。
+## res:// 与 user:// 都能直接 globalize; 只留静态版 —— 实例方法也能调静态方法。
 static func _abs(p: String) -> String:
 	return ProjectSettings.globalize_path(p)
 

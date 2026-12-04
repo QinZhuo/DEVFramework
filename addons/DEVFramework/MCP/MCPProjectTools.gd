@@ -18,8 +18,7 @@ static var _warned_no_provider := false
 
 
 ## 注入会话事实的提供器(以最后一次为准)。服务器须在**编辑器进程**注册时调一次。
-## 本域选"注入 + 漏调可见"而非域内自建: 四个字段都无引擎级静态等价物(见文件末),
-## 且不能整体报错 —— 这两个工具另有大量与状态无关的载荷。
+## 本域选"注入 + 漏调可见"而非自建: 四个字段都无引擎级静态等价物, 且不能整体报错(这两个工具另有大量与状态无关的载荷)。
 static func set_session_facts_provider(provider: Callable) -> void:
 	_session_facts_provider = provider
 	_warned_no_provider = false
@@ -64,14 +63,12 @@ static func _handle_get_project_info(args: Dictionary) -> Dictionary:
 	return MCPResult.ok_json(info)
 
 
-## 感知编辑器当前状态(用于 AI 与人类协作): 打开场景/选中节点/是否在跑游戏。
-## **只报"人此刻在做什么"**: 进程与会话事实(mcp_running / game_running / bridge_ready /
-## 实例身份)统一由 get_project_info(basic) 给出, 同一份事实不容两个来源。
+## 感知编辑器当前状态(打开场景/选中节点/是否在跑游戏), **只报"人此刻在做什么"**:
+## 进程与会话事实(mcp_running / game_running / bridge_ready / 实例身份)统一由 get_project_info(basic) 给出, 同一份事实不容两个来源。
 static func _handle_get_editor_activity(_args: Dictionary) -> Dictionary:
 	if not Engine.is_editor_hint():
 		return MCPResult.fail("仅在编辑器模式可用")
 	var out := {}
-	# 打开的场景与选中节点
 	var root := MCPEditorEnv.edited_root()
 	if root:
 		out["open_scene"] = root.get_scene_file_path()
@@ -118,7 +115,6 @@ static func _autoloads() -> Dictionary:
 	return out
 
 
-## 收集输入映射动作名
 static func _input_actions() -> Array:
 	var out := []
 	for key in ProjectSettings.get_property_list():
@@ -128,7 +124,6 @@ static func _input_actions() -> Array:
 	return out
 
 
-## 读取图层命名
 static func _named_layers(setting_key: String) -> Dictionary:
 	var out := {}
 	for key in ProjectSettings.get_property_list():
@@ -179,14 +174,11 @@ static func _mode() -> String:
 	return "editor"
 
 
-## MCP 中枢端口。设置键与默认值在此**重复**一次: 唯一定义处是 MCPDevServer.SETTING_HUB_PORT,
-## 本域只读不写(默认 9988)。
+## MCP 中枢端口。设置键与默认值在此**重复**一次: 唯一定义处是 MCPDevServer.SETTING_HUB_PORT, 本域只读不写(默认 9988)。
 static func _mcp_port() -> int:
 	return int(ProjectSettings.get_setting("dev_framework/mcp/hub_port", 9988))
 
 
 ## ======= 唯一的状态缝: 这几个字段为何不自取、也不推导 =======
-## 引擎层没有可替代的静态 API(如 EditorDebuggerPlugin.get_sessions() 必须有插件实例);
-## 也不能推导 —— 编一个"看起来合理"的默认值恰好是闸门静默失效的经典形态。
+## 引擎层没有可替代的静态 API(如 EditorDebuggerPlugin.get_sessions() 必须有插件实例); 也不能推导 —— 编一个"看起来合理"的默认值恰好是闸门静默失效的经典形态。
 ## 主文件侧接线注意**别留同名函数**: audit 按函数名在全目录找第一个命中, 留了旧副本会切错。
-## 搬完必须回头删掉主文件里的同名实现。

@@ -4,7 +4,6 @@ class_name NodeSignalDef extends SignalDef
 
 ## 目标节点路径(相对上下文 root)
 @export var node_path: NodePath
-## 信号名
 @export var signal_name: StringName
 
 

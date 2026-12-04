@@ -2,8 +2,7 @@
 extends RefCounted
 
 ## ======= 订阅流(subscriptions/listen) =======
-## 2026-07-28 取消了 GET 流与 resources/subscribe, 服务端主动通知只剩这一条通道:
-## 客户端发 subscriptions/listen(带 notifications 过滤表) → 响应本身是长连 SSE。
+## 2026-07-28 取消了 GET 流与 resources/subscribe, 服务端主动通知只剩这一条通道: 客户端发 subscriptions/listen(带 notifications 过滤表) → 响应本身是长连 SSE。
 ## 本模块是唯一持流者; 其它模块只调 publish(), 不知道谁在听。
 
 const MCPFormat := preload("res://addons/DEVFramework/MCP/MCPFormat.gd")

@@ -70,7 +70,6 @@ static func tools() -> Array:
 
 ## ======= 输入模拟 =======
 
-## 模拟鼠标左键点击。
 static func _handle_simulate_click(args: Dictionary) -> Dictionary:
 	var pos := Vector2.ZERO
 	var space := ""
@@ -154,7 +153,6 @@ static func _activate_interactable_3d(path: String, ref: String) -> Dictionary:
 		"message": "已在 3D 物体 %s 上激活一次点击(未注入鼠标事件)" % node.name,
 	})
 
-## 模拟鼠标拖拽(左键按下 -> 分步移动到目标 -> 释放)。
 static func _handle_simulate_drag(args: Dictionary) -> Dictionary:
 	var from_x: int = VariantTool.get_int(args, "from_x")
 	var from_y: int = VariantTool.get_int(args, "from_y")
@@ -193,7 +191,6 @@ static func _handle_simulate_drag(args: Dictionary) -> Dictionary:
 		"message": "拖拽事件已发送"
 	})
 
-## 模拟键盘按键。
 static func _handle_simulate_key(args: Dictionary) -> Dictionary:
 	var key_str: String = VariantTool.get_string(args, "key").to_lower()
 	var pressed := VariantTool.get_bool(args, "pressed", true)
@@ -227,7 +224,6 @@ static func _handle_simulate_key(args: Dictionary) -> Dictionary:
 		"message": "按键事件已发送"
 	})
 
-## 往输入控件里输入文本。
 static func _handle_simulate_text(args: Dictionary) -> Dictionary:
 	var text := VariantTool.get_string(args, "text")
 	if text.is_empty():
@@ -259,7 +255,6 @@ static func _handle_simulate_text(args: Dictionary) -> Dictionary:
 		"message": "已向 %s 输入 %d 个字符%s" % [str(ctrl.name), text.length(), ("并提交" if submit else "")],
 	})
 
-## 滚轮。
 static func _handle_simulate_scroll(args: Dictionary) -> Dictionary:
 	var amount := VariantTool.get_int(args, "amount", 1)
 	if amount == 0:
@@ -371,7 +366,6 @@ static func _handle_wait_for_state(args: Dictionary) -> Dictionary:
 		MCPResult.CAT_TRANSIENT, true,
 		"先确认条件本身写对(text/path/property 是否指向真实存在的目标 —— 观察值已给出实际是什么); 条件无误则调大 timeout_ms")
 
-## 单次探测。
 static func _probe(c: String, text: String, path: String, property: String, expected: Variant) -> Dictionary:
 	var loop := _tree()
 	if loop == null or loop.root == null:

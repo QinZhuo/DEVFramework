@@ -13,25 +13,24 @@ var _host   # GDExtensionRebuild 实例(运行期唯一状态持有者)
 const GDEXT_TYPES := ["debug", "release", "template_debug", "template_release"]   # 声明键中的构建类型 tag
 const GDEXT_ARCHS := ["arm64", "x86_64", "arm32", "x86_32", "universal"]          # 声明键/规范名中的架构 tag
 const SCAFFOLD_PATH := "res://addons/DEVFramework/Core/Editor/Generate/NativeScaffold.gd"
-## 唯一构建区: 项目特有的构建中间产物(CMakeLists + generated/*.cmake)住 .godot/ 下 ——
-## 那是每个项目一份、每次构建刷新、且不该进版本库的缓存; 项目目录里只为最终产物留位置。
+## 唯一构建区: CMakeLists + generated/*.cmake 住 .godot/(每项目一份、每次构建刷新、不该入库);
+## 项目目录里只为最终产物留位置。
 const BUILD_ZONE := "res://.godot/gdextension_build/src"
 
-## 共享的 godot-cpp 位置: 项目同级的 godot-cpp 目录(与 ../godot_source 同一套约定)。
-## 放在项目外: 三份 33 MB 的绑定源码只留一份, 也不用 git submodule 钉在各仓库里。
-## 框架用**绝对路径** add_subdirectory 它 —— 既不需要 junction, 项目里也不留任何副本。
+## 共享的 godot-cpp 在项目同级(与 ../godot_source 同一套约定): 三份 33 MB 绑定只留一份,
+## 也不用 submodule。框架用**绝对路径** add_subdirectory, 不需要 junction、项目里不留副本。
 const GODOT_CPP_DIR_NAME := "godot-cpp"
 
-## 共享 godot-cpp 的绝对路径(不保证存在)。
+## 不保证存在。
 static func godot_cpp_abs(project_abs: String) -> String:
 	var p := project_abs.replace("\\", "/").trim_suffix("/")
 	return p.get_base_dir().path_join(GODOT_CPP_DIR_NAME)
 
-## 共享 godot-cpp 是否已就绪(SConstruct 是它作为独立工程的标志文件)。
+## SConstruct 是它作为独立工程的标志文件。
 static func godot_cpp_ready(project_abs: String) -> bool:
 	return FileAccess.file_exists(godot_cpp_abs(project_abs).path_join("SConstruct"))
 
-## 所有插件的原生源码目录: <插件>/Native/src(每插件一库, 共用 godot-cpp)。
+## <插件>/Native/src(每插件一库, 共用 godot-cpp)。
 static func native_source_dirs() -> Array[String]:
 	var out: Array[String] = []
 	var root := ProjectSettings.globalize_path("res://").simplify_path()
@@ -41,7 +40,7 @@ static func native_source_dirs() -> Array[String]:
 			out.append("res://" + String(p["src_abs"]).replace(root, "").replace("\\", "/").trim_prefix("/"))
 	return out
 
-## 某个 target 自己的源码目录(绝对路径); 找不到返回空串。
+## 找不到返回空串。
 static func _native_src_dir_of(tgt: String) -> String:
 	if tgt.is_empty():
 		return ""
@@ -54,7 +53,6 @@ static func _native_src_dir_of(tgt: String) -> String:
 			return String(p["src_abs"])
 	return ""
 
-## 源码最新 mtime。
 static func _native_src_mtime(exts: PackedStringArray, tgt := "") -> int:
 	var ms := 0
 	var own := _native_src_dir_of(tgt)
@@ -67,9 +65,7 @@ static func _native_src_mtime(exts: PackedStringArray, tgt := "") -> int:
 			ms = maxi(ms, int(FileAccess.get_modified_time(f)))
 	return ms
 
-## 定位构建目标 —— 只需 CMakeLists 给出 目标名 + 输出目录。
 func _locate() -> Dictionary:
-	# 唯一构建区: .godot/gdextension_build/src/(CMakeLists + generated/*.cmake)。
 	var source_dir := BUILD_ZONE
 	if not _is_ext_source(source_dir):
 		_host._log("未找到原生构建区: 需要 %s/CMakeLists.txt 与项目同级的 godot-cpp/。插件源码放 addons/<插件>/Native/src, 构建脚本会自动生成骨架。" % BUILD_ZONE)
@@ -77,7 +73,7 @@ func _locate() -> Dictionary:
 	var info := _read_cmake_info(source_dir)
 	var gdext_res := _find_gdextension(info)
 
-	# 类型 = 配置的构建类型(如 ["release"]=仅 release, 单版本提速); 空配置则 [当前编辑器类型优先, 另一类型]
+	# 空配置则 [当前编辑器类型优先, 另一类型]。
 	var types: Array[String] = _plan_build_types()
 	var archs := _plan_archs(gdext_res)
 	var targets: Array = []
@@ -85,9 +81,8 @@ func _locate() -> Dictionary:
 	var names: Array = outputs.keys()
 	if names.is_empty():
 		names = [String(info.get("target", ""))]
-	# 不做"junction 归属"过滤: 共享插件的源码与产物都在同一个物理位置(junction 两边是同一目录),
-	# 在哪个项目里点构建都是刷新那一个库文件。真正会写坏文件的场景只有"两个项目同时构建"——
-	# 那个由 GDExtensionRebuild._running + 构建指纹兜住, 不需要用"跳过"来解决。
+	# 不做 junction 归属过滤: 两边是同一物理目录, 在哪个项目里构建都是刷新那一个库;
+	# 真正会写坏文件的只有"两个项目同时构建", 由 _running + 构建指纹兜住。
 	if names.is_empty():
 		_host._log("CMakeLists.txt 里没有任何原生 target。")
 		return {}
@@ -101,7 +96,7 @@ func _locate() -> Dictionary:
 					return {}
 				targets.append({"target": String(tgt), "type": t, "arch": a,
 						"artifact": String(art.get("res")), "out_dir": od})
-	# 每个 target 自己的声明(多插件时不能共用一份)
+	# 多插件时每个 target 各有声明, 不能共用。
 	var gdext_by_target := {}
 	for tgt in names:
 		gdext_by_target[String(tgt)] = _find_gdextension_for(String(tgt), String(outputs.get(tgt, "")), info)
@@ -112,7 +107,7 @@ func _locate() -> Dictionary:
 	return {"source": source_dir, "targets": targets, "info": info,
 			"gdext": gdext_by_target.get(names[0], ""), "gdext_by_target": gdext_by_target}
 
-## 由 CMake 信息推导指定构建类型/架构的预期产物: {file(文件名), res(res://落点), abs(绝对路径)}。
+## {file, res, abs}
 func _expected_artifact(info: Dictionary, type: String, arch := "", out_dir := "", tgt := "") -> Dictionary:
 	var out_dirs: Array = info.get("out_dirs", [])
 	var target := tgt if tgt != "" else String(info.get("target", ""))
@@ -124,8 +119,7 @@ func _expected_artifact(info: Dictionary, type: String, arch := "", out_dir := "
 	var file := _canonical_file(target, type, arch)
 	return {"file": file, "res": _abs_to_res(dir).path_join(file), "abs": String(dir).path_join(file)}
 
-## 本轮要构建的架构列表: 本机架构恒在; macOS 额外补齐 *.gdextension 声明中缺失的架构
-## 本机架构; macOS 上若声明里还有别的架构, 顺带交叉补齐(其余平台不支持交叉, 只提示)。
+## 本机架构恒在; macOS 上补齐声明里缺失的架构(其余平台不支持交叉, 只提示)。
 func _plan_archs(gdext_res: String) -> Array[String]:
 	var host := _arch()
 	var archs: Array[String] = [host]
@@ -139,7 +133,7 @@ func _plan_archs(gdext_res: String) -> Array[String]:
 		_host._log("声明需要跨架构产物, 将交叉构建(%s, 首次需全量编译 godot-cpp): lib 规范名架构 %s" % [a, a])
 	return archs
 
-## 从 *.gdextension 声明收集本平台"文件名内含架构且 ≠ host"的架构集合(去重、按声明顺序)
+## 收集声明里"本平台、文件名含架构且 ≠ host"的架构(去重, 按声明顺序)。
 func _declared_missing_archs(gdext_res: String, host: String) -> Array[String]:
 	var missing: Array[String] = []
 	var re_arch := RegEx.new()
@@ -153,7 +147,6 @@ func _declared_missing_archs(gdext_res: String, host: String) -> Array[String]:
 			missing.append(a)
 	return missing
 
-## 工具规范产物名: lib<名>.<平台>.<debug|release>.<架构>.<ext>
 func _canonical_file(target: String, type: String, arch := "") -> String:
 	var ext := ""
 	match _os_label():
@@ -168,7 +161,7 @@ func _canonical_file(target: String, type: String, arch := "") -> String:
 	var a := arch if arch != "" else _arch()
 	return "lib%s.%s.%s.%s%s" % [target, _os_label(), type, a, ext]
 
-## CMake if/elseif 条件文本 → "平台.构建类型" 归档键(仅识别本工具支持的模板写法)
+## 仅识别本工具支持的模板写法。
 static func _cond_key(cond: String) -> String:
 	var c := cond.replace(" ", "")
 	var os := ""
@@ -189,7 +182,7 @@ static func _cond_key(cond: String) -> String:
 		return ""
 	return "%s.%s" % [os, type]
 
-## 绝对路径 → res:// 路径(项目根内); 项目根外原样返回
+## 项目根外原样返回。
 func _abs_to_res(p: String) -> String:
 	return FileTool.abs_to_res(p)
 
@@ -227,7 +220,7 @@ func _read_cmake_info(project_dir: String) -> Dictionary:
 			out_set[normalized] = true
 			info.out_dirs.append(normalized)
 
-	# 多 target(每个原生插件一个): 记录 target -> 输出目录。
+	# 每插件一个 target: 记录 target -> 输出目录。
 	info.outputs = parse_target_outputs(text, _host._abs(project_dir))
 
 	var re_api := RegEx.new()
@@ -236,7 +229,7 @@ func _read_cmake_info(project_dir: String) -> Dictionary:
 	if am:
 		info.api_default = am.get_string(1) if am.get_string(1) != "" else am.get_string(2)
 
-	# OUTPUT_NAME: 逐行跟踪 if/elseif/endif, 把各条件块里的值按 平台.构建类型 归档
+	# 逐行跟踪 if/elseif/endif, 把 OUTPUT_NAME 按 平台.构建类型 归档。
 	var re_if := RegEx.new()
 	re_if.compile("^\\s*(?:else)?if\\s*\\(([^)]*)\\)")
 	var re_endif := RegEx.new()
@@ -267,10 +260,10 @@ func _read_cmake_info(project_dir: String) -> Dictionary:
 		info.output_name = names[cur]
 	return info
 
-## 解析 CMakeLists 里每个 target 的输出目录: {target: 绝对路径}。
+## {target: 绝对路径}
 static func parse_target_outputs(text: String, cmake_dir_abs: String) -> Dictionary:
 	var re_out := RegEx.new()
-	# 排除右括号: 单行写法 `set_target_properties(X PROPERTIES…
+	# 排除右括号: 单行写法 set_target_properties(X PROPERTIES…
 	re_out.compile("(?:LIBRARY|RUNTIME|ARCHIVE)_OUTPUT_DIRECTORY\\s+([^\\s#)]+)")
 	var re_addlib := RegEx.new()
 	re_addlib.compile("add_library\\s*\\(\\s*([A-Za-z_][A-Za-z0-9_]*)")
@@ -295,20 +288,18 @@ static func parse_target_outputs(text: String, cmake_dir_abs: String) -> Diction
 			outputs[cur_tgt] = nz
 	return outputs
 
-## 展开 CMakeLists 里的目录变量成绝对路径(${CMAKE_CURRENT_SOURCE_DIR} / ${DEV_PROJECT_ROOT})。
 func _expand_dir(raw: String, project_dir: String) -> String:
 	var text := FileAccess.get_file_as_string(_host._abs(project_dir).path_join("CMakeLists.txt"))
 	var root := _project_root_from_cmake(text)
 	return raw.replace("${CMAKE_CURRENT_SOURCE_DIR}", _host._abs(project_dir)).replace("${DEV_PROJECT_ROOT}", root)
 
-## 从生成的 CMakeLists 里读出它记住的项目根(set(DEV_PROJECT_ROOT "...")).
 static func _project_root_from_cmake(text: String) -> String:
 	var re := RegEx.new()
 	re.compile("set\\s*\\(\\s*DEV_PROJECT_ROOT\\s+\"([^\"]+)\"")
 	var m := re.search(text)
 	return m.get_string(1) if m != null else ""
 
-## 规范化绝对路径(展开 .. 与 .), 支持 Windows "C:/..." 与 POSIX "/..."
+## 展开 .. 与 ., 支持 Windows "C:/..." 与 POSIX "/..."。
 static func _normalize_abs(path: String) -> String:
 	path = path.replace("\\", "/")
 	var is_win := path.length() > 2 and path[1] == ":"
@@ -326,7 +317,6 @@ static func _normalize_abs(path: String) -> String:
 	var joined := "/".join(stack)
 	return ("%s/%s" % [drive, joined]) if is_win else ("/" + joined)
 
-## 通用可执行文件定位 —— 跨平台、不写死用户名/机器路径。
 static func _find_exe_dir(exe: String) -> String:
 	var sub_paths := ["", "bin", "cmd", "usr/bin", "mingw64/bin", "ucrt64/bin"]
 	var roots: Array[String] = []
@@ -378,7 +368,7 @@ static func _engine_api_hint() -> String:
 	var v := Engine.get_version_info()
 	return "%d.%d" % [int(v.get("major", 4)), int(v.get("minor", 0))]
 
-## CMake 默认直出名: 全平台 lib<名>.<ext>(CMake/MinGW 的 SHLIBPREFIX 默认就是 lib…
+## CMake 默认直出名: 全平台 lib<名>.<ext>(SHLIBPREFIX 默认 lib…
 func _default_out_file(target: String) -> String:
 	match _os_label():
 		"windows":
@@ -390,7 +380,7 @@ func _default_out_file(target: String) -> String:
 		_:
 			return ""
 
-## 某个 target 自己的声明: 优先 <输出目录>/<target>.gdextension(多插件时唯一正确),
+## 优先 <输出目录>/<target>.gdextension(多插件时唯一正确)。
 func _find_gdextension_for(target: String, out_dir: String, info: Dictionary) -> String:
 	var dir := out_dir
 	if dir == "":
@@ -403,7 +393,7 @@ func _find_gdextension_for(target: String, out_dir: String, info: Dictionary) ->
 			return _abs_to_res(p)
 	return _find_gdextension(info)
 
-## 在产物输出目录(*_OUTPUT_DIRECTORY)里定位 *.gdextension(与产物同目录是框架约定)。
+## 与产物同目录是框架约定。
 func _find_gdextension(info: Dictionary) -> String:
 	for d in info.get("out_dirs", []):
 		var dir := DirAccess.open(String(d))
@@ -419,11 +409,11 @@ func _find_gdextension(info: Dictionary) -> String:
 		dir.list_dir_end()
 	return ""
 
-## universal 产物名: lib<名>.macos.<debug|release>.universal.dylib(lipo…
+## lib<名>.macos.<debug|release>.universal.dylib(lipo…
 func _universal_file(target: String, type: String) -> String:
 	return "lib%s.macos.%s.universal.dylib" % [target, type]
 
-## 从声明收集本平台键中的架构 tag 集合(去重; 无架构/仅 universal 键则返回空 —— 不需要架构文件保护)
+## 无架构/仅 universal 键则返回空(不需要架构文件保护)。
 func _declared_archs(gdext_res: String) -> Array[String]:
 	var archs: Array[String] = []
 	if gdext_res == "":
@@ -442,7 +432,7 @@ func _declared_archs(gdext_res: String) -> Array[String]:
 				archs.append(t)
 	return archs
 
-## 实盘扫描: 输出目录里"本目标"的动态库, 取 mtime 最新 ——
+## 输出目录里本目标的动态库, 取 mtime 最新。
 func _scan_dynamic_libs(dir_path: String, target_name: String, exclude: PackedStringArray) -> String:
 	var best := ""
 	var best_m := -1
@@ -470,7 +460,6 @@ func _scan_dynamic_libs(dir_path: String, target_name: String, exclude: PackedSt
 	dir.list_dir_end()
 	return best
 
-## 解析 *.gdextension: 保留原始行; 抽取 [libraries] 段的 键→(行号, 值) 与段尾插入点。
 func _gdext_parse(gdext_res: String) -> Dictionary:
 	if not FileAccess.file_exists(gdext_res):
 		return {}
@@ -501,7 +490,7 @@ func _gdext_parse(gdext_res: String) -> Dictionary:
 		lib_end = lines.size()
 	return {"lines": lines, "entries": entries, "values": values, "lib_end": lib_end}
 
-## 声明键是否属于"本平台 + 本构建类型": 首 tag = 平台, 且键无任何类型 tag(通用键)或含目标类型。
+## 首 tag = 平台, 且键无类型 tag(通用键)或含目标类型。
 static func _gdext_key_matches(key: String, platform: String, type: String, arch: String) -> bool:
 	var tags := key.split(".")
 	if tags.is_empty() or tags[0] != platform:
@@ -515,22 +504,22 @@ static func _gdext_key_matches(key: String, platform: String, type: String, arch
 			arch_tags.append(t)
 	if has_type and not tags.has(type):
 		return false
-	# 架构校验: 键含架构 tag → 必须与产物架构一致(杜绝 arm64 键被 x86_64 产物覆盖);
+	# 键含架构 tag 时必须与产物架构一致(杜绝 arm64 键被 x86_64 产物覆盖)。
 	if arch == "universal":
 		return arch_tags.is_empty()   # universal 只对应无架构后缀的通用键(引擎不认 "universal" 键名)
 	if not arch_tags.is_empty():
 		return arch_tags.has(arch)
 	return true
 
-## 从规范名/声明值文件名中提取架构 tag(无架构段返回 "")
+## 无架构段返回 ""。
 static func _file_arch(file: String) -> String:
 	var re := RegEx.new()
 	re.compile("\\.(arm64|x86_64|arm32|x86_32|universal)\\.")
 	var m := re.search(file)
 	return m.get_string(1) if m != null else ""
 
-## 二进制**内容**里的架构(不看文件名)。共享输出目录下同名直出库会被另一架构的编译覆盖,
-## 只凭文件名/时间会把它当成"本架构产物"。macOS 用 lipo -archs; 其他平台返回空(=不判)。
+## 二进制**内容**里的架构(不看文件名): 共享输出目录下同名直出库会被另一架构的编译覆盖。
+## macOS 用 lipo -archs; 其他平台返回空(=不判)。
 func _binary_archs(path: String) -> PackedStringArray:
 	if _os_label() != "macos" or not FileAccess.file_exists(path):
 		return PackedStringArray()
@@ -540,7 +529,7 @@ func _binary_archs(path: String) -> PackedStringArray:
 	var line := String(out[0]).strip_edges() if not out.is_empty() else ""
 	return line.split(" ", false)
 
-## 清理白名单: [libraries] 全部键声明的文件名 —— 声明里没出现的库即规格外残留。
+## 声明里没出现的库即规格外残留。
 func _gdext_keep_files(gdext_res: String) -> PackedStringArray:
 	var keep := PackedStringArray()
 	if gdext_res == "":
@@ -559,12 +548,12 @@ func _os_label() -> String:
 		"Linux": return "linux"
 		_: return OS.get_name().to_lower()
 
-## 本机架构名(构建缓存目录隔离用; universal 编辑器二进制用 uname 探测真实运行架构)
+## 构建缓存目录隔离用; universal 编辑器二进制用 uname 探测真实运行架构。
 func _arch() -> String:
 	var arch := Engine.get_architecture_name().to_lower()
 	if arch != "universal":
 		return arch
-	# universal 二进制无法从引擎 API 得知真实运行架构: 在 Apple Silicon 上归一为 x86_64
+	# universal 二进制无法从引擎 API 得知真实架构。
 	if OS.get_name() == "macOS":
 		var out: Array = []
 		if OS.execute("uname", PackedStringArray(["-m"]), out) == 0 and not out.is_empty():
@@ -576,15 +565,14 @@ func _arch() -> String:
 func _build_type() -> String:
 	return "debug" if OS.is_debug_build() else "release"
 
-## 本次要构建的构建类型清单(配置驱动)。
-## 一律 release —— 与"哪个项目触发构建"无关, 也没有第二个合理选项。
-## template_debug 只多留调试符号与 DEV 宏, 对"跑起来"没差别, 却让每份缓存多占一倍空间。
+## 构建类型清单(配置驱动): 一律 release —— template_debug 只多留调试符号与 DEV 宏,
+## 对"跑起来"没差别, 却让每份缓存多占一倍空间。
 func _plan_build_types() -> Array[String]:
 	var out: Array[String] = ["release"]
 	_host._build_types = out
 	_host._log("构建类型清单: ", " ".join(out))
 	return out
 
-## 静态上下文用的 res:// → 绝对路径(BUILD_ZONE 是常量, 静态函数里没有 _host)。
+## 静态函数里没有 _host, 用常量 BUILD_ZONE 拼。
 static func static_abs(p: String) -> String:
 	return ProjectSettings.globalize_path(p)

@@ -1,19 +1,19 @@
 @tool
 class_name OffsetArrayView3D extends SlotArrayView3D
 
-## 相邻槽位的位移向量（含方向 ⇒ 可以斜排 / 纵深排）
+## 含方向 ⇒ 可斜排 / 纵深排。
 @export var offset: Vector3:
 	set(value):
 		offset = value
 		update_layout()
 
-## 原点语义：true（默认）= 当前位置是整排**中点**；false = 当前位置是**第一项的槽位**。
+## true(默认) = 当前位置是整排**中点**; false = **第一项的槽位**。
 @export var centered: bool = true:
 	set(value):
 		centered = value
 		update_layout()
 
-## 整排最大长度（0 = 不限制）：可见槽位多到整排超过它时，等比压缩间距使整排刚好等于这个长度
+## 0 = 不限制: 整排超过它时等比压缩间距。
 @export var max_length: float = 0.0:
 	set(value):
 		max_length = value

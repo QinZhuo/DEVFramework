@@ -1,19 +1,16 @@
 @tool
 class_name ScriptFreshnessTool extends RefCounted
 
-## 脚本新鲜度：磁盘上的 .gd 与当前进程**已加载**的版本是否一致。
-## 【解决什么】编辑器进程里改完脚本直接 run_tests，会跑到旧代码（已加载脚本不会自动换新）。
-## TestRunner 在编辑器模式开跑前问一次：有 changed 就拒绝并提示重启/headless，
-## 而不是静默给出与磁盘不一致的结果。
-##
-## 只检查 **已缓存**（ResourceLoader.has_cached）的脚本：没被加载过的脚本本来就不参与本进程运行，
-## 也不会因为"改了没加载"而影响结果；同时避免为了检查把所有脚本都 load 一遍（有静态初始化副作用）。
+## 脚本新鲜度: 磁盘上的 .gd 与当前进程**已加载**版本是否一致。编辑器里改完脚本直接跑测试会跑到
+## 旧代码, 所以 TestRunner 开跑前问一次: 有 changed 就拒绝并提示重启/headless。
+## 只看**已缓存**(ResourceLoader.has_cached)的脚本: 没加载过的不参与运行, 也避免为检查把所有脚本
+## load 一遍(有静态初始化副作用)。
 
 const DEFAULT_ROOTS: Array[String] = ["res://Scripts", "res://addons"]
 const SKIP_DIRS := [".godot", ".git", ".import"]
 
 
-## 单文件状态：in_sync / changed / not_loaded / not_script / missing
+## in_sync / changed / not_loaded / not_script / missing
 static func status(path: String) -> Dictionary:
 	if not FileAccess.file_exists(path):
 		return {"state": "missing", "path": path}
@@ -32,7 +29,7 @@ static func status(path: String) -> Dictionary:
 	}
 
 
-## 扫描若干根目录下所有"已缓存且磁盘已变"的脚本。返回排序后的路径。
+## 返回排序后的路径。
 static func stale_cached_scripts(roots: Array = []) -> Array:
 	var use_roots: Array = roots if not roots.is_empty() else DEFAULT_ROOTS
 	var files: Array = []
@@ -46,7 +43,6 @@ static func stale_cached_scripts(roots: Array = []) -> Array:
 	return stale
 
 
-## 给测试结果用的一行摘要。
 static func describe(stale: Array) -> String:
 	if stale.is_empty():
 		return ""
@@ -62,7 +58,7 @@ static func describe(stale: Array) -> String:
 # —— 内部 ——
 
 static func _file_hash(path: String) -> int:
-	## 空文件也要按空串哈希（与 source_code 一致），否则占位空脚本会被误判成 changed
+	# 空文件也要按空串哈希, 否则占位空脚本会被误判成 changed。
 	return FileAccess.get_file_as_string(path).hash()
 
 

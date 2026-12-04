@@ -1,33 +1,32 @@
 @tool
-## 虚拟机位: 只描述"想要的取景姿态与镜头参数", 自身不渲染画面。
+## 只描述"想要的取景姿态与镜头参数", 自身不渲染画面。
 class_name VirtualCamera3D extends Node3D
 
-## 未生效时的更新策略(对齐 Cinemachine 的 Standby Update: 省 CPU, 但冷机位可能带着旧姿态上台)
+## 对齐 Cinemachine 的 Standby Update: 省 CPU, 但冷机位可能带着旧姿态上台。
 enum StandbyUpdate {
 	ALWAYS,       ## 每帧都更新: 上台即就位, 机位多时有开销
 	ROUND_ROBIN,  ## 未生效的机位轮流更新(默认): 兼顾开销与冷启动
 	NEVER,        ## 只有生效时才更新: 最省, 上台瞬间会先对齐一次姿态
 }
 
-## 是否参与竞争(参与不等于生效, 还要比优先级)
+## 参与不等于生效, 还要比优先级。
 signal active_changed(value: bool)
-## 是否成为当前生效机位(由 Brain 在切换瞬间触发)
+## 由 Brain 在切换瞬间触发。
 signal current_changed(value: bool)
 
-## 所有参与竞争的机位, 按激活先后排列(后激活者在后)
+## 按激活先后排列(后激活者在后)。
 static var active_cameras: Array[VirtualCamera3D] = []
-## 缓存的生效机位, 由 _mark_dirty() 置脏后重算(避免 Brain 每帧遍历)
+## 置脏后重算, 避免 Brain 每帧遍历。
 static var _current: VirtualCamera3D = null
 static var _current_dirty: bool = true
 
-## 当前生效机位: 优先级最高者; 同优先级取最后激活者; 无可用机位时为 null
+## 优先级最高者; 同优先级取最后激活者; 无可用机位为 null。
 static var current: VirtualCamera3D:
 	get():
 		if _current_dirty:
 			_recompute()
 		return _current
 
-## 是否参与竞争
 @export var active: bool = false:
 	set(value):
 		if active == value:
@@ -44,7 +43,7 @@ static var current: VirtualCamera3D:
 		_refresh_process()
 		update_gizmos()
 
-## 优先级: 越大越优先; 相同优先级时最后激活者生效
+## 越大越优先; 相同时最后激活者生效。
 @export var priority: int = 0:
 	set(value):
 		if priority == value:
@@ -54,51 +53,47 @@ static var current: VirtualCamera3D:
 			_mark_dirty()
 			_notify_brain()
 
-## 是否为当前生效机位(只读, 由 Brain 维护)
+## 只读, 由 Brain 维护。
 var is_current: bool = false
 
 @export_group("过渡", "blend_")
-## 切到本机位的过渡时长(秒); 小于 0 表示使用 Brain 的默认时长
+## < 0 表示用 Brain 的默认时长。
 @export_range(-1, 5, 0.05, "or_greater") var blend_time: float = -1.0
-## 过渡曲线类型
 @export var blend_trans: Tween.TransitionType = Tween.TRANS_CUBIC
-## 过渡缓动方式
 @export var blend_ease: Tween.EaseType = Tween.EASE_IN_OUT
-## 位置混合轨迹(枚举归属 [CameraTool], 见 [enum CameraTool.BlendStyle])。
+## 见 CameraTool.BlendStyle。
 @export var blend_style: CameraTool.BlendStyle = CameraTool.BlendStyle.SPHERICAL
 
 @export_group("镜头", "lens_")
-## 大于 0 时覆盖 Brain 的视场角(fov), 混合期间一并插值; 0 表示沿用 Brain 自身设置
+## > 0 覆盖 Brain 的 fov 并参与插值; 0 = 沿用 Brain。
 @export_range(0, 179, 0.5) var lens_fov: float = 0.0
 
 @export_group("目标与行为")
-## 行为的目标节点(直接拖节点即可)。
 @export var target: Node3D:
 	set(value):
 		target = value
 		_refresh_process()
-## 决定机位如何根据 [member target] 计算姿态; 按顺序依次执行。
+## 按顺序依次执行。
 @export var behaviors: Array[CameraBehaviorDef]:
 	set(value):
 		behaviors = value
 		_refresh_process()
 
 @export_group("性能")
-## 未生效时的更新策略, 见 [enum StandbyUpdate]
 @export var standby_update: StandbyUpdate = StandbyUpdate.ROUND_ROBIN:
 	set(value):
 		standby_update = value
 		_refresh_process()
 
 @export_group("编辑器")
-## 把本机位对齐到当前编辑器视角: 在 3D 视图里调好取景后一键写入机位
+## 在 3D 视图里调好取景后一键写入。
 @export_tool_button("对齐到编辑器视角", "Camera3D") var _align_button: Callable = _align_to_editor_view
 
-## activate() 传入的一次性过渡时长, 被 Brain 取用后失效
+## 被 Brain 取用后失效。
 var _blend_override: float = -1.0
-## 由 CameraTool 轮转指定的"本帧可以更新"标记(ROUND_ROBIN 策略)
+## ROUND_ROBIN 策略下的"本帧可更新"标记。
 var _round_robin: bool = false
-## 行为共用的累积时间, 见 get_behavior_time()
+## 见 get_behavior_time()。
 var _behavior_time: float = 0.0
 
 func _ready() -> void:
@@ -118,11 +113,11 @@ func _process(delta: float) -> void:
 
 # ── 对外 API ──
 
-## 供场景信号直接绑定(如面板 on_opened → set_active(true))
+## 供场景信号直接绑定。
 func set_active(value: bool) -> void:
 	active = value
 
-## 激活本机位; blend_override >= 0 时覆盖本次过渡时长。
+## blend_override >= 0 时覆盖本次过渡时长。
 func activate(blend_override: float = -1.0) -> void:
 	_blend_override = blend_override
 	if not active:
@@ -133,38 +128,35 @@ func activate(blend_override: float = -1.0) -> void:
 	_mark_dirty()
 	_notify_brain()
 
-## 退出竞争, Brain 自动混合回上一个仍激活的机位
+## Brain 自动混合回上一个仍激活的机位。
 func deactivate() -> void:
 	active = false
 
-## 代码侧添加行为。
 func add_behavior(behavior: CameraBehaviorDef) -> void:
 	if behavior == null or behaviors.has(behavior):
 		return
 	behaviors.append(behavior)
 	_refresh_process()
 
-## 移除一个行为
 func remove_behavior(behavior: CameraBehaviorDef) -> void:
 	if not behaviors.has(behavior):
 		return
 	behaviors.erase(behavior)
 	_refresh_process()
 
-## 移除全部行为, 机位回到固定取景
 func clear_behaviors() -> void:
 	if behaviors.is_empty():
 		return
 	behaviors.clear()
 	_refresh_process()
 
-## 取本次过渡时长(< 0 表示交由 Brain 决定); 一次性覆盖值读取后失效。
+## < 0 表示交由 Brain 决定; 一次性覆盖值读取后失效。
 func consume_blend_time() -> float:
 	var time := _blend_override if _blend_override >= 0.0 else blend_time
 	_blend_override = -1.0
 	return time
 
-## 本机位的最终姿态: 基础姿态 + 各行为的叠加偏移(如手持抖动)。
+## 基础姿态 + 各行为的叠加偏移(如手持抖动)。
 func get_pose() -> Transform3D:
 	var pose := global_transform.orthonormalized()
 	for behavior: CameraBehaviorDef in behaviors:
@@ -172,11 +164,10 @@ func get_pose() -> Transform3D:
 			pose = behavior.apply_offset(self, pose)
 	return pose
 
-## 行为共用的累积时间(秒)。
 func get_behavior_time() -> float:
 	return _behavior_time
 
-## 立即按当前目标算一次姿态(忽略阻尼), 用于冷机位上台, 避免从旧姿态飘过来
+## 冷机位上台用, 避免从旧姿态飘过来。
 func snap_pose() -> void:
 	_update_pose(0.0, true)
 
@@ -199,7 +190,7 @@ static func _recompute() -> void:
 		active_cameras.erase(cam)
 	_current = best
 
-## 需要持续更新的场合: 挂了有效行为(Inspector 里新加的空槽位不算)
+## Inspector 里新加的空槽位不算。
 func _needs_pose_update() -> bool:
 	for behavior: CameraBehaviorDef in behaviors:
 		if behavior != null:
@@ -225,14 +216,14 @@ func _set_round_robin(value: bool) -> void:
 	_round_robin = value
 	_refresh_process()
 
-## 依次执行行为来求解机位姿态(Brain 只读取结果)
+## Brain 只读取结果。
 func _update_pose(delta: float, instant: bool = false) -> void:
 	_behavior_time += delta
 	for behavior: CameraBehaviorDef in behaviors:
 		if behavior != null:
 			behavior.apply(self, delta, instant)
 
-## 球面/柱面混合的枢纽点: 问各个行为谁在瞄准目标; 都不提供则返回 null
+## 问各行为谁在瞄准目标; 都不提供返回 null。
 func get_aim_point() -> Variant:
 	for behavior: CameraBehaviorDef in behaviors:
 		if behavior == null:
@@ -242,7 +233,7 @@ func get_aim_point() -> Variant:
 			return point
 	return null
 
-## 由 Brain 调用: 标记生效状态并广播
+## 标记生效状态并广播。
 func _set_current(value: bool) -> void:
 	if is_current == value:
 		return
@@ -251,7 +242,7 @@ func _set_current(value: bool) -> void:
 	_refresh_process()
 	update_gizmos()
 
-## 通知 Brain 重新挑选机位(下一帧生效)
+## 下一帧生效。
 func _notify_brain() -> void:
 	var brain := CameraTool.get_brain()
 	if brain != null:

@@ -1,14 +1,8 @@
 @tool
 ## 焦点遮罩 — 全场变暗, 只有被聚焦的目标"原样显示在最前面".
-##
-## 实现只有一件事: 一次性屏幕空间合成(读已经画好的整帧), 目标区域内取屏幕原样 × 提亮,
-## 区域外压暗。因为读的是"最终画面", 所以:
-##   · 不需要挖洞、不修改任何节点的 z_index / modulate / 父子关系
-##   · 不需要和 CanvasLayer / SubViewport 比层级 —— 嵌套子视口天然正确
-##   · dim_color.a = 1 时目标外就是纯黑(而不是"比别人暗一点")
-##
-## 描边/发光: 3D 目标用"只渲染目标"那张贴图的 alpha 当轮廓(贴合物体的真实形状),
-## 纯 2D 控件没有离屏轮廓, 用控件矩形(圆角 SDF)。
+## 实现是一次性屏幕空间合成(读已画好的整帧): 区域内取屏幕原样 × 提亮, 区域外压暗 ——
+## 因此不需要挖洞、不碰 z_index/modulate/父子关系, 也不和 CanvasLayer 比层级。
+## 描边: 3D 目标用"只渲染目标"那张贴图的 alpha 当轮廓(贴合物体的真实形状), 2D 用控件矩形(圆角 SDF)。
 class_name FocusMask extends Control
 
 ## 空白处按下(仅 click_to_complete 开启时; 供"点任意处继续")
@@ -22,8 +16,7 @@ const MAX_RECTS := 16
 ## 轮廓一开始建不起来(目标还没有可见网格)时的补建帧数
 const SIL_RETRY_FRAMES := 20
 const _SPOT_SHADER: Shader = preload("res://addons/DEVFramework/Focus/FocusMaskSpotlight.gdshader")
-## 几何实现走 preload 而不是全局类名: 全局类要等编辑器扫描进 class cache 才可解析,
-## 新文件/冷启动时 @tool 脚本会报 "Identifier not declared"; preload 按路径解析, 与扫描顺序无关.
+## 几何走 preload 而不是全局类名: 全局类要等编辑器扫描进 class cache, 冷启动/新文件时 @tool 会报 "Identifier not declared".
 const FocusRectTool := preload("res://addons/DEVFramework/Focus/FocusRectTool.gd")
 const _NAV_ACTIONS: Array[StringName] = [&"ui_focus_next", &"ui_focus_prev",
 		&"ui_left", &"ui_right", &"ui_up", &"ui_down"]
@@ -51,12 +44,9 @@ var drag_checker: Callable
 @export var outline_3d := true
 ## 轮廓渲染用的层(1..20, 需项目未占用)
 @export_range(1, 20) var highlight_layer := 20
-## 轮廓渲染抗锯齿
 @export var highlight_msaa := Viewport.MSAA_4X
 
-## 气泡/对话的表现层完全由 Dialogue 子系统负责(Dialogue/View/*)。
-## 遮罩只做两件事: 算命中区、把"锚在哪"喂给 DialogueTool —— 不持有任何气泡控件。
-## 项目要换外观: DialogueTool.view_scene = 自己的场景 / DialogueTool.register(...)
+## 气泡的表现层归 Dialogue 子系统(Dialogue/View/*): 遮罩只算命中区、把锚点喂给 DialogueTool, 不持有任何气泡控件。
 
 var _targets: Array[Node] = []
 ## 舞台根(收光源用)
@@ -85,7 +75,7 @@ var _sil_layers_backup := {}
 var _sil_ok := true
 ## 建好后等几帧再验证一次(离屏快照需要先渲一帧)
 var _sil_check_frames := 0
-## 目标数超上限是否已提示过(避免每帧刷警告)
+## 避免每帧刷警告
 var _warned_overflow := false
 ## 轮廓补建剩余帧数(0 = 不再尝试)
 var _sil_retry := 0
@@ -122,10 +112,9 @@ func _exit_tree() -> void:
 # 公开 API
 # ------------------------------------------------------------
 
-## 聚焦一组目标(节点)。命中区 = 每个目标自身的屏幕矩形, 不做任何外扩
+## 聚焦一组目标。命中区 = 每个目标自身的屏幕矩形, 不做外扩。
 ## opts: dim(Color) / focus_boost(float) / block(bool) / click_to_complete(bool) /
-##       advance_action(StringName) / drag_checker(Callable) / tip(String)
-## host = 舞台根(收光源/兜底范围用)
+##       advance_action(StringName) / drag_checker(Callable) / tip(String); host = 舞台根。
 func focus(items: Array, opts: Dictionary = {}, host: Node = null) -> void:
 	_apply_opts(opts)
 	_host = host
@@ -141,7 +130,6 @@ func focus(items: Array, opts: Dictionary = {}, host: Node = null) -> void:
 	_grab_target_focus()
 
 
-## 取消聚焦(暗区消失, 不再拦截任何输入)
 func clear() -> void:
 	_active = false
 	visible = false
@@ -151,8 +139,7 @@ func clear() -> void:
 	DialogueTool.hide()
 
 
-## 配一句提示(空 = 隐藏)。气泡怎么排由 Dialogue 子系统的 view 决定。
-## 私有: 外部要改文案请用 DialogueTool.show() / TutorialGuide.set_tip()。
+## 外部要改文案请走 DialogueTool.show() / TutorialGuide.set_tip()。
 func _apply_tip(text: String) -> void:
 	if not DialogueTool.is_bound():
 		return
@@ -167,17 +154,16 @@ func is_active() -> bool:
 	return _active
 
 
-## 是否处于"锁定目标外输入"状态(供外部禁用快捷键/操作)
+## 供外部禁用快捷键/操作
 func is_blocking() -> bool:
 	return _active and block_input
 
 
-## 当前可交互区域(屏幕坐标)
 func get_hit_rects() -> Array[Rect2]:
 	return _hit_rects.duplicate()
 
 
-## 当前目标的包围盒(气泡的锚点)。无目标 = 空矩形 = 纯提示。
+## 气泡的锚点: 无目标 = 空矩形 = 纯提示。
 func get_focus_rect() -> Rect2:
 	return _merged_rects()
 
@@ -201,7 +187,6 @@ func _apply_presentation() -> void:
 	_apply_spot_params()
 
 
-## 目标 → 真正要显示的节点(子视口里的目标升级为承载它的 SubView3D 面板)
 func _promote_targets() -> void:
 	for node in _targets:
 		_promoted[node] = _promote(node)
@@ -219,7 +204,7 @@ static func _promote(node: Node) -> Node:
 	return node
 
 
-## 建"只渲染目标"的轮廓通道: 3D 用层分离重渲, 2D 用离屏快照(子视口里的也算)
+## 建"只渲染目标"的轮廓通道: 3D 用层分离重渲, 2D 用离屏快照。
 func _setup_silhouette() -> void:
 	_sil_retry = 0
 	if not outline_3d:
@@ -228,23 +213,20 @@ func _setup_silhouette() -> void:
 		var node: Node = _targets[i]
 		var promoted: Node = _promoted.get(node)
 		if promoted is Node3D and promoted == node:
-			# 只有"有可见网格"的 3D 物体才值得渲染轮廓贴图;
-			# 纯交互体(Area3D 之类)渲出来是空 alpha, 会让目标区域被判成"区域外"⇒ 看着完全不亮。
-			# 多目标时继续往后找: 第一个有网格的物体负责出轮廓。
+			# 纯交互体(Area3D 之类)渲出来是空 alpha, 目标区域会被判成"区域外"⇒ 完全不亮;
+			# 多目标时继续往后找, 第一个有网格的物体负责出轮廓。
 			if FocusRectTool._visible_mesh_aabb(promoted as Node3D).size != Vector3.ZERO:
 				_build_3d_silhouette(promoted as Node3D, i)
 				return
-			# 目标当帧还没有可见网格(视图刚入树 / 模型刚换) ⇒ 留几帧补建,
-			# 否则会一直退化成矩形亮块: 目标本体不贴合、也没有贴形状的描边
+			# 目标当帧还没有可见网格(刚入树 / 刚换模型) ⇒ 留几帧补建, 否则一直退化成矩形亮块。
 			_sil_retry = SIL_RETRY_FRAMES
 			continue
-		# 2D 目标不建轮廓快照: 控件样式盒经常只画边框/贴图未设置, 快照里"控件内部"是空的,
-		# 于是目标内部会被当成区域外(遮罩不透明时只剩一圈框、本体全黑)。
-		# 2D 直接用"矩形 + 样式盒圆角"的 SDF, 形状与区域都可靠。
+		# 2D 不用离屏快照: 样式盒常只画边框, 快照里控件内部是空的 ⇒ 内部会被当成区域外。
+		# 改用"矩形 + 样式盒圆角"的 SDF, 形状与区域都可靠。
 		return
 
 
-## 补建轮廓: 每帧重试一次, 直到目标的可见网格就绪或次数用完(用完就保留矩形保底)
+## 每帧重试, 直到可见网格就绪或次数用完(之后保留矩形保底)。
 func _retry_silhouette() -> void:
 	if _sil_retry <= 0:
 		return
@@ -259,9 +241,7 @@ func _retry_silhouette() -> void:
 			return
 
 
-## 2D 目标的真实轮廓: 把控件自己的样式盒画进离屏视口。
-## 不走 duplicate —— 复制体脱离主题上下文后经常画不出东西(全透明),
-## 直接取"实际生效的 StyleBox"来画, 圆角/胶囊/带缺口都能贴合。
+## 2D 轮廓: 把实际生效的 StyleBox 画进离屏视口(不走 duplicate —— 复制体脱离主题上下文常画不出东西)。
 func _build_2d_contour(node: CanvasItem, index: int) -> bool:
 	if not (node is Control):
 		return false
@@ -301,16 +281,14 @@ class ContourPainter extends Control:
 	func _draw() -> void:
 		if box == null:
 			return
-		# 有些按钮样式只画边框(draw_center = false)。这种样式画出来的 alpha 只有一圈,
-		# 轮廓里"控件内部"就是空的 → 目标内部会被当成区域外而保持压暗
-		# (表现出来就是: 遮罩不透明时只剩一个描边框、按钮本体看不见)。
-		# 这种情况补一层实心底, 形状就是整块控件区域。
+		# draw_center = false 的样式 alpha 只有一圈, 内部会被当成区域外(只剩描边框、本体全黑),
+		# 补一层实心底, 形状就是整块控件区域。
 		if box is StyleBoxFlat and not (box as StyleBoxFlat).draw_center:
 			draw_rect(Rect2(Vector2.ZERO, size), Color.WHITE)
 		draw_style_box(box, Rect2(Vector2.ZERO, size))
 
 
-## 每帧维护轮廓: 验证离屏快照是否真的渲出了内容, 并让轮廓跟随目标移动/缩放
+## 验证离屏快照是否真渲出了内容, 并让轮廓跟随目标移动/缩放。
 func _tick_silhouette() -> void:
 	if _sil_view == null or not is_instance_valid(_sil_view) or _sil_rect_index < 0:
 		_retry_silhouette()
@@ -320,8 +298,7 @@ func _tick_silhouette() -> void:
 		if _sil_check_frames == 0 and not _silhouette_has_content():
 			_drop_silhouette()
 			return
-	# 只有 2D 离屏快照需要跟随目标矩形;
-	# 3D 轮廓是"整屏坐标系"渲染出来的, 绝不能改成目标矩形(否则轮廓整个错位)
+	# 3D 轮廓按整屏坐标系渲染, 绝不能改成目标矩形(会整体错位); 只有 2D 快照要跟随。
 	if _sil_view != _contour_view:
 		return
 	if _sil_rect_index >= _targets.size():
@@ -333,7 +310,6 @@ func _tick_silhouette() -> void:
 	if rect.size == Vector2.ZERO or rect == _sil_rect:
 		return
 	if rect.size != _sil_rect.size and _sil_view == _contour_view:
-		# 尺寸变了: 快照要按新尺寸重建
 		var index := _sil_rect_index
 		_drop_silhouette()
 		if node is CanvasItem:
@@ -345,7 +321,7 @@ func _tick_silhouette() -> void:
 		_spot_mat.set_shader_parameter("sil_rect", rect)
 
 
-## 轮廓贴图里是否有实际内容(抽样即可, 只在建立后验证一次)
+## 抽样即可, 只在建立后验证一次。
 func _silhouette_has_content() -> bool:
 	var tex := _sil_view.get_texture()
 	if tex == null:
@@ -360,7 +336,7 @@ func _silhouette_has_content() -> bool:
 	return false
 
 
-## 轮廓不可用: 释放并退回矩形描边(不能因为拿不到轮廓就什么都不画)
+## 拿不到轮廓也要退回矩形描边, 不能什么都不画。
 func _drop_silhouette() -> void:
 	if is_instance_valid(_sil_view):
 		_sil_view.queue_free()
@@ -375,7 +351,7 @@ func _drop_silhouette() -> void:
 	_apply_spot_params()
 
 
-## 3D 目标: 层分离 + 同相机重渲, 整屏对齐
+## 层分离 + 同相机重渲, 整屏对齐。
 func _build_3d_silhouette(target: Node3D, index: int) -> void:
 	_sil_target = target
 	_sil_rect_index = index
@@ -387,7 +363,7 @@ func _build_3d_silhouette(target: Node3D, index: int) -> void:
 		if not _sil_layers_backup.has(visual):
 			_sil_layers_backup[visual] = visual.layers
 		visual.layers = layer_bit
-	# 相机的 cull_mask 同样筛光源, 光源不进这一层物体就全黑
+	# cull_mask 同样筛光源: 光源不进这一层, 物体就全黑。
 	for light_node in FocusRectTool._collect_lights(_sil_target.get_viewport()):
 		if not _sil_layers_backup.has(light_node):
 			_sil_layers_backup[light_node] = light_node.layers
@@ -401,7 +377,7 @@ func _build_3d_silhouette(target: Node3D, index: int) -> void:
 	_sil_view.msaa_3d = highlight_msaa
 	_sil_view.gui_disable_input = true
 	_sil_view.render_target_update_mode = SubViewport.UPDATE_ALWAYS
-	# 挂在目标下面 → 和它在同一个 3D 世界里(相机才看得到它)
+	# 挂在目标下面才能进同一个 3D 世界(相机才看得到)。
 	_sil_target.add_child(_sil_view)
 	_sil_cam = Camera3D.new()
 	_sil_cam.name = "SilhouetteCamera"
@@ -411,7 +387,7 @@ func _build_3d_silhouette(target: Node3D, index: int) -> void:
 	_sync_silhouette()
 
 
-## 轮廓相机与"目标所在世界的相机"逐项同步(变换 + 投影)
+## 与目标所在世界的相机逐项同步(变换 + 投影)。
 func _sync_silhouette() -> void:
 	if _sil_cam == null or _sil_target == null or not is_instance_valid(_sil_target):
 		return
@@ -442,8 +418,7 @@ func _build_spot() -> void:
 	_spot_mat = ShaderMaterial.new()
 	_spot_mat.shader = _SPOT_SHADER
 	_spot.material = _spot_mat
-	# 画面渲染到 SubViewport(3D 世界在子视口里)时, hint_screen_texture 需要显式拷贝一次 backbuffer,
-	# 否则采样到的是空的 → 整屏变黑
+	# 画面渲到 SubViewport 时 hint_screen_texture 需显式拷一次 backbuffer, 否则采到空图 ⇒ 整屏变黑。
 	var back := BackBufferCopy.new()
 	back.name = "FocusBackBuffer"
 	back.copy_mode = BackBufferCopy.COPY_MODE_VIEWPORT
@@ -477,14 +452,13 @@ func _apply_spot_params() -> void:
 	_push_rects()
 
 
-## 把当前可交互区域写进着色器(最多 8 个)
+## 区域写进着色器的上限与 shader 数组长度一致(8)。
 func _push_rects() -> void:
 	if _spot == null or _spot_mat == null:
 		return
 	var view := _screen_size if _screen_size != Vector2.ZERO else get_viewport_rect().size
 	_spot_mat.set_shader_parameter("screen_size", view)
-	# 传归一化坐标(0..1): 着色器用 SCREEN_UV 比较,
-	# 这样与"渲染分辨率是否等于逻辑分辨率"无关(3D 渲染到 3x 尺寸的 SubViewport 时也不会错位)
+	# 传归一化坐标(0..1)与 SCREEN_UV 比较: 与渲染分辨率是否等于逻辑分辨率无关(3x SubViewport 也不错位)。
 	var view_size := view if view.x > 0.0 and view.y > 0.0 else Vector2.ONE
 	var packed := PackedVector4Array()
 	var radii := PackedFloat32Array()
@@ -496,7 +470,7 @@ func _push_rects() -> void:
 	_spot_mat.set_shader_parameter("rects", packed)
 	_spot_mat.set_shader_parameter("radii", radii)
 	_spot_mat.set_shader_parameter("rect_count", packed.size())
-	# 有目标却一个都定位不到(还没排版/被裁没): 宁可不压暗, 也不要给玩家一片黑
+	# 有目标却一个都定位不到(未排版/被裁没): 宁可不压暗, 也不要给玩家一片黑。
 	_spot.visible = _active and (not _targets.is_empty() and packed.size() > 0 or _targets.is_empty())
 
 
@@ -527,8 +501,8 @@ func _input(event: InputEvent) -> void:
 	if not _active or not block_input:
 		return
 	if drag_checker.is_valid() and drag_checker.call() and _is_release_or_move(event):
-		## 拖拽期间只放行"移动/松手/右键取消"(拖出挖孔才不会被截断);
-		## 左键按下仍按目标区域拦 —— 否则拖拽窗口里点摇杆等流程入口也会一起放行
+		# 拖拽期间只放行移动/松手/右键取消(拖出挖孔才不被截断), 左键按下仍按区域拦 ——
+		# 否则拖拽窗口里点摇杆等流程入口会被一起放行。
 		return
 	if click_to_complete and (_is_primary_press(event) or _is_advance(event)):
 		blank_pressed.emit()
@@ -543,16 +517,14 @@ func _input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 
 
-## 键盘/手柄: 把焦点导航限制在目标内, 防止焦点逃到背后的 UI。
-## 注意: **不拦 ui_cancel(返回/ESC)** —— 那是全局语义, 由项目的统一返回决策点处理;
-## 遮罩在这里吞掉它, 会让"教程中按 ESC 退出"之类的功能彻底失效。
+## 焦点导航限制在目标内, 防焦点逃到背后的 UI。⚠ 不拦 ui_cancel(返回/ESC): 那是全局语义,
+## 在这里吞掉会让"教程中按 ESC 退出"之类功能彻底失效。
 func _contain_focus(event: InputEvent) -> bool:
 	var focusables := _focusables()
 	if focusables.is_empty():
 		if _is_nav(event):
 			return true
-		## 确认键: 3D 导航下会直接激活"焦点所在的可交互物"(摇杆等流程入口),
-		## 焦点不在目标上时必须一并吞掉, 否则等于绕过了目标外拦截
+		# 确认键在 3D 导航下会激活焦点所在的可交互物(摇杆等流程入口): 焦点不在目标上时必须吞掉。
 		return _is_advance(event) and not _focus_in_targets()
 	if _is_nav(event):
 		_cycle_focus(-1 if _is_back_nav(event) else 1, focusables)
@@ -560,7 +532,7 @@ func _contain_focus(event: InputEvent) -> bool:
 	return false
 
 
-## 3D 导航焦点是否落在某个目标上(是则放行确认键, 让玩家照常操作目标)
+## 是则放行确认键, 让玩家照常操作目标。
 func _focus_in_targets() -> bool:
 	var focus := InputTool.get_3d_focus()
 	if focus == null:
@@ -579,7 +551,6 @@ func _cycle_focus(step: int, focusables: Array[Control]) -> void:
 		next.grab_focus()
 
 
-## 目标自身及子级里所有可聚焦 Control
 func _focusables() -> Array[Control]:
 	var result: Array[Control] = []
 	for node in _targets:
@@ -600,7 +571,7 @@ static func _collect_focusables(node: Node, result: Array[Control]) -> void:
 func _grab_target_focus() -> void:
 	var focusables := _focusables()
 	if focusables.is_empty():
-		# 目标没有可聚焦控件(如 3D 物体): 释放残留焦点, 免得继续键激活背后被压暗的按钮
+		# 目标无可聚焦控件(如 3D 物体): 释放残留焦点, 免得确认键激活背后被压暗的按钮。
 		var owner := get_viewport().gui_get_focus_owner()
 		if owner:
 			owner.release_focus()
@@ -636,7 +607,7 @@ static func _is_back_nav(event: InputEvent) -> bool:
 	return false
 
 
-## 指针类事件的屏幕坐标; 非指针事件返回 INF
+## 非指针事件返回 INF。
 static func _pointer_position(event: InputEvent) -> Vector2:
 	if event is InputEventMouseButton:
 		return (event as InputEventMouseButton).position
@@ -649,8 +620,7 @@ static func _pointer_position(event: InputEvent) -> Vector2:
 	return Vector2.INF
 
 
-## 拖拽期间需要放行的事件: 移动(拖拽本体)、松手(收尾)、右键(取消拖拽)。
-## 左键按下不算 —— 它可能是"再点一下别的东西", 该照常按目标区域拦。
+## 拖拽期间放行: 移动、松手、右键取消。左键按下不放行 —— 可能是"再点一下别的东西"。
 static func _is_release_or_move(event: InputEvent) -> bool:
 	if event is InputEventMouseMotion or event is InputEventScreenDrag:
 		return true
@@ -673,8 +643,7 @@ func _contains(pos: Vector2) -> bool:
 # 几何
 # ------------------------------------------------------------
 
-## 外部(测试/项目代码)仍按 FocusMask.screen_rect 调用: 这里只转发.
-## 别把几何实现复制回来 —— 两份口径迟早会漂. 实现在 FocusRectTool.
+## 外部仍按 FocusMask.screen_rect 调用, 这里只转发: 实现在 FocusRectTool, 别复制回来(两份口径会漂)。
 static func screen_rect(node: Node) -> Rect2:
 	return FocusRectTool.screen_rect(node)
 
@@ -691,7 +660,7 @@ func _update_geometry() -> void:
 				continue
 			var rect := FocusRectTool.screen_rect(node)
 			if rect.size == Vector2.ZERO:
-				# 目标被裁剪/还没排版好: 退到承载它的那块面板(子视口目标), 不能一片黑
+				# 目标被裁/未排版: 退到承载它的面板(子视口目标), 不能一片黑。
 				rect = _panel_rect(node)
 			if rect.size == Vector2.ZERO:
 				continue
@@ -700,11 +669,11 @@ func _update_geometry() -> void:
 				rect = _panel_rect(node).intersection(screen)
 			if rect.size == Vector2.ZERO:
 				continue
-			# 兜底退化成"整屏"等于没定位到: 宁可当作没目标, 也别整屏压暗
+			# 退化成整屏等于没定位到: 宁可当作没目标, 也别整屏压暗。
 			if rect.size.x * rect.size.y > screen.size.x * screen.size.y * 0.9:
 				continue
 			if hit_rects.size() >= MAX_RECTS:
-				# 静默截断会表现成"少亮了一个目标", 很难查: 至少报一次
+				# 静默截断会表现成"少亮了一个目标", 很难查: 至少报一次。
 				if not _warned_overflow:
 					_warned_overflow = true
 					push_warning("FocusMask: 目标超过 %d 个, 超出的不会被点亮/描边" % MAX_RECTS)
@@ -720,11 +689,9 @@ func _update_geometry() -> void:
 	_sync_bubble()
 
 
-## 本视口尺寸；headless / 无窗口时 get_viewport_rect() 可能是 0，
-## 用项目设置里的设计分辨率兜底，否则命中区全部算不出来（UI 教程测试/服务器构建会假红）。
+## headless / 无窗口时 get_viewport_rect() 可能是 0, 用项目设计分辨率兜底, 否则命中区全算不出来。
 func _viewport_size() -> Vector2:
-	# headless/dummy DisplayServer 下 root viewport 可能是 0×0 甚至 1×1，
-	# 直接用项目设计分辨率，UI 几何/命中区才可测（否则教程类测试会假红）。
+	# dummy DisplayServer 下 root viewport 可能是 0×0 甚至 1×1, 直接用项目设计分辨率才可测。
 	if DisplayServer.get_name() == "headless":
 		return FocusRectTool._design_size()
 	var size := get_viewport_rect().size
@@ -733,7 +700,7 @@ func _viewport_size() -> Vector2:
 	return FocusRectTool._design_size()
 
 
-## 目标自己算不出矩形时, 用它所在的 SubView3D 面板(屏幕区域)兜底
+## 目标算不出矩形时用它所在的 SubView3D 面板兜底。
 func _panel_rect(node: Node) -> Rect2:
 	var promoted: Node = _promoted.get(node)
 	if promoted == null or promoted == node:
@@ -767,13 +734,13 @@ func _apply_opts(opts: Dictionary) -> void:
 # 提示气泡
 # ------------------------------------------------------------
 
-## 把对话子系统的表现层挂到自己这一层(遮罩只提供挂载点与 z)
+## 遮罩只提供挂载点与 z。
 func _bind_view() -> void:
 	var view := DialogueTool.bind(self, TIP_Z)
 
 
 
-## 把当前几何交给气泡: 锚点 = 目标包围盒(空 = 纯提示)
+## 锚点 = 目标包围盒(空 = 纯提示)。
 func _sync_bubble() -> void:
 	if not DialogueTool.is_bound():
 		return

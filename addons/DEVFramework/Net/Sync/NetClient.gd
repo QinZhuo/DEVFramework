@@ -1,19 +1,10 @@
 class_name NetClient extends RefCounted
 
-## 客户端: 本地预测 + 服务端和解 + 远端插值。
-##
-## 这是"低延迟手感"的来源, 三个机制各管一段:
-##
-##   1. **本地预测**: 自己按下移动, 立刻动, 不等服务器往返。
-##      没有它, 100ms ping 就是 100ms 的操作延迟, 动作类完全没法玩。
-##
-##   2. **服务端和解**: 服务器权威状态到达后, 如果和自己预测的不一样,
-##      就"回到服务器版本, 重放还没被确认的输入"。差值大 = 网络差/被修正, 需要平滑。
-##
-##   3. **远端插值**: 别人的位置只能等服务器, 直接跳会像瞬移。
-##      做法是渲染"略早于当前"的时刻, 在两个已知快照之间插值 —— 用延迟换平滑。
-##
-## 只预测自己: 预测别人(互相推挤/碰撞)会引入状态冲突, 4~10 人合作/对战不需要。
+## 客户端: 本地预测 + 服务端和解 + 远端插值, 三者合起来才是"低延迟手感"; 只预测自己
+## (预测别人会引入状态冲突, 4~10 人合作/对战不需要)。
+## 本地预测: 按下即动, 不等往返 —— 否则 100ms ping 就是 100ms 操作延迟。
+## 服务端和解: 权威状态到达后回到服务器版本、重放未被确认的输入; 差值大 = 网络差/被修正。
+## 远端插值: 别人的位置只能等服务器, 渲染"略早于当前"的时刻在两快照间插值, 用延迟换平滑。
 
 signal connected(player_id: int)
 signal disconnected()
@@ -41,7 +32,7 @@ var on_predict: Callable = Callable()
 ## 游戏层钩子: func(snapshot: Dictionary, tick: int) -> void  应用服务器快照(权威值)
 var on_apply_snapshot: Callable = Callable()
 ## 游戏层钩子: func(input_bits: int, tick: int) -> void  重放一个未确认输入。
-## 只推进"自己"的状态, 不要在里面产生事件或广播 —— 它可能一帧内被连着调好几次。
+## 只推进"自己"的状态, 不产生事件/不广播 —— 它可能一帧内被连着调好几次。
 var on_replay: Callable = Callable()
 ## 游戏层钩子: func(snapshot_a, tick_a, snapshot_b, tick_b, alpha: float) -> void  远端插值
 var on_interpolate: Callable = Callable()
@@ -65,20 +56,14 @@ var _ping_stamp := 0
 var _rtt_ms := -1
 var _last_ping_ms := 0.0
 ## 插值延迟(以 tick 计): 比最新快照落后多少 tick 来渲染"别人"。
-##
-## 这个值必须覆盖"下一个快照到达前的等待时间", 否则会插值到尽头后卡住。
-## 2 tick(33ms)只够局域网; 60~150ms 的常见公网延迟下, 快照到达间隔会超过 33ms,
-## 表现为远处玩家一顿一顿。
-##
-## 参考实践: 回溯距离 ≈ renderDelay + RTT + 1 tick。要让服务器回溯到你看到的位置,
-## 这两边的延迟必须是同一个数, 否则命中判定会偏。
-## 默认取 6 tick(100ms), 足够覆盖常见的 80ms 以内抖动; 延迟更高时应调大。
+## 必须覆盖"下一个快照到达前的等待时间", 否则会插到尽头后卡住: 2 tick(33ms)只够局域网,
+## 60~150ms 的公网延迟下快照到达间隔会超过它, 表现为远处玩家一顿一顿。
+## 参考实践: 回溯距离 ≈ renderDelay + RTT + 1 tick, 两边必须是同一个数, 否则命中判定会偏。
 var interp_delay_ticks := 6
 
 ## 客户端本地时钟要比服务器**领先**多少 tick。
-## 为什么必须领先: 预测的意义是"本地先模拟, 把输入提前送到服务器"。
-## 若时钟与服务端持平甚至落后, 输入总是在服务端已经过了那个 tick 之后才到,
-## 预测就退化成"纯回放", 玩家操作仍然要等一个往返 —— 低延迟就无从谈起。
+## 若持平甚至落后, 输入总在服务端已过那个 tick 之后才到, 预测就退化成"纯回放",
+## 玩家操作仍要等一个往返, 低延迟无从谈起。
 var input_lead_ticks := 4
 
 
@@ -187,11 +172,9 @@ func _send_input(tick: int, bits: int) -> void:
 	NetSnapshotCodec.put_uvarint(buf, tick)
 	buf.put_u32(bits)
 	NetSnapshotCodec.put_uvarint(buf, last_received_tick)
-	# **冗余历史输入**: 把最近几帧的输入一起带上。
-	# 实测教训: 单帧输入走不可靠通道, 丢一个包就等于那个 tick 的操作被吞掉 ——
-	# 服务端用 last_input 顶替, 玩家会感到"卡一下"。带上历史后, 只要**任意一个**
-	# 后续包到达, 中间丢掉的输入就都被补上了。
-	# 代价是每包多十几字节, 换来的是丢包率 20% 时仍能正确重放。
+	# **冗余历史输入**: 把最近几帧的输入一起带上。单帧输入走不可靠通道, 丢一个包
+	# 那个 tick 的操作就被吞掉(服务端用 last_input 顶替, 玩家感到"卡一下");
+	# 带上历史后只要任意一个后续包到达就能补齐, 代价是每包多十几字节。
 	var tail: Array = _pending_inputs.keys()
 	tail.sort()
 	var from := maxi(0, tail.size() - NetProtocol.INPUT_REDUNDANCY)
@@ -254,8 +237,7 @@ func _handle_reject(data: PackedByteArray) -> void:
 	rejected.emit(reason)
 
 
-## 处理可靠事件: 生成/销毁/业务。
-## 这些必须到达, 所以走可靠通道; 幂等处理(重复生成/重复销毁不报错)。
+## 生成/销毁/业务走可靠通道(必须到达); 幂等处理, 重复生成/重复销毁不报错。
 func _handle_events(data: PackedByteArray) -> void:
 	var events: Array = NetSnapshotCodec.decode_events(schema, data, 1)
 	for ev in events:
@@ -318,10 +300,9 @@ func _handle_snapshot(data: PackedByteArray) -> void:
 	last_received_tick = maxi(last_received_tick, tick)
 	_prune_snapshots(tick)
 
-	# 时钟纠偏: 本地应稳定领先服务端 input_lead_ticks 个 tick。
-	# 不这么做的话, 两个进程各自的帧率差异会一直累积 —— 实测几分钟后超前 348 tick,
-	# 待确认输入堆到 121 个, 表现为"预测滞后"越来越大、输入延迟越来越高。
-	# 只拿**领先目标**去比, 所以网络抖动造成的单帧落后不会被误判成漂移。
+	# 时钟纠偏: 本地应稳定领先服务端 input_lead_ticks 个 tick, 否则两个进程各自的帧率
+	# 差异会一直累积(实测几分钟后超前 348 tick, 待确认输入堆到 121 个, 预测滞后越来越大)。
+	# 只拿**领先目标**去比, 网络抖动造成的单帧落后不会被误判成漂移。
 	clock.steer_to(last_received_tick + input_lead_ticks)
 
 	if on_apply_snapshot.is_valid():
@@ -330,16 +311,10 @@ func _handle_snapshot(data: PackedByteArray) -> void:
 	_reconcile(tick)
 
 
-## 和解: 以服务器状态为准, 重放尚未确认的本地输入。
-##
-## 这是预测能"对得上"的关键一步, 不是可选项:
-## 服务器快照里的"我"是 N 个 tick 之前的状态(N = 单程延迟 + 缓冲)。如果只把权威位置
-## 盖回本地, 角色就会从"现在"跳回"N tick 之前" —— 表现成每收到一次快照就哆嗦一下。
-## 正确做法是: 先接受权威值, 再把 confirmed_tick 之后本地已经做过、但服务器还没看到的
-## 输入依次重放一遍, 把状态推回"现在"。
-##
-## on_replay 由游戏层提供: func(input_bits: int, tick: int) -> void, 只推进该 tick 的
-## 自身状态(不产生事件/不广播)。缺省时退化为"只接受权威值"(旧行为), 所以是向后兼容的。
+## 和解: 以服务器状态为准, 重放尚未确认的本地输入。这是预测能"对得上"的关键, 不是可选项:
+## 快照里的"我"是 N 个 tick 之前的状态, 只把权威位置盖回本地会从"现在"跳回"N tick 之前",
+## 表现成每收到一次快照就哆嗦一下; 正确做法是接受权威值后, 把 confirmed_tick 之后本地
+## 已做、服务器还没看到的输入依次重放一遍, 把状态推回"现在"。
 func _reconcile(server_tick: int) -> void:
 	if server_tick > confirmed_tick:
 		confirmed_tick = server_tick
@@ -355,8 +330,8 @@ func _reconcile(server_tick: int) -> void:
 		for t in pending:
 			on_replay.call(int(_pending_inputs[t]), int(t))
 
-	# 兜底: 正常情况下时钟纠偏让积压稳定在 input_lead_ticks 附近。
-	# 但若服务端长时间不回(卡顿/丢包), 输入会无限堆下去并让重放越来越慢。
+	# 兜底: 服务端长时间不回(卡顿/丢包)时输入会无限堆下去、重放越来越慢;
+	# 正常情况下时钟纠偏让积压稳定在 input_lead_ticks 附近。
 	if _pending_inputs.size() > NetProtocol.HISTORY_TICKS:
 		var keys: Array = _pending_inputs.keys()
 		keys.sort()

@@ -1,20 +1,14 @@
 @tool
-## DefTable 表格网格容器(变高行 + 行虚拟化)。
 class_name DefTableGrid
 extends Container
 
 ## 行高下限(全表唯一来源): set_row_heights 统一钳制, 偏移/渲染共用同一份 row_heights,
 const MIN_ROW_HEIGHT := 32.0
 
-## 每列宽度
 var column_widths: Array[float] = []
-## 总行数
 var total_rows: int = 0
-## 每行高度(View 预计算)
 var row_heights: Array[float] = []
-## 每行起始 Y 偏移(累加行高, 供滚动定位)
 var row_offsets: Array[float] = []
-## 每列起始 X 偏移(累加列宽)
 var column_offsets: Array[float] = []
 
 ## 列偏移: cell_pos.x 是全局列索引, 本网格从第几列开始渲染(冻结网格=0, 滚动网格=1)
@@ -48,14 +42,12 @@ func _draw_hover() -> void:
 func _get_minimum_size() -> Vector2:
 	return _cached_minimum_size
 
-## 设置列宽与总行数。
 func configure(widths: Array[float], rows_total: int) -> void:
 	column_widths = widths.duplicate()
 	total_rows = rows_total
 	_recompute_offsets()
 	queue_sort()
 
-## 传入预计算的行高, 刷新偏移与滚动范围。
 func set_row_heights(heights: Array[float]) -> void:
 	row_heights = heights.duplicate()
 	for i in row_heights.size():
@@ -95,7 +87,6 @@ func row_index_at(y: float) -> int:
 			hi = mid - 1
 	return lo
 
-## 由 Container 在布局时调用。
 func sort_children() -> void:
 	var ncols := column_widths.size()
 	if ncols == 0:

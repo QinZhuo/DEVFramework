@@ -1,7 +1,6 @@
 @tool
-## ECS 运行时查看器(EditorDebuggerPlugin) —— 游戏运行时在 Godot Debugger 面板新增 tab。
-##   · 左侧: 每系统耗时(多列: 系统/耗时ms/占比%) + 系统拓扑(执行顺序) + 自动刷新开关
-##   · 右侧: 实体查看(输入 ID → 组件折叠树, 字段带类型) + 改值(数值/向量/颜色/布尔)
+## ECS 运行时查看器(EditorDebuggerPlugin): 游戏运行时在 Debugger 面板新增 tab ——
+## 左侧系统耗时/拓扑, 右侧实体组件树与改值。
 
 class_name ECSDebuggerPlugin
 extends EditorDebuggerPlugin
@@ -41,7 +40,6 @@ func _has_capture(capture: String) -> bool:
 func _capture(message: String, data: Array, _session_id: int) -> bool:
 	if not message.begins_with(PREFIX):
 		return false
-	# 兜底: 确保 UI 已构建(session 回调未触发时)
 	if _ui == null or _sys_tree == null:
 		_build_ui()
 		if _ui != null and _session != null:
@@ -51,9 +49,8 @@ func _capture(message: String, data: Array, _session_id: int) -> bool:
 	return true
 
 
-## 加载 UI 场景(ECS 查看器布局/属性在 Inspector 可直接调整)。
+## 场景文件里的布局/属性可在 Inspector 直接调。
 func _build_ui() -> void:
-	# 每次重建(避免跨会话复用旧控件悬垂)
 	if _ui != null:
 		_ui.queue_free()
 	_ui = null
@@ -61,7 +58,7 @@ func _build_ui() -> void:
 	_entity_list = null
 	_entity_tree = null
 	_topo_label = null
-	# 历史窗口跟随 UI 重建: 跨会话残留会让 avg/max 混进上一个游戏进程的数据
+	# 历史窗口随 UI 重建: 跨会话残留会让 avg/max 混进上一个进程的数据。
 	_time_hist.clear()
 	_last_times.clear()
 
@@ -73,7 +70,6 @@ func _build_ui() -> void:
 	_topo_label = _ui.get_node("%TopoLabel")
 	_entity_edit = _ui.get_node("%EntityEdit")
 
-	# 列标题/宽度(Tree 列数在场景设, 标题代码设)
 	_sys_tree.set_column_title(0, "系统")
 	_sys_tree.set_column_title(1, "耗时")
 	_sys_tree.set_column_title(2, "占比")
@@ -87,7 +83,6 @@ func _build_ui() -> void:
 	_sys_tree.set_column_custom_minimum_width(4, 55)
 	_sys_tree.set_column_custom_minimum_width(5, 45)
 
-	# 信号连接
 	_ui.get_node("%RefreshBtn").pressed.connect(func() -> void: _request_view())
 	_ui.get_node("%ViewBtn").pressed.connect(func() -> void:
 		if _session != null:
@@ -105,7 +100,6 @@ func _request_view() -> void:
 		_session.send_message(PREFIX, ["refresh"])
 
 
-## 应用游戏推送: [payload], {systems, topology} 或 {entity, view}。
 func _apply_data(data: Array) -> void:
 	if data.is_empty() or not (data[0] is Dictionary):
 		return
@@ -121,7 +115,7 @@ func _apply_data(data: Array) -> void:
 		_fill_entity_groups(payload["groups"])
 
 
-## 系统耗时列表(含占比与历史 avg/max, 参考 Profiler)。防御: 值非数值时按 0。
+## 含占比与历史 avg/max; 值非数值时按 0 处理。
 func _update_systems() -> void:
 	if _time_hist == null:
 		_time_hist = {}
@@ -136,7 +130,6 @@ func _update_systems() -> void:
 			runs[s] = int(x.get("runs", 0))
 		else:
 			vals[s] = float(x) if (x is float or x is int) else 0.0
-	# 累计历史(最近 60 帧)
 	for s in vals:
 		var win: PerfTool.Rolling = _time_hist.get(s)
 		if win == null:
@@ -161,7 +154,7 @@ func _update_systems() -> void:
 			it.set_text(5, "%d" % runs.get(s, 0))
 
 
-## 拓扑文本(执行顺序 + 可并行标记)。防御: 空/类型异常时显示占位。
+## 空/类型异常时显示占位。
 func _update_topology(topo: Variant) -> void:
 	var txt := "拓扑(执行顺序):\n"
 	var n := 0
@@ -174,7 +167,6 @@ func _update_topology(topo: Variant) -> void:
 	_topo_label.text = txt
 
 
-## 实体按 archetype 分组显示(组=组件组合, 双击实体查看详情)。
 func _fill_entity_groups(groups: Array) -> void:
 	_entity_list.clear()
 	var root := _entity_list.create_item()
@@ -190,7 +182,6 @@ func _fill_entity_groups(groups: Array) -> void:
 			ei.set_meta("eid", int(id))
 	root.collapsed = false
 
-## 实体组件字段树(组件折叠, 字段带类型)。
 func _fill_entity_tree(entity: int, view: Dictionary) -> void:
 	_entity_tree.clear()
 	var root := _entity_tree.create_item()
@@ -209,7 +200,6 @@ func _fill_entity_tree(entity: int, view: Dictionary) -> void:
 
 
 
-## 字段值类型名(GDScript 值推断, 便于显示)。
 func _type_name(v: Variant) -> String:
 	return type_string(typeof(v))
 

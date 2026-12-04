@@ -2,25 +2,14 @@
 class_name ExportTemplateHardenTool
 extends RefCounted
 
-## 编译期密钥加固: 让密钥不再以明文形式躺在模板二进制里。
-##
-## 两步, 都是给引擎源码打补丁, 编译完立刻 git checkout 还原:
-## 1. core/core_builders.py 的 encryption_key_builder 改成写全零数组 ——
-##    SCRIPT_AES256_ENCRYPTION_KEY 传进去的明文就不会落进 .rodata,
-##    直接按字节搜那把 32 字节密钥会一无所获。
-##    (旧版 keyguard.py 只改 memcpy, 数组本身还在, 明文照样能扫出来 —— 这是它最大的漏洞)
-## 2. core/io/file_access_pack.cpp 的两处 key.resize(32); memcpy(...) 换成
-##    "分段密文 + 运行时用种子派生掩码还原", 用完立刻清零。
-##
-## 为什么两处都要改: 4.7.2 里 script_encryption_key 只有两个消费点 ——
-## open_pack 解目录(file_access_pack.cpp:344) 与 DirAccessPack::_get_file 解单文件(:572);
-## 旧版 keyguard.py 只补了第一处, 第二处仍直接 memcpy 明文数组。
-##
-## 局限(必须诚实): 这只是提高静态扫描成本, 不是不可破解 —— 密文与掩码种子都在
-## 同一个二进制里, 逆向者还原算法就能重建密钥。真正的抗破解要靠加壳/自定义加载器。
-##
-## 没有开关: 关掉等于把明文密钥写进二进制, 而这条路径本来就是"要加密才用它",
-## 不存在"不要加固"的合理场景。
+## 编译期密钥加固: 让密钥不再以明文形式躺在模板二进制里。两步都是给引擎源码打补丁, 编译完立刻
+## git checkout 还原: ① core/core_builders.py 的 encryption_key_builder 改成写全零数组, 传进去的明文
+## 不会落进 .rodata(按字节搜那把 32 字节密钥会一无所获); ② core/io/file_access_pack.cpp 的两处
+## key.resize(32); memcpy(...) 换成「分段密文 + 运行时用种子派生掩码还原」, 用完立刻清零。
+## 两处都必须改: 4.7.2 里 script_encryption_key 只有两个消费点 —— open_pack 解目录(file_access_pack.cpp:344)
+## 与 DirAccessPack::_get_file 解单文件(:572), 漏一个就留明文。
+## 局限: 这只提高静态扫描成本, 不是不可破解 —— 密文与种子在同一个二进制里, 逆向者还原算法就能重建密钥。
+## 没有开关: 关掉等于把明文密钥写进二进制, 不存在「不要加固」的合理场景。
 
 ## 被补丁的源码文件(相对源码树根)
 const BUILDER_FILE := "core/core_builders.py"
@@ -28,12 +17,9 @@ const PACK_FILE := "core/io/file_access_pack.cpp"
 
 const MARK := "[DEVFramework key hardening]"
 
-## 给源码树打补丁。返回 {ok, reason, seed, patched}
-##
-## **全有或全无**: 先把两个文件的锚点全部校验通过, 再一起写盘。
-## 早期实现是"校验通过就写 builder, 然后才去查 pack 的锚点", 一旦 pack 的锚点对不上,
-## builder 已经被改脏, 而调用方拿到的 patched 是空 —— 还原逻辑据此认为"没打过补丁",
-## 于是脏源码留在源码树里, 下一次构建要等兜底 git checkout 才恢复。
+## 给源码树打补丁, 返回 {ok, reason, seed, patched}。
+## **全有或全无**: 先把两个文件的锚点全部校验通过再一起写盘 —— 否则 builder 已经改脏而调用方拿到的
+## patched 是空, 还原逻辑据此认为没打过补丁, 脏源码就留在源码树里。
 static func apply(source_dir: String, key_hex: String) -> Dictionary:
 	var key := key_hex.strip_edges().to_lower()
 	if not ExportTemplateKeyTool.is_valid(key):
@@ -58,9 +44,8 @@ static func apply(source_dir: String, key_hex: String) -> Dictionary:
 			return {"ok": false, "reason": "源码树里已有上次未还原的加固补丁, 先 git checkout 再重试"}
 
 	# ── 校验 1) core_builders.py: 让生成的数组全零, 明文不进二进制 ──
-	# 锚点必须唯一: "with methods.generated_wrapper" 在这个文件里有 8 处(每个 builder 一个),
-	# 用它做 replace 会把别的 generated 源文件也一起毁掉(实测: AUTHORS_* 未定义, engine.cpp 编译失败)。
-	# 所以锚在 encryption_key_builder 自己的那行 buffer = bytes.fromhex(src) 上。
+	# 锚点必须唯一: 「with methods.generated_wrapper」在这个文件里有 8 处, 用它做 replace 会把别的 generated
+	# 源文件也毁掉(实测 AUTHORS_* 未定义, engine.cpp 编译失败), 所以锚在 buffer = bytes.fromhex(src) 上。
 	var anchor := "        buffer = bytes.fromhex(src)"
 	if old_builder.count(anchor) != 1:
 		return {"ok": false, "reason": "%s 里预期 1 处 %s, 实际 %d 处(引擎版本不同?)" % [BUILDER_FILE, anchor.strip_edges(), old_builder.count(anchor)]}
@@ -80,8 +65,7 @@ static func apply(source_dir: String, key_hex: String) -> Dictionary:
 	# ── 全部校验通过, 开始写 ──
 	var zero_line := "        buffer = bytes(32)  # %s 明文密钥不写入二进制, 见 file_access_pack.cpp 的运行时还原\n" % MARK
 	var new_pack := old_pack.replace(old_block, _decode_block(seed, seg))
-	# 用完立刻清零: open_and_parse 内部会把 key 拷进 FileAccessEncrypted::key
-	# (core/io/file_access_encrypted.cpp:76), 所以这里清掉局部 buffer 是安全的
+	# 用完立刻清零: open_and_parse 内部会把 key 拷进 FileAccessEncrypted::key(file_access_encrypted.cpp:76), 清局部是安全的
 	new_pack = new_pack.replace(open_line, open_line + "\n" + _wipe_block())
 
 	if FileTool.write_text(builder, old_builder.replace(anchor, zero_line + anchor)) != OK:

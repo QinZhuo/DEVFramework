@@ -10,8 +10,7 @@
 | `ButtonView` / `ButtonView3D` | 悬停/焦点反馈、`enter_tween`、`click_tip`；3D 版另有 `press_tween` / `visible_tween` / `outline_mesh` |
 | `DragView3D` | 继承 `ButtonView3D`，拖拽拾起/归位/排序；自动发现祖父级 `SlotArrayView3D` |
 | `OptionSelector` | SPINNER / TOGGLE 两种选项选择器，`option_changed(index)` |
-| `Background` | 收集子级 `Parallax2D`，统一写 `screen_offset` |
-| `ShaderProgressBar` | 把 `Range` 的 `ratio` 映射到 `[from_value, to_value]`，写目标材质的 `progress_key` |
+| `Background` / `ShaderProgressBar` | 前者收集子级 `Parallax2D` 统一写 `screen_offset`；后者把 `Range.ratio` 映射到 `[from_value, to_value]` 写进目标材质的 `progress_key` |
 
 ```gdscript
 class_name SomePanel extends UIPanel

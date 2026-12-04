@@ -1,5 +1,4 @@
 class_name ScreenshotTool
-## Reset: 进程级（sRGB LUT）
 extends RefCounted
 
 ## 统一截图工具 — 唯一的画面捕获管线。
@@ -13,16 +12,13 @@ const DEFAULT_DIR_RES := "res://.godot/mcp_screenshots"
 ## 保存目录(相对 user://, 游戏进程内使用 user:// 保证导出后也可写)
 const DEFAULT_DIR_USER := "user://mcp_screenshots"
 
-## ======= 颜色处理模式 =======
 const COLOR_AUTO := "auto"
-## 强制认定读回的是线性光值, 做 linear→sRGB 编码(旧行为)。
+## 强制认定读回的是线性光值, 做 linear→sRGB 编码。
 const COLOR_SRGB := "srgb"
 ## 强制认定读回的已是显示值, 不做任何颜色转换。
 const COLOR_RAW := "raw"
 
-## ----------------------------------------------------------------------…
 
-## 从视口纹理抓取一帧(不保存)。
 static func grab(viewport: Viewport, opts: Dictionary = {}) -> Image:
 	if viewport == null:
 		return null
@@ -53,13 +49,12 @@ static func resolve_color_mode(image: Image, opts: Dictionary = {}) -> String:
 			return COLOR_SRGB
 		if m == COLOR_RAW:
 			return COLOR_RAW
-		# 未知取值不静默回落成某个具体模式: 那会把调用方的笔误伪装成引擎判定, 出图偏色时
+	# 未知取值不静默回落: 那会把调用方的笔误伪装成引擎判定, 出图偏色时无从追查
 	if opts.has("srgb"):
 		return COLOR_SRGB if bool(opts.get("srgb", false)) else COLOR_RAW
 	# auto 在此收敛成具体模式: 8 位缓冲里已经是显示值, 再编码就是二次编码(灰白蒙层的来源)。
 	return COLOR_SRGB if is_linear_buffer(image) else COLOR_RAW
 
-## 把 Image 处理成可保存的正确颜色空间。
 static func normalize(image: Image, opts: Dictionary = {}) -> Image:
 	if image == null or image.is_empty():
 		return image
@@ -75,7 +70,6 @@ static func normalize(image: Image, opts: Dictionary = {}) -> Image:
 		image.linear_to_srgb()
 	return image
 
-## 按最大宽度等比缩放 Image(就地修改)。
 static func fit_width(image: Image, max_width: int) -> Image:
 	if image == null or max_width <= 0:
 		return image
@@ -169,10 +163,10 @@ static func list_shots(dir_res: String = DEFAULT_DIR_RES) -> PackedStringArray:
 ## sRGB 编码查找表的步数。
 const SRGB_LUT_STEPS := 1024
 
-## sRGB 编码 LUT(线性光值 → sRGB 显示值)。
+## Reset: 进程级 —— sRGB 编码 LUT(线性光值 → sRGB 显示值)。
 static var _srgb_lut: PackedFloat32Array
 
-## 线性光值 → sRGB 显示值(与 Godot 内部 Math::linear_to_srgb 同款公式)。
+## 与 Godot 内部 Math::linear_to_srgb 同款公式, 必须逐位对齐。
 static func srgb_encode(c: float) -> float:
 	if c <= 0.0031308:
 		return c * 12.92
@@ -266,7 +260,7 @@ static func _apply_geometry(image: Image, opts: Dictionary) -> Image:
 		return resize_exact(image, exact)
 	return fit_width(image, int(opts.get("max_width", DEFAULT_MAX_WIDTH)))
 
-## 读 opts 的 exact_size: 接受 Vector2i / Vector2 / [w, h](MCP 侧 JSON…
+## 读 opts 的 exact_size: 接受 Vector2i / Vector2 / [w, h](MCP 侧 JSON 会传数组)。
 static func _read_exact_size(opts: Dictionary) -> Vector2i:
 	var raw: Variant = opts.get("exact_size")
 	if raw is Vector2i:

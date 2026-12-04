@@ -3,13 +3,11 @@ extends RefCounted
 
 ## ======= 开发辅助域 =======
 ## 收录"在宿主进程里就地执行开发动作"的能力。**本文件必须导出安全**(运行时服务器也要注册它):
-##   · 本域只留 eval_code —— 唯一运行时可用的开发辅助工具;
-##   · restart_editor / check_script_freshness 依赖 EditorInterface / MCPScriptSync, 在 MCPEvalEditor。
+## 只留 eval_code(唯一运行时可用的开发辅助工具); restart_editor / check_script_freshness 依赖编辑器类, 在 MCPEvalEditor。
 const MCPResult := preload("res://addons/DEVFramework/MCP/MCPResult.gd")
 const MCPToolContract := preload("res://addons/DEVFramework/MCP/MCPToolContract.gd")
 
-## 模式标识。**本文件必须导出安全**(运行时服务器要注册 eval_code), 故不能 preload 含编辑器引用的
-## 域脚本。
+## 模式标识。本文件必须导出安全, 故不能 preload 含编辑器引用的域脚本。
 const MODE_EDITOR := "editor"
 const MODE_RUNTIME := "runtime"
 
@@ -17,9 +15,8 @@ const MODE_RUNTIME := "runtime"
 static var _eval_ctx_provider: Callable = Callable()
 
 
-## 注入 eval 运行上下文的提供器(无参 Callable, 返回见 EVAL_CTX_KEYS 的三个键)。
-## 服务器须在**编辑器与游戏两个进程分支都调一次**, 不能只依赖 register(): 漏调会让
-## 新鲜度守卫静默失效, 症状退化成"查不出问题"。
+## 注入 eval 运行上下文的提供器(无参 Callable, 返回 EVAL_CTX_KEYS 的三个键)。
+## 服务器须在**编辑器与游戏两个进程分支都调一次**, 漏调会让新鲜度守卫静默失效, 症状退化成"查不出问题"。
 static func set_eval_ctx_provider(provider: Callable) -> void:
 	_eval_ctx_provider = provider
 
@@ -41,8 +38,8 @@ const EVAL_CTX_KEYS := ["mode", "game_started_at", "logger"]
 const EVAL_CTX_DEGRADED_HINT := "后果: game_started_at 缺失使新鲜度守卫全部放行(跑旧代码也不拦); logger 缺失使运行期错误一条不捕获; mode 缺失使守卫走错判据分支。修法: 在服务器侧(编辑器与游戏两个进程分支都要)调用 MCPEval.set_eval_ctx_provider(...)。"
 
 
-## 取本次 eval 用的运行上下文: provider 现取现用, [param override] 非空时按键覆盖。
-## 域内自建物理上不存在(都是实例状态), 只能注入 —— 故漏调必须可见, 见 _degraded_warning。
+## 取本次 eval 用的运行上下文: provider 现取现用, override 非空时按键覆盖。
+## 这些值都是实例状态, 域内无法自建 —— 故漏调必须可见, 见 _degraded_warning。
 static func resolve_eval_ctx(override: Dictionary = {}) -> Dictionary:
 	var out := {
 		"mode": MODE_EDITOR if Engine.is_editor_hint() else MODE_RUNTIME,
@@ -73,9 +70,7 @@ static func resolve_eval_ctx(override: Dictionary = {}) -> Dictionary:
 	return out
 
 
-## 在宿主进程执行一段 GDScript。
-## 另注: 主文件那份 _call_eval_code 必须删干净 —— 同名会让自检按字典序切到
-## 主文件的那份。
+## 在宿主进程执行一段 GDScript。名字必须在全工程唯一: 自检按字典序取重名中的第一份。
 static func _call_eval_code(args: Dictionary, ctx: Dictionary = {}) -> Dictionary:
 	var code: String = VariantTool.get_string(args, "code")
 	if code.is_empty():
@@ -96,8 +91,7 @@ static func _call_eval_code(args: Dictionary, ctx: Dictionary = {}) -> Dictionar
 		if sync != null:
 			guard = await sync.guard_eval(mode, game_started_at, tree)
 		else:
-			# 静默放行等于闸门消失: 磁盘改了代码却仍按旧版跑时, eval 会给出看似可信的
-			# 结果。宁可放行也要留痕, 否则排查时看不到"本轮其实没校验"。
+			# 静默放行等于闸门消失(磁盘改了代码却按旧版跑, eval 会给出看似可信的结果), 故放行也要留痕。
 			push_warning("[MCP] eval_code 新鲜度守卫不可用(MCPScriptSync 编译失败), 本轮跳过磁盘/已加载一致性校验")
 	if not bool(guard.get("ok", true)):
 		# category 由守卫按失败原因判定(编辑器侧=磁盘脚本语法错, 游戏侧=跑的是旧代码)。
@@ -156,7 +150,7 @@ static func _call_eval_code(args: Dictionary, ctx: Dictionary = {}) -> Dictionar
 		# 用 err_validation(is_retryable=false) 而非裸 err + true。
 		return _attach_warning(MCPResult.err_validation(
 					"eval 执行返回: %s\n执行中捕获 %d 条运行期错误(合并后 %d 类, 前 %d 类):\n%s\n\n提示: get_node() 相对路径基于 eval 脚本实例, 找不到节点常因路径写错, 建议用绝对路径(/root/场景名/...) 或 get_tree().current_scene.get_node(...)。完整错误列表可用 %s; 重复噪音可在项目设置 dev_framework/mcp/ignored_error_patterns 配置子串忽略。" %
-			# 上面这些错误取自**本进程**的 logger 游标, 故按模式指向对应进程的日志。
+			# 这些错误取自**本进程**的 logger 游标, 故按模式指向对应进程的日志。
 			[shown, runtime_errors.size(), merged.size(), max_show, "\n".join(msgs),
 				"get_logs(process=game,kind=error)" if mode == MODE_RUNTIME else "get_logs(process=editor,kind=error)"],
 			"修正 eval 代码中的错误后重试"), warn)
@@ -165,8 +159,7 @@ static func _call_eval_code(args: Dictionary, ctx: Dictionary = {}) -> Dictionar
 
 ## ======= eval 代码预检(与主文件共用) =======
 
-## 预检 eval 代码(供"编辑器侧转发前拦截"用): 返回 "" 表示通过, 否则错误描述。
-##   (否则调用方只得到笼统的 "Parse error", 还得再去 get_logs 翻具体行)。
+## 预检 eval 代码(供"编辑器侧转发前拦截"用): 返回 "" 表示通过, 否则错误描述 —— 否则调用方只得到笼统的 "Parse error"。
 static func precheck_eval_code(code: String, logger: Object = null) -> String:
 	var prep := _prepare_eval(code, logger)
 	return "" if bool(prep.get("ok", false)) else str(prep.get("error", ""))
@@ -207,8 +200,7 @@ static func _parse_error_details(logger: Object, cursor: int) -> String:
 	return str(logger.describe_errors_since(cursor))
 
 
-## 静态扫描 eval 代码中被禁止的 API, 返回 "" 表示通过。
-## 要真隔离必须把 eval 放进独立进程, 远超 GDScript 静态扫描的能力, 属设计取舍。
+## 静态扫描用的禁用 API 表。要真隔离必须把 eval 放进独立进程, 远超 GDScript 静态扫描的能力, 属设计取舍。
 const _EVAL_FORBIDDEN := [
 	# -- 宿主进程控制 --
 	["OS.execute", "调用系统命令"],
@@ -262,23 +254,19 @@ static func _eval_forbidden_scan(code: String) -> String:
 				i += 1
 			i += 1
 			continue
-		# 跳过 '#' 注释到行尾
 		if c == '#':
 			while i < length and code[i] != '\n':
 				i += 1
 			continue
-		# 跳过 @onready/@export 等注解(不匹配代码, 但避免误认其中的单词)
 		if c == '@':
 			while i < length and (_is_eval_id_char(code[i])):
 				i += 1
 			continue
-		# 扫描一个标识符 token
 		if _is_eval_id_char(c):
 			var start := i
 			while i < length and _is_eval_id_char(code[i]):
 				i += 1
 			var token := code.substr(start, i - start)
-			# 单 token 危险类名(前缀匹配类名本身)
 			for item in _EVAL_FORBIDDEN:
 				var name: String = item[0]
 				if "." in name:
@@ -293,7 +281,6 @@ static func _eval_forbidden_scan(code: String) -> String:
 				var parts := name.split(".")
 				if token != parts[0]:
 					continue
-				# 跳过 . 与空白
 				var j := i
 				while j < length and (code[j] == ' ' or code[j] == '\t' or code[j] == '\n' or code[j] == '\r'):
 					j += 1
@@ -305,13 +292,11 @@ static func _eval_forbidden_scan(code: String) -> String:
 					if code.substr(j, k - j) == parts[1]:
 						return "代码包含被禁止的 API: %s (%s)。出于安全考虑不允许在 eval 中执行。" % [name, item[1]]
 			continue
-		# 非标识符字符: 继续
 		i += 1
 	return ""
 
 
-## 把用户 eval_code 规范成方法体缩进。
-## 与 precheck_eval_code 同源(它内部就调本函数), 保证"预检编译的代码"就是"真正跑的代码"。
+## 把用户 eval_code 规范成方法体缩进。与 precheck_eval_code 同源, 保证"预检编译的代码"就是"真正跑的代码"。
 static func indent_method_body(code: String) -> String:
 	var lines := code.split("\n")
 	var out := PackedStringArray()
@@ -341,13 +326,10 @@ static func _normalize_indent(line: String, tab_w: int) -> String:
 
 
 ## ======= eval 接缝的可观测性 =======
-## 判据: **接缝可以存在, 但漏调必须可见**。mode/game_started_at/logger 是实例状态且不可推导,
-## 没有自建选项, 只剩"让漏调看得见"这一条路。
+## 判据: **接缝可以存在, 但漏调必须可见** —— mode/game_started_at/logger 是实例状态且不可推导, 只剩"让漏调看得见"这条路。
 
 ## 把告警挂到响应上: 顶层 text 加前缀 + warnings 数组 + (有 structuredContent 时)结构化字段。
-## 协议客户端读的是 content[], 只平铺顶层等于"日志里有、用户看不见"。
-## 例外: content[0].text 承载 JSON 载荷时前面加文本会破坏解析, 该路径改在
-## structuredContent 里加 warnings 字段。
+## 协议客户端读的是 content[], 只平铺顶层等于"日志里有、用户看不见"; 例外: content[0].text 承载 JSON 载荷时改在 structuredContent 加 warnings。
 static func _attach_warning(result: Dictionary, warning: String) -> Dictionary:
 	if warning.is_empty():
 		return result
@@ -372,9 +354,7 @@ static func _attach_warning(result: Dictionary, warning: String) -> Dictionary:
 
 
 ## 组装降级告警文案: "接缝降级"与"游戏侧守卫未生效"两条合并成可辨识的告警。
-## 第二条不靠 ctx 而靠本地判据: 守卫在 baseline<=0 时直接全部放行, 这种"通过"与真通过
-## 长得一模一样 —— 只有把"这次是无基准放行"写出来, 症状才有指向根因的线索。
-## 判定留在本域: MCPScriptSync 是多个域共用的判据模块, 不该为接线问题加降级参数。
+## 后者靠本地判据: 守卫在 baseline<=0 时全部放行, 那种"通过"与真通过长得一模一样, 只有写出来才有指向根因的线索。
 static func _degraded_warning(mode: String, game_started_at: int, context: Dictionary) -> String:
 	var reasons := PackedStringArray()
 	if bool(context.get("degraded", false)):
@@ -398,30 +378,22 @@ static func _reap_later(fs: Object, inst: Node) -> void:
 		inst.queue_free()
 
 
-## ======= eval 附带错误降噪 =======
-## 忽略模式被**两条**上报路径共用(eval 的附带错误、通用 handler 的诊断附加), 拆散就会
-## 制造"明明配了却仍然冒出来"这类难查问题, 故整簇收在本域。
-## 下面的内置模式在项目设置之外始终生效。
-## Unrecognized UID + get_id_path 只在 UID 缓存未就绪/重建的那一瞬出现, 是 fs.scan() 的
-## 已知副作用: 资源本身存在(否则 reload 会报资源缺失), 紧接着的重试就会成功。功能问题
-## 已由 MCPScriptSync.resolve_scene_path 的重扫兜住, 这里只消掉噪音 —— 否则每次编辑器
-## 重启后首次启动游戏都会冒一条, 让人和 AI 都误判成"启动失败"。
+## 忽略模式被**两条**上报路径共用(eval 的附带错误、通用 handler 的诊断附加), 拆散会制造"明明配了却仍然冒出来"这类难查问题, 故整簇收在本域。
+## Unrecognized UID + get_id_path 只在 UID 缓存未就绪/重建那一瞬出现, 是 fs.scan() 的已知副作用(资源本身存在, 紧接着重试就成功);
+## 功能问题已由 MCPScriptSync.resolve_scene_path 的重扫兜住, 这里只消噪音 —— 否则每次编辑器重启后首次启动游戏都会冒一条, 被误判成启动失败。
 const BUILTIN_IGNORED_ERROR_PATTERNS := ["Unrecognized UID", "get_id_path"]
 
 
-## 取生效的忽略模式: 内置默认 + 项目设置 dev_framework/mcp/ignored_error_patterns。
-## 两条错误上报路径共用它, 规则只在一条路径生效会变成极难排查的问题。
+## 取生效的忽略模式: 内置默认 + 项目设置 dev_framework/mcp/ignored_error_patterns(两条上报路径共用)。
 static func get_ignored_error_patterns() -> Array:
 	var ignored: Array = BUILTIN_IGNORED_ERROR_PATTERNS.duplicate()
-	# 设置项可能是真数组 / PackedStringArray / JSON 数组文本 / 逗号分隔文本,
-	# as_string_array 一次覆盖这四种来源, 故不再逐形态分支。
+	# 设置项可能是真数组 / PackedStringArray / JSON 数组文本 / 逗号分隔文本, as_string_array 一次覆盖这四种来源。
 	ignored.append_array(VariantTool.as_string_array(
 		ProjectSettings.get_setting("dev_framework/mcp/ignored_error_patterns", null)))
 	return ignored
 
 
-## 判断一段诊断文本是否**全部**由被忽略的模式构成(供通用 handler 的诊断附加用)。
-## 判据是"全部"而非"含": 混进任何其他错误都必须照常上报, 否则真错误会被一并吞掉。
+## 判断一段诊断文本是否**全部**由被忽略的模式构成。判据是"全部"而非"含": 混进任何其他错误都必须照常上报, 否则真错误会被一并吞掉。
 ## 空文本返回 false —— 无内容不算"已全部过滤"。
 static func is_all_ignored(outcome: String, ignored: Array) -> bool:
 	var has_line := false
@@ -461,4 +433,3 @@ static func condense_runtime_errors(entries: Array) -> Array:
 			index[key] = merged.size()
 			merged.append({"message": msg, "file": str(e.get("file", "?")), "line": str(e.get("line", "?")), "count": 1})
 	return merged
-		# 跳过字符串字面量 ' " (含转义) 和""" 长字符串

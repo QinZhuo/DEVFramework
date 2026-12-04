@@ -14,12 +14,7 @@
 | `DivideValueDef` | `value` / `divisor` | 公式除法，除零给 ±INF |
 | `MinValueDef` / `MaxValueDef` | `a`、`b` | 取小 / 取大 |
 
-| 取值接口（定义在 `ValueDef`） | 用途 |
-|---|---|
-| `get_float(data) -> float` | 真实数值 |
-| `get_int(data) -> int` | `ceili(get_float(data))`，向上取整 |
-| `get_desc(data) -> String` | 展示 / 日志文本 |
-
+取值接口（定义在 `ValueDef`）：`get_float(data)` 真实数值、`get_int(data)` = `ceili(get_float(data))`、`get_desc(data)` 展示 / 日志文本。
 `data` 是上下文，原样透传给子节点；Value 自己不用它，靠子类（如读存档的数值）解释。
 
 ```gdscript

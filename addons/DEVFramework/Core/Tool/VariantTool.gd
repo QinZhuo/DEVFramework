@@ -1,9 +1,8 @@
 @tool
 class_name VariantTool extends RefCounted
 
-## ======= Variant 规范化(全项目唯一入口) =======
-## ## 为什么必须是单一入口(不是风格问题, 是正确性问题)
-##      注意空白串必须先 strip_edges 再判, 否则 "  " 会被当成合法字符串值传下去。
+## ======= Variant 规范化(全项目唯一入口): 是正确性问题, 不是风格问题 =======
+## 注意空白串必须先 strip_edges 再判, 否则 "  " 会被当成合法字符串值传下去。
 
 # ============================================================
 
@@ -17,15 +16,14 @@ const _PACKED_TYPES := [
 	TYPE_PACKED_STRING_ARRAY,
 ]
 
-## 明确表示"真"的字符串字面量(小写比较前先 strip_edges + to_lower)。
-## 如 DefTableView 的 bool 单元格: 它必须区分"匹配真"与"匹配假"好给出不同错误信息,
-## 而 as_bool 的二态接口表达不了这第三种情况。此时复用常量表, 不要另抄一份字面量。
+## 明确表示"真"的字符串字面量(比较前 strip_edges + to_lower)。DefTableView 的 bool 单元格需要
+## 区分"匹配真/匹配假/不是字面量"三种情况, 复用本表, 不要另抄一份字面量。
 const BOOL_TRUE_LITERALS := ["true", "1", "yes", "on"]
-## 明确表示"假"的字符串字面量。其余字符串一律回落缺省值, 不猜。
+## 其余字符串一律回落缺省值, 不猜。
 const BOOL_FALSE_LITERALS := ["false", "0", "no", "off"]
 
 
-## "未填"的统一判据(R1): null、空串、纯空白串。
+## "未填"的统一判据: null、空串、纯空白串。
 static func is_blank(v: Variant) -> bool:
 	if v == null:
 		return true
@@ -35,19 +33,19 @@ static func is_blank(v: Variant) -> bool:
 	return false
 
 
-## 是否可当作数字使用: 数字本身, 或(R4 判据下)合法的数字字符串。
+## 数字本身, 或合法数字字符串。
 static func is_number(v: Variant) -> bool:
 	if v is int or v is float:
 		return true
 	if v is String:
 		var s: String = v.strip_edges()
-		# is_valid_float 同时接受 "5" 与 "1.5", 故不需要再判 is_valid_int。
+		# is_valid_float 已覆盖整数串, 不必再判 is_valid_int。
 		return not s.is_empty() and s.is_valid_float()
 	return false
 
 # ============================================================
 
-## 转 bool。接受: bool / 非零数字 / BOOL_TRUE_LITERALS / BOOL_FALSE_LITERALS。
+## bool / 非零数字 / BOOL_TRUE_LITERALS / BOOL_FALSE_LITERALS。
 static func as_bool(v: Variant, def: bool = false) -> bool:
 	if v is bool:
 		return v
@@ -62,7 +60,7 @@ static func as_bool(v: Variant, def: bool = false) -> bool:
 	return def
 
 
-## 转 int。接受: int / float(截断) / bool(1|0) / 数字字符串(R4)。
+## int / float(截断) / bool(1|0) / 数字字符串。
 static func as_int(v: Variant, def: int = 0) -> int:
 	if v is int:
 		return v
@@ -76,7 +74,7 @@ static func as_int(v: Variant, def: int = 0) -> int:
 	return def
 
 
-## 转 float。接受: float / int / bool / 数字字符串(含 "1.5")。
+## float / int / bool / 数字字符串(含 "1.5")。
 static func as_float(v: Variant, def: float = 0.0) -> float:
 	if v is float:
 		return v
@@ -88,10 +86,8 @@ static func as_float(v: Variant, def: float = 0.0) -> float:
 	return def
 
 
-## 转 String。
-##   - null 返回 def, **不会**变成字面量 "null"(见类注释第 2 条坑)。
-##   - Resource 返回 resource_path、Node 返回节点路径, 而不是 "[Resource:1234]"。
-##     错误信息里前者能直接定位文件, 后者不能 —— 报错的可诊断性值得这两行。
+## null 返回 def(不会变成字面量 "null"); Resource 返回 resource_path、Node 返回节点路径,
+## 而不是 "[Resource:1234]" —— 报错的可诊断性值得这两行。
 static func as_string(v: Variant, def: String = "") -> String:
 	if v is String:
 		return v
@@ -104,7 +100,7 @@ static func as_string(v: Variant, def: String = "") -> String:
 	return str(v)
 
 
-## 转 Array。接受: Array 原样返回 / 各种 Packed*Array 转普通 Array / 其余回落空数组。
+## Array 原样 / Packed*Array 转普通 Array / 其余回落空数组。
 static func as_array(v: Variant) -> Array:
 	if v is Array:
 		return v
@@ -113,21 +109,20 @@ static func as_array(v: Variant) -> Array:
 	return []
 
 
-## 转 Dictionary。非 Dictionary(含 null)一律回落空字典, 理由同 as_array。
+## 非 Dictionary(含 null)回落空字典。
 static func as_dict(v: Variant) -> Dictionary:
 	return v if v is Dictionary else {}
 
 
-## 转 Array[String]。比 as_array 多做一步**元素级**规范化, 因此多接受两种来源:
-##   - Array / PackedStringArray: 逐元素 as_string(非字符串元素如 3 变 "3")
-##   - String: 先当 JSON 数组还原, 失败再按逗号分隔(R1 会先剥掉首尾空白)
+## 比 as_array 多做元素级规范化: Array/PackedStringArray 逐元素 as_string; String 先当 JSON
+## 数组还原, 失败再按逗号分隔。
 static func as_string_array(v: Variant) -> Array[String]:
 	var out: Array[String] = []
 	if v is String:
 		var s: String = v.strip_edges()
 		if s.is_empty():
 			return out
-		# 只在文本形如 JSON 时才尝试解析。否则每个普通逗号分隔串都会让引擎打一条
+		# 只在文本形如 JSON 时才尝试解析, 否则逗号分隔串也会让引擎打一条解析错误。
 		if s.begins_with("[") or s.begins_with("{"):
 			var parsed: Variant = parse_json(s)
 			if parsed is Array:
@@ -143,8 +138,7 @@ static func as_string_array(v: Variant) -> Array[String]:
 
 # ============================================================
 
-## 键缺失**或**值为 null 都返回 def —— 这是 R1 在取键场景的直接推论:
-## 客户端表达"未填"的两种方式(省略键 / 传 null)必须得到同一个结果, 否则
+## 键缺失**或**值为 null 都返回 def: 客户端表达"未填"的两种方式必须得到同一结果, 否则调用方要判两次。
 static func get_bool(src: Dictionary, key: String, def: bool = false) -> bool:
 	return as_bool(src.get(key, def), def)
 
@@ -174,7 +168,7 @@ static func get_string_array(src: Dictionary, key: String) -> Array[String]:
 
 # ============================================================
 
-## JSON 文本 → Variant。非法文本返回 null, **不抛错**。
+## 非法文本返回 null, **不抛错**。
 static func parse_json(text: Variant) -> Variant:
 	if not text is String:
 		return null
@@ -184,7 +178,6 @@ static func parse_json(text: Variant) -> Variant:
 	return JSON.parse_string(s)
 
 
-## Variant → JSON 可安全序列化的形式。
 static func jsonable(v: Variant) -> Variant:
 	if v is Resource:
 		return {"__res": (v as Resource).resource_path}
@@ -201,7 +194,7 @@ static func jsonable(v: Variant) -> Variant:
 	return v
 
 
-## 纯文本 → 尽量推断出最贴切的类型。非字符串原样返回。
+## 非字符串原样返回。
 static func infer(v: Variant) -> Variant:
 	if not v is String:
 		return v
@@ -217,7 +210,6 @@ static func infer(v: Variant) -> Variant:
 	if low == "false":
 		return false
 
-	# 无逗号: 只能是标量。
 	if not s.contains(","):
 		if s.is_valid_int():
 			return s.to_int()
@@ -246,7 +238,7 @@ static func infer(v: Variant) -> Variant:
 	return v
 
 
-## 把值对齐到目标类型(已知目标类型时用这个, 未知时用 infer)。
+## 已知目标类型时用这个, 未知时用 infer。
 static func coerce(v: Variant, target_type: int) -> Variant:
 	if v == null:
 		return null
@@ -259,7 +251,6 @@ static func coerce(v: Variant, target_type: int) -> Variant:
 			return as_bool(v)
 		TYPE_STRING:
 			return as_string(v)
-	# 已经是目标类型, 或不是能解析的文本, 都原样返回。
 	if typeof(v) == target_type or not v is String:
 		return v
 	var nums := _components(v as String)
@@ -296,7 +287,7 @@ static func coerce(v: Variant, target_type: int) -> Variant:
 	return v
 
 
-## 把 "x, y, z" 形式的文本拆成数字分量。任何一项非法(或为空)即返回空数组。
+## 任何一项非法(或为空)即返回空数组。
 static func _components(s: String) -> Array[float]:
 	var body := s.replace("(", "").replace(")", "").replace("[", "").replace("]", "")
 	var out: Array[float] = []

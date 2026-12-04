@@ -1,9 +1,9 @@
 class_name ECSScheduler
 extends RefCounted
 
-## 系统调度器：注册表 + 拓扑排序 + 频率节流 + 串行/并行执行 + 耗时统计。
+## 系统调度器: 注册表 + 拓扑排序 + 频率节流 + 串行/并行执行 + 耗时统计。
 
-## 暂停前的 enabled 快照(system -> bool); 空 = 未暂停。
+## 暂停前的 enabled 快照; 空 = 未暂停。
 var _paused_states := {}
 
 var world: ECSWorld
@@ -33,8 +33,8 @@ var _access_target_active := false
 var _system_access_declared := {}         # ECSSystem -> {compName:true} 声明的读写组件
 var _access_mutex := Mutex.new()
 var _last_groups: Array = []              # 上一次 tick 的分批结果(系统名), 供回归测试断言
-## 空块治理: 每 N 帧尝试压缩一次(无空块时是 O(块数) 的廉价检查)。0 = 关闭。
-## 频繁 add/remove 组件的玩法(状态机/buff)最容易积累空块, 它们会让聚合与遍历每帧空转。
+## 空块治理: 每 N 帧尝试压缩一次(无空块时是 O(块数) 的廉价检查), 0 = 关闭。
+## 频繁 add/remove 组件的玩法(状态机/buff)最容易积空块, 会让聚合与遍历每帧空转。
 const COMPACT_EVERY_TICKS := 600
 var _tick_count := 0
 var _last_compacted := 0
@@ -56,7 +56,6 @@ func register(system: ECSSystem, priority = null, before: Array = [], after: Arr
 	if system == null or _system_index.has(system):
 		return
 	var prio := system.priority if priority == null else int(priority)
-	# 系统内所需的组件必须在注册前已注册
 	for comp in system.required_components():
 		world.register_component(comp)
 	_system_index[system] = _systems.size()
@@ -64,7 +63,7 @@ func register(system: ECSSystem, priority = null, before: Array = [], after: Arr
 	_system_priorities.append(prio)
 	_system_before.append(before)
 	_system_after.append(after)
-	# 预解析声明组件(静态, 供并行冲突检测)
+	# 预解析声明组件: 供并行冲突检测。
 	var declared := {}
 	for c in system.read_components():
 		var cn := world.resolve_component_name(c)
@@ -76,9 +75,7 @@ func register(system: ECSSystem, priority = null, before: Array = [], after: Arr
 			declared[cn] = true
 	_system_access_declared[system] = declared
 	_dirty_schedule = true
-	# 系统初始化钩子(需要世界引用的实现在此保存)
 	system._on_registered(world)
-	# 日志: 系统名 + 优先级 + 使用组件
 	var used := PackedStringArray()
 	for c in system.required_components():
 		if c != null:
@@ -95,7 +92,7 @@ func remove(system: ECSSystem) -> void:
 	_system_before.remove_at(i)
 	_system_after.remove_at(i)
 	_system_index.erase(system)
-	# 被删位置之后的元素整体前移一位, 增量重建其下标
+	# 后续元素整体前移, 增量重建下标。
 	for k in range(i, _systems.size()):
 		_system_index[_systems[k]] = k
 	_system_access_declared.erase(system)
@@ -104,12 +101,12 @@ func remove(system: ECSSystem) -> void:
 	_dirty_schedule = true
 
 
-## 已注册系统(副本, 供宿主只读遍历; 不要在遍历中注册/移除)。
+## 副本, 供只读遍历; 不要在遍历中注册/移除。
 func get_systems() -> Array[ECSSystem]:
 	return _systems.duplicate()
 
 
-## 某系统的注册优先级(0 = 未注册)。
+## 0 = 未注册。
 func get_priority(system: ECSSystem) -> int:
 	var i: int = _system_index.get(system, -1)
 	return _system_priorities[i] if i >= 0 else 0
@@ -134,12 +131,11 @@ func set_paused(paused: bool) -> void:
 
 # ============================================================
 
-## 驱动一帧：排序 → 频率判定 → 串行或并行执行 → 并入访问记录。
 func tick(delta: float) -> void:
 	world.begin_frame_stats()   # 逐实体读写守卫的帧计数
 	_maybe_compact()
 	_resort()
-	# 频率调度: 主线程先对每个系统做 interval/rate/fixed_step 判断, 标记本帧是否运行
+	# 频率调度在主线程先做: 标记本帧哪些系统运行。
 	for system in _sorted:
 		system._schedule(delta)
 	var parallel_now := _should_parallel()
@@ -159,7 +155,7 @@ func tick(delta: float) -> void:
 	_preheated = true
 
 
-## 记录"当前任务"对某组件的访问(供下一帧冲突检测)。竞态只影响可并行度, 不影响正确性。
+## 供下一帧冲突检测; 竞态只影响可并行度, 不影响正确性。
 func record_access(comp: StringName) -> void:
 	if not _tracking or comp == &"":
 		return
@@ -169,12 +165,10 @@ func record_access(comp: StringName) -> void:
 	_access_mutex.unlock()
 
 
-## 是否正在使用并行执行(调试/UI 用)。
 func is_parallel_active() -> bool:
 	return _parallel_batch_active
 
 
-## 并行统计(调试/UI 用)。
 func debug_parallel_stats() -> Dictionary:
 	return {
 		"parallel_enabled": parallel_enabled,
@@ -185,7 +179,6 @@ func debug_parallel_stats() -> Dictionary:
 
 # ============================================================
 
-## 各系统本帧耗时(ms), 键为系统名。
 func get_system_times() -> Dictionary:
 	var out := {}
 	_times_lock.lock()
@@ -195,7 +188,7 @@ func get_system_times() -> Dictionary:
 	return out
 
 
-## 各系统耗时与累计运行次数 {名字: {ms, runs}}(查看器表格用)。
+## {名字: {ms, runs}}(查看器表格用)。
 func get_system_stats() -> Dictionary:
 	var out := {}
 	_times_lock.lock()
@@ -205,7 +198,6 @@ func get_system_stats() -> Dictionary:
 	return out
 
 
-## 当前执行顺序 + 是否可并行。
 func get_topology() -> Dictionary:
 	var order := []
 	for s in _sorted:
@@ -215,7 +207,7 @@ func get_topology() -> Dictionary:
 
 # ============================================================
 
-## 依赖图拓扑排序: 满足 before/after 约束, 同层按优先级降序。依赖环时优先保留高优先级者。
+## 满足 before/after 约束, 同层按优先级降序; 依赖环时优先保留高优先级者。
 func _resort() -> void:
 	if not _dirty_schedule:
 		return
@@ -225,7 +217,6 @@ func _resort() -> void:
 	if _systems.is_empty():
 		return
 
-	# 1) 建立 "系统 -> 其前置集合(必须先于它执行)" 映射
 	var n := _systems.size()
 	var prerequisites: Array = []
 	prerequisites.resize(n)
@@ -249,12 +240,10 @@ func _resort() -> void:
 		for other in _system_after[i]:
 			if other is ECSSystem and _system_index.has(other):
 				pre.append(other)
-		# before[b] = x 表示 x 必须在 b 之前 => 对 x 而言 b 是其 after
 		for j in n:
 			if _system_before[j].has(_systems[i]):
 				pre.append(_systems[j])
-		# 自动推断: 若该系统的 after/before 声明为空, 则按读写组件推断
-		# 规则: 写某组件的系统, 必须在"读或写同一组件"的系统之前
+		# 未声明 after/before 时按读写组件推断: 写某组件的系统必须先于读写它的系统。
 		if _system_after[i].is_empty() and _system_before[i].is_empty():
 			for j in n:
 				if j == i:
@@ -268,7 +257,6 @@ func _resort() -> void:
 					pre.append(_systems[j])
 		prerequisites[i] = pre
 
-	# 2) Kahn 拓扑排序(每次取"前置全满足且优先级最高"者)
 	var done := {}
 	var result: Array = []
 	while result.size() < n:
@@ -286,7 +274,7 @@ func _resort() -> void:
 			if best == -1 or _system_priorities[i] > _system_priorities[best]:
 				best = i
 		if best == -1:
-			# 依赖环: 取剩余中优先级最高者强制执行, 破坏环
+			# 依赖环: 取优先级最高者强制执行以破环。
 			for i in n:
 				if done.has(i):
 					continue
@@ -302,21 +290,20 @@ func _resort() -> void:
 		_sorted_index[s] = k
 
 
-## 是否进入并行执行: 开关打开 + 已过首帧串行预热(采集访问记录)。
+## 需开关打开 + 已过首帧串行预热。
 func _should_parallel() -> bool:
 	if not parallel_enabled:
 		return false
 	return _preheated
 
 
-## 帧末把本帧访问并入累积集(供下一帧分批)。
 func _finalize_access() -> void:
 	for s in _pending_access:
 		_access_sets[s] = _pending_access[s]
 	_pending_access.clear()
 
 
-## 开启某系统的访问记录任务(锁内切换目标集, 与 record_access 的锁内读写互斥)。
+## 锁内切换目标集(与 record_access 的锁内读写互斥)。
 func _begin_access(system: ECSSystem) -> void:
 	_access_mutex.lock()
 	if not _pending_access.has(system):
@@ -333,14 +320,14 @@ func _end_access() -> void:
 	_access_mutex.unlock()
 
 
-## 串行执行单个系统。用本帧调度后的 _frame_delta 作为 delta。
+## 用本帧调度后的 _frame_delta 作为 delta。
 func _run_system(system: ECSSystem) -> void:
 	var delta: float = system._frame_delta
 	if delta < 0.0:
 		return
 	var t0 := Time.get_ticks_usec()
 	var ctx := ECSSystemContext.new(world)
-	# 系统上下文: 让 ECSWorld 能把"逐实体 get/set_field"的误用归到具体系统(见 ENTITY_CALL_WARN)
+	# 上下文让 ECSWorld 把逐实体读写的误用归到具体系统(见 ENTITY_CALL_WARN)。
 	world.begin_system(system.get_system_name())
 	if not _tracking:
 		system._run(ctx, delta)
@@ -356,7 +343,6 @@ func _run_system(system: ECSSystem) -> void:
 	_record_time(system, t0)
 
 
-## 并行 worker 入口(在线程中执行系统)。
 func _parallel_worker(system: ECSSystem) -> void:
 	var delta: float = system._frame_delta
 	if delta < 0.0:
@@ -372,7 +358,7 @@ func _parallel_worker(system: ECSSystem) -> void:
 	_record_time(system, t0)
 
 
-## 记录系统本帧耗时(ms), 线程安全(并行 worker 也调用)。
+## 线程安全(并行 worker 也调用)。
 func _record_time(system: ECSSystem, t0: int) -> void:
 	_times_lock.lock()
 	_times[system] = (Time.get_ticks_usec() - t0) / 1000.0
@@ -380,12 +366,10 @@ func _record_time(system: ECSSystem, t0: int) -> void:
 	_times_lock.unlock()
 
 
-## 系统 a(索引)是否依赖 b(索引): b 必须先于 a 执行。
 func _system_depends(a: int, b: int) -> bool:
 	return _system_after[a].has(_systems[b]) or _system_before[b].has(_systems[a])
 
 
-## 系统访问集合与批内已占用组件是否有交集。
 func _sig_conflicts(acc: Dictionary, declared: Dictionary, cur_comps: Dictionary) -> bool:
 	for c in acc:
 		if cur_comps.has(c):
@@ -396,7 +380,6 @@ func _sig_conflicts(acc: Dictionary, declared: Dictionary, cur_comps: Dictionary
 	return false
 
 
-## 输出 cur(合成一批) 与 barrier(各自单批), 按每组首系统在拓扑序中的位置排序。
 func _flush_parallel(groups: Array, cur: Array, barrier: Array) -> void:
 	if cur.is_empty() and barrier.is_empty():
 		return
@@ -410,7 +393,7 @@ func _flush_parallel(groups: Array, cur: Array, barrier: Array) -> void:
 		groups.append(blk)
 
 
-## 基于上一帧访问记录 + 声明组件, 把系统分批(批内无交集、无依赖; 批间保持拓扑顺序)。
+## 批内无交集无依赖, 批间保持拓扑顺序。
 func _build_parallel_groups() -> Array:
 	var groups := []
 	var cur: Array = []
@@ -452,7 +435,6 @@ func _build_parallel_groups() -> Array:
 	return groups
 
 
-## 并行 tick: 按组串行、组内并行执行全部系统。
 func _parallel_tick(_delta: float) -> void:
 	_pending_access.clear()
 	var groups: Array = _build_parallel_groups()
@@ -462,8 +444,8 @@ func _parallel_tick(_delta: float) -> void:
 		_run_group(group, max_par)
 
 
-## 并行正确性没法用"跑一遍看结果"验证(线程交错不可断言), 只能断言分批结构:
-## 读写同一组件的系统必须落在不同组。这里把上一次 tick 的分组按系统名留档。
+## 并行正确性只能断言分批结构(线程交错不可断言): 读写同一组件的系统必须落在不同组。
+## 这里把上一次 tick 的分组按系统名留档, 供回归断言。
 func _record_groups(groups: Array) -> void:
 	_last_groups.clear()
 	for g in groups:
@@ -473,17 +455,16 @@ func _record_groups(groups: Array) -> void:
 		_last_groups.append(names)
 
 
-## 上一次 tick 的并行分批结果: Array[Array[String]](组内并行, 组间串行)。
+## Array[Array[String]]: 组内并行, 组间串行。
 func debug_parallel_groups() -> Array:
 	return _last_groups.duplicate(true)
 
 
-## 上一次自动压缩移除的空块数(调试/回归用)。
 func debug_last_compacted() -> int:
 	return _last_compacted
 
 
-## 空块治理: 每 COMPACT_EVERY_TICKS 帧尝试一次。没有空块时 archetype_count 不变, 直接返回。
+## 每 COMPACT_EVERY_TICKS 帧尝试一次; 没有空块时 archetype_count 不变, 直接返回。
 func _maybe_compact() -> void:
 	if world == null or COMPACT_EVERY_TICKS <= 0:
 		return
@@ -493,7 +474,7 @@ func _maybe_compact() -> void:
 	_last_compacted = world.compact_archetypes()
 
 
-## 执行一组系统。不可并行系统(如访问场景树)必须主线程串行。
+## 不可并行的系统(访问场景树)必须主线程串行。
 func _run_group(group: Array, max_par: int) -> void:
 	if group.size() == 1 and not group[0].can_run_parallel():
 		_run_system(group[0])
@@ -505,7 +486,7 @@ func _run_group(group: Array, max_par: int) -> void:
 		start = end
 
 
-## 并行执行一批系统: 交给 C++ 持久 worker 池(免每帧临时建线程)。
+## 交给 C++ 持久 worker 池(免每帧临时建线程)。
 func _run_parallel_slice(slice: Array) -> void:
 	var tasks := []
 	for s in slice:
@@ -513,7 +494,7 @@ func _run_parallel_slice(slice: Array) -> void:
 	world.native().run_systems_parallel(tasks)
 
 
-## 有效并行线程数(单个并行批最多并行多少个系统)。0=自动。
+## 0=自动。
 func _effective_threads() -> int:
 	var n := parallel_threads
 	if n <= 0:

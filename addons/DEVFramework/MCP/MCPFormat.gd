@@ -141,8 +141,7 @@ static func follow_up(tool_name: String, result: Dictionary) -> Dictionary:
 	return {}
 
 
-## 列式编码: 重复的键名只写一次, 行只写值。
-## [{"file":"a.gd","line":3}, ...] 这类结果里键名是纯开销, 改成 columns + rows 通常省 40-60% 字符。
+## 列式编码: 重复的键名只写一次, 行只写值 —— [{"file":"a.gd","line":3}, ...] 这类结果里键名是纯开销, 通常省 40-60% 字符。
 static func to_table(items: Array, columns: Array = []) -> Dictionary:
 	if items.is_empty():
 		return {"columns": [], "rows": []}

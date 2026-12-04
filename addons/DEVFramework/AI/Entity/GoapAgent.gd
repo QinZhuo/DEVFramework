@@ -10,12 +10,12 @@ class_name GoapAgent extends Node
 @export var replan_after_action: bool = true
 ## 行动失败后重新规划的最小冷却时间（秒）。
 @export_range(0.0, 5.0, 0.05) var failure_replan_delay: float = 0.5
-## 连续失败退避倍数：第 n 次失败冷却 = failure_replan_delay * factor^(n-1)（封顶见…
+## 连续失败退避倍数: 第 n 次失败冷却 = failure_replan_delay * factor^(n-1)(封顶见 failure_backoff_max)。
 @export_range(1.0, 4.0, 0.1) var failure_backoff_factor: float = 1.5
 ## 退避冷却封顶（秒）
 @export_range(0.1, 10.0, 0.1) var failure_backoff_max: float = 3.0
 @export var debug_enabled: bool = false
-## 定时重规划(兼容开关)。
+## 到点必重规划(不依赖事件), 与 auto_plan 的事件驱动互补。
 @export var periodic_replan: bool = false
 ## 复用跨 agent 的计划缓存(同状态+同目标+同行动集直接命中)。
 @export var use_plan_cache: bool = true
@@ -71,7 +71,7 @@ func tick(delta: float) -> void:
 	# replan_interval 在这里是**限流**: 事件很密时也别每帧重规划
 	if _replan_timer < replan_interval:
 		return
-	# 失败冷却中：即使 dirty 也不立即重规划，避免死循环刷爆 CPU
+	# 冷却期内即使 dirty 也不规划(理由见 replan())
 	if _in_failure_cooldown():
 		return
 	_replan_timer = 0.0
@@ -93,7 +93,6 @@ func mark_dirty() -> void:
 
 ## —— 规划 ——
 
-## 立即重新规划并（若有方案）开始执行
 func replan() -> void:
 	if paused:
 		return
@@ -126,7 +125,7 @@ func _try_plan() -> Array:
 		if goal.is_active(self) and is_goal_active(goal):
 			candidates.append(goal)
 	sort_goals(candidates)
-	# 行动集内容签名只算一次(内容变了才重算): 否则每次规划都要把整个 actions 转字符串,
+	# 行动集内容签名只算一次: 否则每次规划都要把整个 actions 转字符串, 代价随行动数线性涨
 	if _actions_sig == "":
 		_actions_sig = GoapPlanner.actions_signature(actions)
 	for goal in candidates:
@@ -185,7 +184,6 @@ func _enter_failure_cooldown() -> void:
 	var delay := minf(failure_replan_delay * pow(failure_backoff_factor, _fail_streak - 1.0), failure_backoff_max)
 	_last_fail_time = Time.get_ticks_msec() / 1000.0 + delay
 
-## 当前是否处于失败冷却期
 func _in_failure_cooldown() -> bool:
 	if _fail_streak <= 0:
 		return false

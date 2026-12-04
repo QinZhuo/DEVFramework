@@ -1,27 +1,26 @@
 class_name TestRunner extends RefCounted
 
-## 轻量测试运行器(基建): 扫描项目 Scripts/Test/ 目录下所有用例类, 自动发现 test_ 开头方法执行。
+## 扫描 TESTS_DIR 下的 TestCase, 执行 test_ 开头的方法
 
 const TESTS_DIR := "res://Scripts/Test/"
 ## 编辑器新鲜度策略：strict=拒绝 / warn=继续但写进结果 / off=不检查。
 const FRESHNESS_SETTING := "dev_framework/test/freshness"
 static var _freshness_override := ""
-## 用 preload 而不是全局类名：新增的全局类在编辑器脚本缓存里要重启才可见，
+## 用 preload 而非全局类名: 新增的全局类在编辑器脚本缓存里要重启才可见
 const FreshnessTool := preload("res://addons/DEVFramework/Core/Tool/ScriptFreshnessTool.gd")
 const EpochTool := preload("res://addons/DEVFramework/Core/Tool/ScriptEpochTool.gd")
-## 报告目录/保留策略与子进程共用一份实现(user://mcp_test_runs/<pid>_<mode>/)。
+## 报告目录/保留策略与子进程共用(user://mcp_test_runs/<pid>_<mode>/)
 const TestProcessTool := preload("res://addons/DEVFramework/Test/TestProcess.gd")
-## 内联源码长度上限(字符)。
+## 内联源码长度上限(字符)
 const MAX_INLINE_LEN := 8192
-## 单次 run_all 的**硬超时**(秒): 到点不再启动新用例, 余下的记为"未执行"并中止本轮。
-## 与 JobTool 的上限**解耦**: 这里回答"这一轮最多跑多久", JobTool 回答"job 多久没动静算挂死"。
-## 曾经两者复用同一个 10 分钟常量 —— 一次 12 分钟的全量永远跑不完, 还会被当成用例失败。
+## 单次 run_all 的硬超时(秒): 到点不再启动新用例, 余下记"未执行"并中止本轮。
+## 与 JobTool 的上限解耦: 这里答"这一轮最多跑多久", JobTool 答"job 多久没动静算挂死"。
 const HARD_TIMEOUT_SETTING := "dev_framework/test/hard_timeout_sec"
 const DEFAULT_HARD_TIMEOUT_SEC := 1800
-## 设置 <=0 时退化为这个值(24 小时): 免得 deadline 落在过去, 一开跑就判中止。
+## 设置 <=0 时退化为它(24 小时): 免得 deadline 落在过去, 一开跑就判中止。
 const NO_LIMIT_MS := 86400000
 ## 选择器里的慢用例开关: fast(默认)=只跑快用例 / slow=只跑慢用例 / all=全跑。
-## 别把 all 想成"快用例" —— all 就是字面意义的全部; 只要快用例请用 fast 或不传。
+## 别把 all 想成"快用例" —— all 就是字面意义的全部。
 const SELECTOR_FAST := "fast"
 const SELECTOR_SLOW := "slow"
 const SELECTOR_ALL := "all"
@@ -34,27 +33,26 @@ static func hard_timeout_ms() -> int:
 const MODE_EDITOR := "editor"
 ## 游戏进程: 只跑需要游戏进程的用例
 const MODE_GAME := "game"
-## 编辑器段 + 游戏段合并后的标签(仅 MCP process=both 合并时使用, 不作为 run_all 的入参)
+## 合并标签: 仅 MCP process=both 合并时使用, 不作为 run_all 的入参
 const MODE_BOTH := "both"
 
-## 长用例心跳间隔(毫秒): 单个方法可能跑几十秒到几分钟, 只打一行"开始"会让人分不清
+## 心跳间隔: 单个方法可能跑几十秒到几分钟, 只打一行"开始"分不清在跑还是卡住
 const HEARTBEAT_MS := 15000
 
-## 防重入: 同一进程内不允许两轮 run_all 并发 —— 用例会改共享单例/存档/时间倍率,
+## 防重入: 用例会改共享单例/存档/时间倍率, 两轮并发会互相污染
 static var _running_mode := ""
-## 本进程已跑过几轮: 首轮是冷缓存(脚本/资源首次加载, 实测能慢一倍),
+## 首轮吃冷缓存(脚本/资源首次加载, 实测能慢一倍), 基线要跳过它
 static var _runs_this_process := 0
 
-## [param script] 二选一(靠内容自动判别, 不新增参数):
 static func run_all(script := "", mode := MODE_EDITOR, logger: Object = null) -> Dictionary:
-	# 闸门放在唯一入口: 两个宿主(编辑器 MCP / 游戏进程 MCP / headless)共用同一道。
+	# 闸门放在唯一入口: 编辑器 MCP / 游戏进程 MCP / headless 共用同一道。
 	if _running_mode != "":
 		return _error_result("已有测试在运行(%s), 本轮拒绝执行: 并发的两轮测试会互相污染共享状态(单例/存档/时间倍率)。等它跑完再来。"
 			% _mode_label(_running_mode), script, mode)
 	_running_mode = mode
 	var result := await _run_all(script, mode, logger)
 	_running_mode = ""
-	# 原地跑(游戏进程 / in_process)以前什么都不留: job 一旦超时, 结果就只剩日志。
+	# 必须落盘: job 一旦超时, 原地跑(游戏进程 / in_process)的结果就只剩日志。
 	var path := persist_report(result, mode)
 	if path != "":
 		result["report_path"] = path
@@ -76,10 +74,9 @@ static func _run_all(script: String, mode: String, logger: Object) -> Dictionary
 	var deadline := started_at + limit_ms
 	_runs_this_process += 1
 	var acc := _new_acc()
-	# 编辑器与游戏进程都不会自动换掉已加载脚本：先确认"磁盘 == 已加载"，否则本轮结果不可信。
-	# 游戏进程那侧尤其隐蔽：`GDScript.reload()` 对**已实例化**的脚本返回 OK 却不换源码（实测
-	# source_code 长度仍是旧值），于是改了测试脚本再重跑，跑的其实是旧代码 —— 表现成"改了没用"
-	# "探针没有输出"，比直接报错难查得多。
+	# 先确认"磁盘 == 已加载", 否则本轮结果不可信。游戏进程那侧尤其隐蔽:
+	# GDScript.reload() 对已实例化的脚本返回 OK 却不换源码(source_code 仍是旧值),
+	# 于是改了测试脚本重跑, 跑的其实是旧代码 —— 表现成"改了没用", 比报错难查得多。
 	if mode == MODE_EDITOR or mode == MODE_GAME:
 		var stale: Array = FreshnessTool.stale_cached_scripts()
 		var policy := freshness_mode()
@@ -90,7 +87,7 @@ static func _run_all(script: String, mode: String, logger: Object) -> Dictionary
 		if not stale.is_empty() and policy == "warn":
 			acc["freshness_warnings"] = stale.duplicate()
 	if mode == MODE_EDITOR:
-		# 只在代次变化时清项目静态缓存；项目通过 ScriptEpochTool.register_cache 注册。
+		# 只在代次变化时清项目静态缓存(ScriptEpochTool.register_cache 注册的那些)
 		EpochTool.begin_run("test_run")
 	if is_inline_source(script):
 		return await _run_inline(script, mode, logger, deadline)
@@ -104,7 +101,7 @@ static func _run_all(script: String, mode: String, logger: Object) -> Dictionary
 	case_paths.sort()
 
 	if selector != "":
-		## 逗号分隔可多选(如 "cross,test_replay_matches"): 复现跨用例污染时按需组合, 不必全量
+		## 逗号分隔可多选(如 "cross,replay"): 复现跨用例污染时按需组合, 不必全量
 		var keys := selector.split(",", false)
 		var matched: Array = []
 		for p in case_paths:
@@ -131,13 +128,12 @@ static func _run_all(script: String, mode: String, logger: Object) -> Dictionary
 		await _run_one_case(item, acc, deadline, planned, logger)
 		if bool(acc.get("aborted", false)):
 			break
-	# 文件级收尾：本脚本所有用例跑完了，让共享夹具（惰性单例挂着的整个世界之类）
-	# 自己释放。用例实例是逐条新建的，`cleanup()` 抓不到这个时刻；
-	# 不在这里清，残留节点会污染同一进程里后续文件的用例。
+	# 文件级收尾: 共享夹具(惰性单例挂着的整个世界之类)要在这里释放。用例实例是逐条新建的,
+	# cleanup() 抓不到这个时刻; 不在这里清, 残留节点会污染同一进程里后续文件的用例。
 	await _run_cleanup_file(plan, deadline)
 	var elapsed := Time.get_ticks_msec() - started_at
 	PerfTool.flush_history()
-	# 硬超时中止: 记成"未执行"而不是失败 —— 这些方法根本没跑过, 判失败等于把"没测"报成"测坏了"。
+	# 硬超时记"未执行"而非失败: 这些方法根本没跑过, 判失败等于把"没测"报成"测坏了"。
 	var not_run: Array = []
 	if bool(acc.get("aborted", false)) and not str(acc.get("aborted_reason", "")).is_empty():
 		not_run.append({reason = str(acc["aborted_reason"]), count = maxi(planned - int(acc["total"]), 0)})
@@ -161,7 +157,7 @@ static func _run_all(script: String, mode: String, logger: Object) -> Dictionary
 	summary["slow_skipped"] = acc["slow"]
 	return summary
 
-## 预建计划: 先问清本模式要跑哪些方法(跳过的不算), 顺手记账。
+## 预建计划: 先问清本模式要跑哪些方法(跳过的不算)并记账
 static func _build_plan(case_paths: Array, mode: String, acc: Dictionary, slow_filter := "exclude") -> Array:
 	var plan: Array = []
 	for p in case_paths:
@@ -169,22 +165,21 @@ static func _build_plan(case_paths: Array, mode: String, acc: Dictionary, slow_f
 		var label := path.get_file()
 		var script_res: Script = load(path)
 		if script_res == null:
-			# 无法加载用例脚本。
 			if OS.has_feature("editor"):
 				acc["failures"].append("%s: 用例脚本加载失败" % path)
 				acc["failed"] = int(acc["failed"]) + 1
 			else:
 				acc["skipped"].append({case = label, reason = "用例脚本加载失败(导出包不可用, 可能依赖编辑器类)"})
 			continue
-		# 探针实例只用来问 needs_game_process, 随即丢弃 —— 真正执行时再实例化,
+		# 探针实例只用来问 needs_game_process, 随即丢弃
 		var src: String = script_res.source_code if script_res is GDScript else ""
 		if not src.contains("TestCase"):
 			acc["skipped"].append({case = label, reason = "不是 TestCase 子类"})
 			_progress("跳过 %s（非用例）" % label)
 			continue
-		# 解析失败的脚本: source_code 仍有文本(所以上面那句放它过去), 但 new() 会抛异常。
+		# 解析失败的脚本 source_code 仍有文本(所以上面的 contains 会放它过去), 但 new() 会抛异常。
 		if script_res is GDScript and script_res.reload() != OK:
-			# 解析失败**必须**是失败：原来只记 skipped，CI 会把"测试坏了"判成通过。
+			# 解析失败必须判失败: 只记 skipped 时 CI 会把"测试坏了"判成通过。
 			acc["failures"].append("%s: 测试脚本解析失败（修好之前无法运行）" % path)
 			acc["failed"] = int(acc["failed"]) + 1
 			_progress("失败 %s（解析失败）" % label)
@@ -204,7 +199,7 @@ static func _build_plan(case_paths: Array, mode: String, acc: Dictionary, slow_f
 			acc["slow"].append({case = label, reason = slow_skip})
 			_progress("跳过 %s（慢用例）" % label)
 			continue
-		# script="slow": 只跑慢用例, 快用例既不算跳过也不算失败(与选择器精确指定同理)
+		# script="slow": 只跑慢用例, 快用例既不算跳过也不算失败(同选择器精确指定)
 		if slow_filter == "only" and not slow:
 			continue
 		var wants_game: bool = probe.has_method("needs_game_process") and bool(probe.needs_game_process())
@@ -233,16 +228,15 @@ static func _estimate_ms(plan: Array) -> Dictionary:
 static func _perf_key(label: String, method: String) -> String:
 	return "test:%s::%s" % [label, method]
 
-## script 是否为内联源码(而非路径选择器)。
+## 判别 script 是内联源码还是路径选择器
 static func is_inline_source(script: String) -> bool:
 	return script.contains("\n") or script.strip_edges().begins_with("extends ")
 
-## 仅编译校验内联源码(不执行), 返回错误文案(含具体解析错行) 或 "" 表示可编译。
+## 只编译不执行; 返回错误文案(含具体解析错行), "" 表示可编译
 static func precheck_inline(source: String, logger: Object = null) -> String:
 	var c := _compile_inline(source, logger)
 	return "" if c.get("ok", false) else str(c.get("error", ""))
 
-## 编译内联源码为 GDScript。
 static func _compile_inline(source: String, logger: Object) -> Dictionary:
 	if source.length() > MAX_INLINE_LEN:
 		return {"ok": false, "error": "内联测试代码过长: %d 字符, 超过上限 %d。请精简后重试, 或写成文件放到 %s 下。" % [source.length(), MAX_INLINE_LEN, TESTS_DIR]}
@@ -254,7 +248,7 @@ static func _compile_inline(source: String, logger: Object) -> Dictionary:
 		return {"ok": false, "error": "内联测试代码解析失败(需 `extends TestCase` 并定义 test_ 开头的断言方法)。\n%s" % detail}
 	return {"ok": true, "script": gd}
 
-## 内联源码: 直接编译成 TestCase 跑, 不扫目录、不落盘。
+## 内联源码不扫目录、不落盘
 static func _run_inline(source: String, mode: String, logger: Object, deadline: int) -> Dictionary:
 	var c := _compile_inline(source, logger)
 	if not c.get("ok", false):
@@ -281,7 +275,7 @@ static func _new_acc() -> Dictionary:
 	return {"total": 0, "failed": 0, "failures": [], "cases": [], "skipped": [], "slow": [],
 		"overruns": [], "aborted": false, "aborted_reason": ""}
 
-## 执行一个用例(计划项 = {label, script, methods}), 把结果累积进 acc(不返回)。
+## item = {label, script, methods}; 结果累积进 acc(不返回)
 static func _run_one_case(item: Dictionary, acc: Dictionary, deadline: int, planned: int, logger: Object) -> void:
 	# 无类型标注(鸭子式): 规避跨编译代次时类型化赋值静默失败的坑
 	var inst = (item["script"] as Script).new()
@@ -302,14 +296,13 @@ static func _run_one_case(item: Dictionary, acc: Dictionary, deadline: int, plan
 			return
 		var remaining := deadline - Time.get_ticks_msec()
 		if remaining <= 0:
-			# 硬超时: 剩下的方法**没跑过**, 记"未执行"而不是失败(判失败等于把"没测"报成"测坏了")。
 			acc["aborted"] = true
 			acc["aborted_reason"] = "本轮硬超时(%s)已到: 已完成 %d/%d 个方法, 其余未执行。调 %s 可放宽。" % [
 				PerfTool.fmt_ms(float(hard_timeout_ms())), int(acc["total"]), planned, HARD_TIMEOUT_SETTING]
 			return
 		acc["total"] = int(acc["total"]) + 1
 		_progress("→ %s › %s" % [label, mname])
-		# 进度上报给通用 job 层(长任务由调用方 JobTool 包装): 总数已知 ⇒ 百分比进度与 ETA 生效
+		# 总数已知 ⇒ job 层的百分比进度与 ETA 才生效
 		JobTool.report(int(acc["total"]), planned, "%s › %s" % [label, mname])
 		inst._current_method = mname
 		var before: int = inst._failures.size()
@@ -317,29 +310,22 @@ static func _run_one_case(item: Dictionary, acc: Dictionary, deadline: int, plan
 		var started_us := PerfTool.now_us()
 		var err_cursor: int = logger.get_error_cursor() if logger != null and logger.has_method("get_error_cursor") else -1
 		var err: String = await _run_one(inst, mname, remaining, _make_heartbeat("%s › %s" % [label, mname], started_at))
-		# 用例体耗时。单独留着给 PerfTool 基线用：基线要的是"这个方法有多重"，
+		# 用例体耗时单独留给基线: 基线要的是"这个方法有多重",
 		# 混进收尾开销会让基线随"上一次积了多少垃圾"漂移。
 		var body_ms := Time.get_ticks_msec() - started_at
 		var perf_key := _perf_key(label, mname)
 		# 基线用微秒: 大量用例是亚毫秒的, 取整到毫秒会全变成 0, 基线永远建不起来。
 		#
-		# `_runs_this_process > 1` 的本意是"跳过本进程的第一轮，那一轮吃冷缓存"。
-		# 但并行模式下每个子进程**永远只跑一轮**，于是这个条件恒假 ——
-		# 历史一条都记不下来。实测 Northbound 的 perf_history 里 22 条全是业务记录
-		# （audio.*），test 条目 0 条，分箱只能拿文件字节数猜权重，8 批耗
-		# 从 1.5s 到 7.3s，并行墙钟被最慢那批拖住。
-		#
-		# 跑批子进程（带 --report=）本来就没有"第二轮"可言，它的第一轮就是唯一一轮，
-		# 必须记。冷缓存的影响由 EMA（alpha 0.3）在多轮里自然衰减。
+		# 本进程首轮吃冷缓存所以不记; 但跑批子进程(带 --report=)永远只跑一轮,
+		# 它那一轮就是唯一一轮, 必须记 —— 否则历史一条都留不下, 分箱只能拿文件
+		# 字节数猜权重, 并行墙钟被最慢那批拖住。冷缓存的影响由 EMA(alpha 0.3) 自然衰减。
 		var is_batch_child := not _external_report_path.is_empty()
 		if _runs_this_process > 1 or is_batch_child:
 			PerfTool.record(perf_key, PerfTool.to_ms(PerfTool.now_us() - started_us))
 		## 兜底收尾：不论成败都跑。
 		await _run_cleanup(inst, maxi(1000, remaining - body_ms))
-		# **elapsed 用墙钟，且包含收尾。**
-		# 早先它在 _run_cleanup 之前就定格，而 cleanup 里常干重活（释放场景、
-		# 断线程、等资源）。结果 max_duration_ms 与 overruns 都看不到收尾成本，
-		# 慢用例漏报，而用户看到的墙钟远大于报出来的数。
+		# elapsed 用墙钟且包含收尾: cleanup 里常干重活(释放场景/断线程/等资源),
+		# 若在收尾前定格, max_duration_ms 与 overruns 都看不到收尾成本, 慢用例会漏报。
 		var elapsed := Time.get_ticks_msec() - started_at
 		## 用例体内的引擎报错(调错方法/空引用)只打一行日志、不进 _failures ⇒ 测试会"假通过"。
 		var runtime_errors := _runtime_errors_since(logger, err_cursor)
@@ -377,12 +363,12 @@ static func _run_one_case(item: Dictionary, acc: Dictionary, deadline: int, plan
 	else:
 		acc["cases"].append({"case": label, "ok": true, "elapsed_ms": case_elapsed})
 
-## 0 个可执行用例：选择器打错 / 全部被跳过 / 全被解析失败。
+## 0 个可执行用例: 选择器打错 / 全被跳过 / 全被解析失败
 static func _no_case_summary(acc: Dictionary, script_label: String, mode: String) -> Dictionary:
 	if int(acc["failed"]) == 0:
 		var slow: Array = acc.get("slow", [])
 		if not slow.is_empty():
-			# 全被慢用例过滤掉 ≠ 选择器打错: 直接告诉人该用什么选择器, 别让人去查脚本名。
+			# 全被慢用例过滤掉 ≠ 选择器打错: 直接说该用什么选择器, 别让人去翻脚本名。
 			acc["failures"].append("没有可执行的快用例（选择器 '%s'，模式 %s）—— 跳过 %d 个慢用例, 用 script=\"slow\" 或 \"all\" 运行" % [
 				script_label, mode, slow.size()])
 		else:
@@ -414,7 +400,7 @@ static func _summary(acc: Dictionary, script_label: String, mode: String, text: 
 		"text": text,
 	}
 
-## 合并多段摘要(编辑器段 + 游戏段)为一份, 供 MCP process=both 使用。
+## 供 MCP process=both 使用
 static func merge_summaries(parts: Array, script_label: String) -> Dictionary:
 	var total := 0
 	var failed := 0
@@ -457,13 +443,12 @@ static func merge_summaries(parts: Array, script_label: String) -> Dictionary:
 	merged["text"] = render_text(merged)
 	return merged
 
-## 按摘要字段重新排版正文。
 static func render_text(summary: Dictionary) -> String:
 	return _format(int(summary.get("total", 0)), int(summary.get("failed", 0)),
 		summary.get("failures", []), summary.get("skipped", []), summary.get("overruns", []),
 		str(summary.get("mode", MODE_EDITOR)), summary.get("not_run", []))
 
-## 早退结果(选择器无匹配 / 内联编译失败): 直接给出失败摘要, 不走正常执行流程。
+## 早退结果: 选择器无匹配 / 内联编译失败, 走失败摘要而不是执行流程
 static func _error_result(msg: String, script_label: String, mode: String) -> Dictionary:
 	return {
 		"total": 0, "passed": 0, "failed": 1, "failures": [msg],
@@ -473,9 +458,9 @@ static func _error_result(msg: String, script_label: String, mode: String) -> Di
 		"text": "测试结果[v2|%s]: %s" % [_mode_label(mode), msg],
 	}
 
-## 选择器 → 慢用例过滤口径(纯函数, 便于用例钉住): 空/fast→exclude / slow→only / all→include / 其它→include。
-## **显式点名必须是 include**: 早先默认 exclude 时, script="test_game_replay" 被静默挡掉,
-## 结果跑的是同名前缀的 *_env* 脚本 —— 3 项 698ms 就"全绿"了, 是最容易骗过人的假通过。
+## 选择器 → 慢用例过滤口径(纯函数, 便于用例钉住): 空/fast→exclude / slow→only / 其它→include。
+## 显式点名必须是 include: 默认 exclude 时 script="test_game_replay" 会被静默挡掉,
+## 实际跑的是同名前缀的 *_env* 脚本 —— 最容易骗过人的假通过。
 static func slow_filter_of(selector: String) -> String:
 	var lowered := selector.strip_edges().to_lower()
 	if lowered == "" or lowered == SELECTOR_FAST:
@@ -485,17 +470,16 @@ static func slow_filter_of(selector: String) -> String:
 	return "include"
 
 
-## 慢用例过滤口径(纯函数, 便于用例直接钉住): "" = 照跑, 否则返回"被慢用例过滤跳过"的原因。
-## [param filter] exclude(fast/默认: 只跑快用例) / only(slow: 只跑慢用例) / include(all: 全跑)。
+## "" = 照跑, 否则返回"被慢用例过滤跳过"的原因(纯函数, 便于用例直接钉住)。
+## filter: exclude = 只跑快用例 / only = 只跑慢用例 / include = 全跑。
 static func slow_skip_reason(is_slow: bool, filter: String) -> String:
 	if is_slow and filter == "exclude":
 		return "慢用例(分钟级): 默认 fast 跳过, 用 script=\"slow\" 或 \"all\" 显式运行"
 	return ""
 
 
-## 报告落盘: headless 子进程由 run_headless 用 --report 写(带退出码/引擎版本),
-## **游戏进程 / in_process** 以前什么都不写 —— job 一超时, 结果就只剩日志可翻。
-## 这里统一补一份 JSON(user://mcp_test_runs/<pid>_<mode>/, 与子进程同一套目录与保留策略)。
+## headless 子进程由 run_headless 用 --report 写(带退出码/引擎版本); 这里补游戏进程 /
+## in_process 那份 JSON(user://mcp_test_runs/<pid>_<mode>/, 与子进程同一套目录与保留策略)。
 static var _external_report_path := ""
 
 static func set_report_path(path: String) -> void:
@@ -526,7 +510,7 @@ static func persist_report(summary: Dictionary, mode: String) -> String:
 	return path
 
 
-## 该用例是否在当前进程里跑；不该跑时返回**原因**（同一句话直接进结果文本）
+## 不该跑时返回原因(同一句话直接进结果文本), 否则空串
 static func _skip_reason(mode: String, wants_game: bool) -> String:
 	match mode:
 		MODE_EDITOR:
@@ -536,7 +520,7 @@ static func _skip_reason(mode: String, wants_game: bool) -> String:
 		_:
 			return ""
 
-## 用例类里以 test_ 开头的可执行方法（按名排序，保证执行顺序稳定）
+## 按名排序, 保证执行顺序稳定
 static func _test_methods(script: Script) -> Array:
 	var methods: Array = []
 	for mi in script.get_script_method_list():
@@ -546,7 +530,7 @@ static func _test_methods(script: Script) -> Array:
 	methods.sort()
 	return methods
 
-## 跑一个用例方法, 最多 timeout_ms 毫秒。
+## 超时返回错误文案, 否则空串; 最多等 timeout_ms 毫秒
 static func _run_one(inst: TestCase, method_name: String, timeout_ms: int, on_tick := Callable()) -> String:
 	var done := await AsyncTool.await_coroutine(inst.call(method_name), timeout_ms, on_tick)
 	return "" if done else "超过硬超时(该用例/方法未在剩余时限内结束)"
@@ -561,7 +545,7 @@ static func _runtime_errors_since(logger: Object, cursor: int) -> Array:
 	for e in entries:
 		if not (e is Dictionary):
 			continue
-		# 警告与 printerr 是噪音（很多用例故意制造 warning）；只把真正的
+		# warning 与 printerr 是噪音(用例常故意制造 warning), 只留真正的 error
 		var etype := str((e as Dictionary).get("type", "error"))
 		if etype == "warning" or etype == "stderr":
 			continue
@@ -572,12 +556,12 @@ static func _runtime_errors_since(logger: Object, cursor: int) -> Array:
 		out.append("%s @%s:%s" % [msg, str(e.get("file", "?")), str(e.get("line", "?"))])
 	return out
 
-## 心跳回调: 由等待内核每帧调用一次, 这里按 HEARTBEAT_MS 节流成"每 15s 一行"。
+## 等待内核每帧调一次, 这里按 HEARTBEAT_MS 节流成"每 15s 一行"
 static func _make_heartbeat(label: String, started_at: int) -> Callable:
 	var box := {last = started_at}
 	return func() -> void:
 		var now := Time.get_ticks_msec()
-		# 心跳顺带给 job 层喂"还活着": 一个方法跑 9 分钟不会推进进度, 只有心跳能证明它没挂死。
+		# 心跳顺带喂 job 层"还活着": 一个方法跑 9 分钟不推进度, 只有心跳能证明它没挂死。
 		JobTool.touch()
 		if now - int(box.last) < HEARTBEAT_MS:
 			return
@@ -587,15 +571,13 @@ static func _make_heartbeat(label: String, started_at: int) -> Callable:
 		var tail := "" if eta.is_empty() or eta == "未知" else ", 预计还需 %s" % eta
 		_progress("… %s 仍在运行 (%s%s)" % [label, _fmt_ms(now - started_at), tail])
 
-## 跑用例的收尾钩子（`TestCase.cleanup`）, 同样带时限 —— 钩子漏写 await 或自身卡住会挂住整个 run_all。
+## 必须带时限: 钩子漏写 await 或自身卡住会挂住整个 run_all
 static func _run_cleanup(inst: TestCase, timeout_ms: int) -> void:
 	await AsyncTool.await_coroutine(inst.call("cleanup"), timeout_ms)
 
 
-## 文件级收尾：拿任意一个用例实例调 `cleanup_file()`（用例实例逐条新建，
-## 但 `cleanup_file()` 只碰脚本级/场景级的共享夹具，用哪个实例调都一样）。
-##
-## 释放后推进一帧：`queue_free` 只排队，不推帧的话节点还挂在树上，
+## 文件级收尾: 用哪个实例调 cleanup_file() 都一样(它只碰脚本级/场景级的共享夹具)。
+## 释放后必须推一帧: queue_free 只排队, 不推帧节点还挂在树上,
 ## 下一个文件启动时会看到一个"已经没人认领的世界"。
 static func _run_cleanup_file(plan: Array, deadline: int) -> void:
 	if plan.is_empty():
@@ -627,11 +609,11 @@ static func _collect_cases(base: String, out: Array) -> void:
 		name = dir.get_next()
 	dir.list_dir_end()
 
-## 供并行执行器收集测试脚本清单（避免它自己再写一份目录遍历，两处口径必须一致）。
+## 供并行执行器用: 目录遍历口径必须与 run_all 一致
 static func collect_test_scripts(base: String, out: Array) -> void:
 	_collect_cases(base, out)
 
-## 逐条进度输出: 全量动辄几分钟, 没有进度就分不清"还在跑"还是"卡死"。
+## 没有进度就分不清"还在跑"还是"卡死"
 static func _progress(msg: String) -> void:
 	print("[测试] %s" % msg)
 
@@ -658,7 +640,7 @@ static func _format(total: int, failed: int, failures: Array, skipped: Array, ov
 		for f in failures:
 			lines.append("  FAIL %s" % str(f))
 	if not not_run.is_empty():
-		## 中止不是失败: 那些方法一次都没执行过, 把它们混进 FAIL 会让人去查根本没跑过的代码。
+		## 中止不是失败: 那些方法一次都没执行过, 混进 FAIL 会让人去查没跑过的代码。
 		lines.append("--- 本轮中止(未执行, 不算失败) ---")
 		for n in not_run:
 			lines.append("  NOT RUN %d 个方法 —— %s" % [int((n as Dictionary).get("count", 0)), str((n as Dictionary).get("reason", ""))])

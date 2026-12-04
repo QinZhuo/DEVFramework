@@ -7,10 +7,10 @@
 |---|---|---|---|
 | Def | `Core/Def` | 编辑器可配的静态数据，必带 `@tool` | `Def` / `EntityDef` / `TagDef` |
 | Entity | `Core/Entity` | 有状态的运行时载体 | `Entity` / `Entity2D/3D` / `Modifier` / `StateMachine` |
-| Tool | `Core/Tool` | 全 `static`、无实例状态的横切机制（24 个） | `LogTool` / `VariantTool` / `SaveTool` / `TimeTool` / `TickTool` |
+| Tool | `Core/Tool` | 全 `static`、无实例状态的横切机制 | `LogTool` / `SaveTool` / `TimeTool` / `TickTool` |
 | Pool | `Core/Pool` | 节点复用。`Pool` 管实例，`PoolTool` 是 key → 池的注册表 | `Pool` / `PoolTool` |
 | Async | `Core/Async` | 协程等待与超时、后台线程、协程互斥、可撤销作用域 | `AsyncTool` / `AsyncScope` |
-| Editor | `Core/Editor` | 编辑器侧：`DefTable` 表格视图、`Generate` 构建工具、`Setup` 脚手架 | `DefTableView` / `GDExtensionRebuild` / `DevProjectSetup` |
+| Editor | `Core/Editor` | `DefTable` 表格视图、`Generate` 构建工具、`Setup` 脚手架 | `DefTableView` / `DevProjectSetup` |
 
 ## Def → Entity
 
@@ -35,18 +35,18 @@ var e := SomeEntity.new(defs[0])
 
 ## 常用 Tool
 
-| Tool | 常用入口 | 说明 |
+| Tool | 常用入口 | 必须知道的 |
 |---|---|---|
 | `LogTool` | `log(tag, ...)` / `warn` / `error` / `timer` | 标签配色 + 项目设置开关；`set_mirror_path()` 把日志写给别人进程读 |
-| `VariantTool` | `as_int(v, def)` / `as_bool` / `get_string(dict, key, def)` / `infer` | Variant 规范化统一入口：空白串、数字字符串、Packed 数组都在此归一 |
+| `VariantTool` | `as_int(v, def)` / `as_bool` / `get_string` / `infer` | Variant 规范化统一入口：空白串、数字字符串、Packed 数组都在此归一 |
 | `SaveTool` | `save_data(path, data, Mode.JSON)` / `load_data` / `check_version` | 原子写 + 单份 `.bak` 回退；`GZIP` 模式路径哈希成槽名 |
-| `FileTool` | `list_files(dir, [".tres"])` / `write_text` / `atomic_write_text` | 落盘原语；`.tmp` 必须与被写文件同目录（跨文件系统 rename 会失败） |
+| `FileTool` | `list_files(dir, [".tres"])` / `write_text` / `atomic_write_text` | `.tmp` 必须与被写文件同目录（跨文件系统 rename 会失败） |
 | `TimeTool` | `set_modifier(key, scale)` / `set_base_speed` / `pause` | 用 `ModifierValue`（×100）管 `Engine.time_scale`，同步抬高物理频率 |
 | `InputTool` | `set_device_mode` / `register_focus_group` / `handle_input` | 键鼠 ↔ 手柄切换与焦点导航；`last_device` 决定提示条显示哪套键 |
 | `UITool` | `register(panel)` / `close_top()` / `back()` / `get_top_of_layer` | 面板栈按 `Layer` 分层；注册只入栈，不触发 `open()` |
-| `PerfTool` | `measure(callable)` / `bench(action, iters, warmup)` / `bench_auto` | 计时与分位统计；`cv` 判这次测量可不可信 |
-| `PoolTool` | `ensure(key, view_scene.instantiate)` / `pool_get` / `pool_return` | 池注册表；同一 key 被两个视图场景复用会告警 |
-| `TickTool` | `defer(lane, action)`，宿主每物理 tick 末尾调 `tick()` | 同一 tick 内 `lane` 升序，同 lane 先登先执行 |
+| `PerfTool` | `measure` / `bench` / `bench_auto` | 计时与分位统计；`cv` 判这次测量可不可信（详见顶层 Readme） |
+| `PoolTool` | `ensure(key, view_scene.instantiate)` / `pool_get` / `pool_return` | 同一 key 被两个视图场景复用会告警 |
+| `TickTool` | `defer(lane, action)` | 同一 tick 内 `lane` 升序，同 lane 先登先执行 |
 
 ## 长任务与异步
 
@@ -66,8 +66,9 @@ if not await scope.delay(0.2):
 job 有两条超时线（都由 `JobTool` 自己的看门狗执行，都可配置为 0=关闭）：
 
 - `dev_framework/mcp/job_stall_sec`（默认 300）**无进展判死**：上报过进度的任务连续这么久没有任何进展/心跳才判 `timeout`。长用例靠心跳活着 —— `TestRunner` 每 15 秒调一次 `JobTool.touch()`。
-- `dev_framework/mcp/job_max_sec`（默认 3600）**绝对上限**：最后的兜底，防“一直有假进展”。
-- 判据为什么不是总时长：12 分钟的正常回放和挂死在“跑了多久”上分不开，在“还动不动”上分得开。曾经的单一 600 秒上限被 `TestRunner` 当整轮硬超时复用，导致 12 分钟的全量永远跑不完。
+- `dev_framework/mcp/job_max_sec`（默认 3600）**绝对上限**：兜底，防"一直有假进展"。
+
+判据用"还动不动"而不是总时长：12 分钟的正常回放和挂死在总时长上分不开。整轮硬超时也不能套用总时长上限，否则长全量永远跑不完。
 
 ## 坑
 

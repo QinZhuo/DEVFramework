@@ -1,23 +1,17 @@
 @tool
 extends RefCounted
 
-## ======= 在独立 headless 子进程里跑测试 =======
-## 为什么必须另开进程(而不是在编辑器进程里排队): TestRunner 跑之前会调 ResetTool.all() 复位静态态、
-## 给自己挂一个 logger 去统计引擎报错、并且整段占住主循环 —— 这三件事都是"同一个进程"造成的,
-## 排队只能决定谁先撞, 不能避免撞。子进程方案: 起一个全新的 Godot headless 实例, 按同一个
-## project.godot 跑同一套用例, 结果经 --report=<json> 回传; 编辑器全程只等它退出(每帧一小步, 不卡)。
-##
-## 注意语义: 子进程读的是**磁盘上**的脚本与场景。编辑器里未保存的改动不会被测到 —— 这正是隔离的
-## 本来含义(测试断言仓库态), 也意味着"边改边测"必须先保存。
+## 在独立 headless 子进程里跑测试 —— 必须另开进程: TestRunner 会 ResetTool.all() 复位静态态、挂 logger
+## 统计引擎报错并整段占住主循环, 在编辑器进程里排队只能决定谁先撞。子进程读磁盘上的脚本与场景, 编辑器里未保存的改动不会被测到。
 
 const RUNNER_SCRIPT := "res://addons/DEVFramework/Test/run_headless.gd"
-## 子进程退出检测间隔: 每次都要过一帧, 更密没有意义。
+## 退出检测间隔: 每次都要过一帧, 更密没有意义。
 const POLL_SEC := 0.2
-## 报告缺失时从日志里捞"为什么挂了"需要的行数(只给尾部)。
+## 报告缺失时从日志尾部捞"为什么挂了"的行数
 const LOG_TAIL_LINES := 60
 
 
-## 项目根目录的**绝对**路径: 子进程的 cwd 与我们不同, --path 必须能给到 project.godot 所在目录。
+## 项目根目录的**绝对**路径: 子进程 cwd 与我们不同, --path 必须指向 project.godot 所在目录。
 static func project_dir() -> String:
 	var dir := ProjectSettings.globalize_path("res://")
 	while dir.ends_with("/") or dir.ends_with("\\"):
@@ -25,7 +19,7 @@ static func project_dir() -> String:
 	return dir.replace("\\", "/")
 
 
-## 每类产物保留多少份: 报告/日志/包装脚本每跑一次就多几份, 不设上限会堆成几百个没人看的临时文件。
+## 每类产物保留多少份: 每跑一次就多几份, 不设上限会堆成几百个没人看的临时文件。
 const KEEP_PER_KIND := 12
 
 ## 报告/日志/包装脚本落在 user:// 下(不污染 res://, 也不进版本库)。
@@ -33,10 +27,8 @@ static func base_dir() -> String:
 	return OS.get_user_data_dir().path_join("mcp_test_runs")
 
 
-## 每个进程一个子目录。
-## 为什么不能共用一个目录: 编辑器进程与游戏进程会同时各跑一次测试(各在自己的进程里, 互不排队),
-## 而 prune() 是**按文件名前缀**删旧的 —— 共用目录时两个进程会互删对方的报告/日志,
-## 表现为"job 跑完了, 报告却不见了"。子目录按 pid 分, 顺带能回收已死进程的残留。
+## 每个进程一个子目录 —— 不能共用: 编辑器与游戏进程会同时各跑一次, 而 prune() 按文件名前缀删旧的,
+## 共用会互删对方的报告/日志(表现为「job 跑完了, 报告却不见了」); 按 pid 分顺带能回收已死进程的残留。
 static func work_dir() -> String:
 	var base := base_dir()
 	_cleanup_dead_process_dirs(base)
@@ -45,8 +37,7 @@ static func work_dir() -> String:
 	return dir
 
 
-## 回收"进程已经不在"的旧子目录(只认本框架自己的 <pid>_editor / <pid>_game 命名),
-## 顺带清掉旧版布局(直接堆在 base 下的产物)里超过一天的文件 —— 那批文件不再有人 prune。
+## 回收「进程已经不在」的旧子目录(只认本框架的 <pid>_editor / <pid>_game 命名), 并清掉堆在 base 下超过一天的文件。
 const LEGACY_KINDS := ["report_", "log_", "code_", "inline_", "launch_"]
 const LEGACY_MAX_AGE_SEC := 86400
 
@@ -78,7 +69,7 @@ static func _cleanup_dead_process_dirs(base: String) -> void:
 		DirAccess.remove_absolute(victim)
 
 
-## 只留最近 N 份(按修改时间), 免得调试目录无限增长。按文件名前缀分批, 不误删别的文件。
+## 只留最近 N 份(按修改时间), 免得调试目录无限增长; 按文件名前缀分批, 不误删别的文件。
 static func prune(dir: String, keep := KEEP_PER_KIND) -> void:
 	var by_kind := {}
 	for f in DirAccess.get_files_at(dir):
@@ -91,18 +82,16 @@ static func prune(dir: String, keep := KEEP_PER_KIND) -> void:
 		by_kind[kind] = arr
 	for kind in by_kind:
 		var names: Array = by_kind[kind]
-		# 文件名里带 unix 时间戳, 按名字倒序即新的在前(同一秒内的靠 _usec 前缀保证有序)。
+		# 文件名带 unix 时间戳, 按名倒序即新的在前(同一秒内的靠 usec 后缀保证有序)。
 		names.sort()
 		names.reverse()
 		for i in range(keep, names.size()):
 			DirAccess.remove_absolute(dir.path_join(str(names[i])))
 
 
-## 起一个子进程跑测试并等它结束。返回:
-## {started, exit_code, timed_out, elapsed_ms, report(Dictionary), log_tail, command, report_path, log_path}
-## started=false 时才带 error(根本没起来: 可执行文件/包装脚本/临时文件写不进去)。
-## cancel_check: 取消探针(通常传 JobTool.is_cancelled)。取消时**杀掉子进程**: 否则 job_cancel 之后
-## 还要陪它跑完整个测试套件, "取消"就只是改了个标记。
+## 起一个子进程跑测试并等它结束, 返回 {started, exit_code, timed_out, elapsed_ms, report, log_tail, command,
+## report_path, log_path}; started=false 时才带 error(根本没起来: 可执行文件/包装脚本/临时文件写不进去)。
+## cancel_check: 取消时**杀掉子进程** —— 否则 job_cancel 之后还要陪它跑完整套件, 「取消」就只是改了个标记。
 static func run(tree: SceneTree, selector: String, inline_source: String, game_mode: bool, timeout_sec: float, cancel_check := Callable()) -> Dictionary:
 	var dir := work_dir()
 	prune(dir)   # 开跑前清一清历史产物(不会碰到本次即将写入的文件)
@@ -142,7 +131,7 @@ static func run(tree: SceneTree, selector: String, inline_source: String, game_m
 	}
 
 
-## 通用 CLI 出口: 用同一套 headless 子进程机制跑任意引擎命令(导出/导入等), 只回日志尾部与退出码。
+## 通用 CLI 出口: 同一套子进程机制跑任意引擎命令(导出/导入等), 只回日志尾部与退出码。
 static func run_engine(tree: SceneTree, engine_args: PackedStringArray, timeout_sec: float, cancel_check := Callable()) -> Dictionary:
 	var dir := work_dir()
 	prune(dir)
@@ -210,8 +199,8 @@ static func _engine_args(selector: String, inline_path: String, report_path: Str
 	return args
 
 
-## 为什么要有包装脚本: OS.create_process 不给我们捕获 stdout/stderr 的管道, 而"退出码 1 且没生成
-## 报告"这种最常见的情形, 唯一线索就是子进程自己打印的报错。包装脚本只做两件事: 重定向输出, 记退出码。
+## OS.create_process 不给捕获 stdout/stderr 的管道, 而「退出码 1 且没生成报告」这种最常见情形的唯一线索就是
+## 子进程自己打印的报错 —— 包装脚本只做两件事: 重定向输出、记退出码。
 static func _write_launcher(dir: String, stamp: String, engine_args: PackedStringArray, log_path: String, code_path: String) -> String:
 	var exe := OS.get_executable_path().replace("\\", "/")
 	var quoted := PackedStringArray()

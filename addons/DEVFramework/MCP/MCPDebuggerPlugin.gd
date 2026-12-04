@@ -41,7 +41,6 @@ func _setup_session(session_id: int) -> void:
 	)
 
 
-## 是否有已连接(激活)的游戏调试会话
 func has_active_session() -> bool:
 	return first_active_session() != null
 
@@ -52,7 +51,6 @@ func is_breaked() -> bool:
 	return session != null and session.is_breaked()
 
 
-## 解除断点暂停, 让游戏继续运行(等效编辑器 Debugger 面板的 Continue 按钮)
 func debug_continue() -> bool:
 	var session := first_active_session()
 	if session == null or not session.is_breaked():
@@ -62,7 +60,6 @@ func debug_continue() -> bool:
 	return true
 
 
-## 返回第一个激活的游戏调试会话(无则 null)
 func first_active_session() -> EditorDebuggerSession:
 	for session in get_sessions():
 		if session.is_active():
@@ -70,7 +67,6 @@ func first_active_session() -> EditorDebuggerSession:
 	return null
 
 
-## 通过调试线向游戏进程发送一条工具调用消息, 返回是否发送成功
 func send_call(req_id: int, tool_name: String, args: Dictionary) -> bool:
 	var session := first_active_session()
 	if session == null:

@@ -2,25 +2,21 @@
 extends RefCounted
 
 ## ======= 工具结果封装内核 =======
-## 由 MCPDevServer 以 preload 常量 `MCPResult` 引用。**必须带 @tool 且不声明 class_name**。
-## 零状态依赖: 所有 handler 都调它, 它不调任何人。
+## 由 MCPDevServer 以 preload 常量引用。**必须带 @tool 且不声明 class_name**; 零状态依赖: 所有 handler 都调它, 它不调任何人。
 
-## error_category 取值(唯一定义处)。新代码用下面的**语义化封装**, 不要拼裸字符串。
-## game_breaked 的恢复入口是 control_game(action=continue); 与 game_stopped 分开的理由:
-## 一个只能人工介入, 一个重启即可。
+## error_category 取值(唯一定义处), 新代码用下面的**语义化封装**, 不要拼裸字符串。
+## game_breaked 的恢复入口是 control_game(action=continue); 与 game_stopped 分开的理由: 一个只能人工介入, 一个重启即可。
 const CAT_VALIDATION := "validation"      # 输入/代码问题: 同参数重试永远失败(改参数后重试有效)
 const CAT_TRANSIENT := "transient"        # 暂时性故障(超时/未就绪): 等待后重试可能成功
 const CAT_GAME_STOPPED := "game_stopped"  # 游戏进程已结束/崩溃: 必须重启游戏
 const CAT_GAME_BREAKED := "game_breaked"  # 游戏被调试器暂停(脚本错误/断点): 进程活着但主循环停着
 const CAT_STALE_CODE := "stale_code"      # 代码已改动而本进程跑的是旧版: 需重启对应进程
 const CAT_INTERNAL := "internal"          # 服务器内部错误: 不应重试同参数
-## 乐观并发失败: 目标在你读取之后已被别人改了(if_match 不成立)。与 validation 分开的理由:
-## validation 改参数也没用(参数本身合法), 而 conflict 的正确动作是"重新读一次再合并重试" ——
-## 两者混同会让模型要么盲目重试, 要么放弃一个其实能成功的写入。
+## 乐观并发失败: 目标在你读取之后已被别人改了(if_match 不成立)。与 validation 分开的理由: validation 改参数也没用,
+## 而 conflict 的正确动作是"重新读一次再合并重试" —— 两者混同会让模型要么盲目重试, 要么放弃一个其实能成功的写入。
 const CAT_CONFLICT := "conflict"
 
 
-## 统一工具结果封装
 static func make(text: String, is_error: bool, extra: Dictionary = {}, content_text: String = "") -> Dictionary:
 	var out := {
 		"text": text,
@@ -41,8 +37,7 @@ static func ok(text: String) -> Dictionary:
 	return make(text, false)
 
 
-## 简写失败封装: 分类固定为 validation, 不把元数据塞进 content[].text。
-## 需要调用方改变行为的提示必须进 content[] —— 看不到就会盲目重试。
+## 简写失败封装: 分类固定为 validation, 不把元数据塞进 content[].text —— 需要调用方改变行为的提示必须进 content[], 看不到就会盲目重试。
 static func fail(text: String) -> Dictionary:
 	return make(text, true, {
 		"error_category": CAT_VALIDATION,
@@ -62,14 +57,12 @@ static func ok_json(data: Dictionary) -> Dictionary:
 	return make(JSON.stringify(data), false, {"structuredContent": data.duplicate(true)})
 
 
-## 正文与结构化元信息**分离**的封装(补 ok_json 的缺口)。
-## 标量元信息(节点总数、是否被截断)供调用方判断要不要续读; meta 同样 duplicate, 理由见 ok_json。
+## 正文与结构化元信息**分离**的封装(补 ok_json 的缺口): 标量元信息(节点总数、是否被截断)供调用方判断要不要续读; meta 同样 duplicate, 理由见 ok_json。
 static func ok_with_meta(text: String, meta: Dictionary) -> Dictionary:
 	return make(text, false, {"structuredContent": meta.duplicate(true)})
 
 
-## 把已落盘的 PNG 附到结果里, 让"画面感知"一步到位(否则调用方还得再读一次图)。
-## 超限时不报错(图已落盘, 路径仍在结果里), 只把原因写进 image_omitted ——
+## 把已落盘的 PNG 附到结果里, 让"画面感知"一步到位(否则调用方还得再读一次图)。超限时不报错(图已落盘, 路径仍在结果里), 只把原因写进 image_omitted ——
 ## 静默丢弃会让调用方以为"这图就是黑的"。
 const MAX_INLINE_IMAGE_BYTES := 1572864
 
@@ -125,8 +118,7 @@ static func err_stale_code(text: String, recovery: String) -> Dictionary:
 	return err(text, CAT_STALE_CODE, true, recovery)
 
 
-## 乐观并发冲突。必须是**结构化**的: 调用方要能直接读到 current_hash 才能合并后重写,
-## 只给一句话就只剩"整份覆盖"或"放弃"两条路。
+## 乐观并发冲突。必须是**结构化**的: 调用方要能直接读到 current_hash 才能合并后重写, 只给一句话就只剩"整份覆盖"或"放弃"两条路。
 ## facts 会并进 structuredContent(与 content[].text 的 JSON), 故两侧信息一致。
 static func err_conflict(text: String, recovery: String, facts: Dictionary = {}) -> Dictionary:
 	var data := {
@@ -151,8 +143,7 @@ static func err_internal(text: String, recovery: String = "") -> Dictionary:
 		recovery if not recovery.is_empty() else "查看编辑器控制台或调用 get_logs 获取详情。")
 
 
-## 底层结构化错误封装。category 取值见 CAT_*; retryable 由语义化封装固化。
-## 元数据必须进 content[].text, 不能只平铺顶层 —— 协议客户端读的是 content[]。
+## 底层结构化错误封装(category 见 CAT_*, retryable 由语义化封装固化)。元数据必须进 content[].text, 不能只平铺顶层 —— 协议客户端读的是 content[]。
 static func err(text: String, category: String, retryable: bool, recovery: String) -> Dictionary:
 	var data := {
 		"message": text,
@@ -169,8 +160,7 @@ static func err(text: String, category: String, retryable: bool, recovery: Strin
 
 
 ## ======= 协议边界净化 =======
-## text / is_error 不是 MCP 协议字段(进程内逻辑读它们), 且与 content[0].text 逐字节重复;
-## 不剥等于每次调用把同一份正文传两遍, 大响应里占比接近一半。
+## text / is_error 不是 MCP 协议字段(进程内逻辑读它们), 且与 content[0].text 逐字节重复; 不剥等于每次调用把同一份正文传两遍, 大响应里占比接近一半。
 static func for_protocol(result: Dictionary) -> Dictionary:
 	if not result.has("text") and not result.has("is_error"):
 		return result

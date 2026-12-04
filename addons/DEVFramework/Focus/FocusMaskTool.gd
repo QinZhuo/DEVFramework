@@ -9,8 +9,7 @@ static var layer: int = UITool.Layer.TOP
 static var _mask: FocusMask
 
 
-## 聚焦一组目标节点。opts 见 FocusMask.focus
-## host 仅用于挂载画布层(默认挂在当前场景根节点, 随场景销毁)
+## opts 见 FocusMask.focus; host 仅用于挂载画布层(默认挂在当前场景根节点, 随场景销毁)。
 static func focus(items: Array, opts: Dictionary = {}, host: Node = null) -> FocusMask:
 	var mask := _ensure(host)
 	if mask == null:
@@ -19,13 +18,13 @@ static func focus(items: Array, opts: Dictionary = {}, host: Node = null) -> Foc
 	return mask
 
 
-## 取消聚焦并隐藏遮罩(不释放节点, 下次复用)
+## 不释放节点, 下次复用。
 static func clear() -> void:
 	if is_instance_valid(_mask):
 		_mask.clear()
 
 
-## 更新提示文案(直接交给对话子系统, 锚点用当前遮罩的目标包围盒)
+## 文案交给对话子系统, 锚点用当前遮罩的目标包围盒。
 static func set_tip(text: String) -> void:
 	if not is_instance_valid(_mask):
 		return
@@ -39,7 +38,7 @@ static func is_active() -> bool:
 	return is_instance_valid(_mask) and _mask.is_active()
 
 
-## 是否有目标外输入被锁住(供外部禁用快捷键/操作)
+## 供外部禁用快捷键/操作。
 static func is_blocking() -> bool:
 	return is_instance_valid(_mask) and _mask.is_blocking()
 
@@ -48,7 +47,7 @@ static func get_mask() -> FocusMask:
 	return _mask if is_instance_valid(_mask) else null
 
 
-## 释放遮罩节点(切场景/回标题); 遮罩已在场景中被销毁时也安全
+## 切场景/回标题时调用; 遮罩已被场景销毁时也安全。
 static func reset() -> void:
 	if is_instance_valid(_mask):
 		var canvas := _mask.get_parent()

@@ -3,7 +3,6 @@ extends RefCounted
 
 ## [UIPanel] / [UIPanel3D] 的共享打开/关闭状态机(纯静态工具, 与 [UITool] 同族)。
 
-## 应用面板显隐。
 static func _apply_visibility(panel, shown: bool) -> void:
 	if panel.has_method(&"apply_visibility"):
 		panel.apply_visibility(shown)
@@ -35,7 +34,6 @@ static func close(panel) -> void:
 	_apply_visibility(panel, false)
 	panel.on_closed.emit()
 
-## 离开场景树时的兜底注销。
 static func on_exit_tree(panel) -> void:
 	if not panel.is_open:
 		return
@@ -44,7 +42,6 @@ static func on_exit_tree(panel) -> void:
 	_apply_visibility(panel, false)
 	panel.on_closed.emit()
 
-## 切换打开/关闭
 static func toggle(panel) -> void:
 	if panel.is_open:
 		await close(panel)

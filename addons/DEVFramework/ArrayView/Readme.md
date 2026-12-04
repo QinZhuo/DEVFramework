@@ -2,15 +2,7 @@
 
 `data` 的每一项对应一个 `view_scene` 实例。`ArrayView` 是流式布局（视图就是子节点，数量随数据变）；
 `SlotArrayView2D/3D` 把场景里预置的子节点当固定槽位，`OffsetArrayView2D/3D` 在槽位基础上按 `offset` 自动排布。
-所有算法只有一份实现：`ArrayViewTool`。
-
-| 类 | 职责 |
-|---|---|
-| `ArrayView` | 继承 `FlowContainer`；`view_scene`、`pool_key`、`items_per_frame`、`data`、`views` |
-| `SlotArrayView2D` / `3D` | 子节点即槽位；`refresh`、`resync_views`、`refresh_at`、`add_item`、`set_item`、`remove_at` |
-| `OffsetArrayView2D` / `3D` | 槽位版加 `offset`、`centered`、`max_length`，`update_layout()` |
-| `ArrayViewTool` | 池化、绑定、按数据找视图、释放、槽位重排的全部实现 |
-| `Pool`（Core/Pool） | `pool_key` 对应的对象池；`pool_size > 0` 时同时是预热数量与空闲上限 |
+所有算法只有一份实现：`ArrayViewTool`（池化、绑定、按数据找视图、释放、槽位重排）。`pool_key` 对应的对象池由 `Core/Pool` 提供，`pool_size > 0` 时同时是预热数量与空闲上限。
 
 ```gdscript
 @onready var list: ArrayView = $ArrayView

@@ -25,7 +25,6 @@ static var _bakeable: Dictionary = {}
 ## 缺材质的告警只打一次，别在借还热路径里刷屏
 static var _warned_no_material := false
 
-## 挂光。
 static func apply(mi: MeshInstance3D, light: AssetLightmapRegion, atlas: TextureLayered) -> bool:
 	if mi == null or not is_instance_valid(mi) or light == null or not light.has_area():
 		return false
@@ -96,7 +95,6 @@ static func _surface_bakeable(mesh: Mesh, i: int) -> bool:
 	var arrays := mesh.surface_get_arrays(i)
 	return arrays.size() > Mesh.ARRAY_TEX_UV2 and arrays[Mesh.ARRAY_TEX_UV2] != null
 
-## 基材质 → 挂了 next_pass 的副本。
 static func _shared(base: Material, light: AssetLightmapRegion, atlas: TextureLayered) -> Material:
 	## 传进来的可能已经是上次挂好的宿主，先还原成它复制自的那份
 	if base.has_meta(BASE_META):
@@ -155,7 +153,6 @@ static func refresh_all() -> void:
 		elif mi.is_inside_tree():
 			mi.call(&"apply_lightmap")
 
-## 摘掉挂上去的光，还原成基材质本身。
 static func clear(mi: MeshInstance3D) -> void:
 	if mi == null or not is_instance_valid(mi) or mi.mesh == null:
 		return
@@ -170,7 +167,6 @@ static func clear(mi: MeshInstance3D) -> void:
 		var base := m.get_meta(BASE_META) as Material
 		mi.set_surface_override_material(i, null if base == mi.mesh.surface_get_material(i) else base)
 
-## 偏移层：图集位置 + 全局参数 + 从基材质取的色面
 static func _pass(base: Material, light: AssetLightmapRegion, atlas: TextureLayered) -> ShaderMaterial:
 	var mat := ShaderMaterial.new()
 	mat.shader = SHADER
@@ -187,7 +183,6 @@ static func _pass(base: Material, light: AssetLightmapRegion, atlas: TextureLaye
 	mat.set_shader_parameter(&"albedo_tint", pbr["albedo_tint"])
 	return mat
 
-## 取基材质的色面。
 static func _pbr_of(base: Material) -> Dictionary:
 	var out := {"albedo_tex": null, "albedo_tint": Color.WHITE}
 	var std := base as StandardMaterial3D

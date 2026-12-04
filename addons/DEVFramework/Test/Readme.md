@@ -3,10 +3,11 @@
 框架只提供断言基建与运行器，用例写在项目 `Scripts/Test/` 下（`test_*.gd`，`extends TestCase`，`test_` 开头的方法自动发现）。
 三种入口：编辑器进程、游戏进程、`run_headless.gd` 命令行（走退出码，可进 CI）。
 
+`TestCase`（断言 + 钩子 `needs_game_process` / `cleanup` / `max_duration_ms` / `is_slow`）、`TestRunner`（`run_all`、`set_freshness_mode`、`merge_summaries`、`render_text`）、`run_headless.gd`（`extends SceneTree`，解析 `--script` / `--game` / `--freshness=` / `--allow-errors` / `--parallel=`）。
+
 ## 跑哪些：按需，不是每次全量
 
-**改完不需要立刻跑全量。** 全量一次 10~30 秒，改动越碎越亏时间，
-而它要回答的只是"这次改动有没有搞坏别处"——点相关的脚本就够了：
+**改完不需要立刻跑全量。** 全量一次 10~30 秒，而它要回答的只是"这次改动有没有搞坏别处"——点相关的脚本就够了：
 
 ```
 -- --script test_vox_write            # 改哪点哪
@@ -14,14 +15,11 @@
 -- --script all                       # 只在收尾/提交前，或改到公共层时
 ```
 
-默认自动并行（`auto_parallelism()`：逻辑核数/2，封顶 8）。
-需要逐用例实时输出时用 `--parallel=1`。
+默认自动并行（`auto_parallelism()`：逻辑核数/2，封顶 8）。需要逐用例实时输出时用 `--parallel=1`。
 
 ## 用例之间共享重型夹具
 
-**造一遍要几秒的东西，别每个用例重造一次。** 实测 `test_road` 16 个用例自报合计
-9.6 秒，墙钟却有 38.6 秒 —— 其中 4 个用例各自 `RoadWorldView.new()` + 建 chunk，
-每次几秒。同样的东西造了四遍。
+**造一遍要几秒的东西，别每个用例重造一次。** 判据：**某个用例里的初始化超过 100ms，且不止一个用例这么做，就该抽夹具。** 纯函数式的小夹具不在此列，造一次只要微秒，抽出来反而绕。
 
 ```gdscript
 # 惰性单例 + cleanup 清空。TestCase 不需要 before_each 钩子，
@@ -41,26 +39,11 @@ func cleanup() -> void:
 		_world = null
 ```
 
-判据：**如果某个用例里的初始化超过 100ms，且不止一个用例这么做，就该抽夹具。**
-纯函数式的小夹具不在此列，造一次只要微秒，抽出来反而绕。
-
 ## 关于 `elapsed` 的口径
 
-`_run_one_case` 记的 `elapsed` 只算"方法执行期间不挂起的时间"，
-有 `await` 的用例会严重低估（自报 2.9s 的用例实际可能跑 5s+）。
-它被三处消费：`max_duration_ms` 超时判定、`overruns` 报告、`PerfTool` 基线 ——
-口径失真会让慢用例漏报。
-
-如果以后要修：`_run_one` 已经拿到协程句柄，在 `await` 前后各记一次墙钟、取差值即可。
-这是纯统计修正，不改行为。**但在修之前，别只信 `elapsed` 这一列判断"哪个用例慢"，
-墙钟才是真的。**
-
-
-| 类 | 职责 |
-|---|---|
-| `TestCase` | 断言 + 钩子：`needs_game_process` / `cleanup` / `max_duration_ms` |
-| `TestRunner` | `run_all(script, mode, logger)`、`set_freshness_mode`、`merge_summaries`、`render_text` |
-| `run_headless.gd` | `extends SceneTree` 的命令行入口，解析 `--script` / `--game` / `--freshness=` / `--allow-errors` / `--parallel=` |
+`_run_one_case` 记的 `elapsed` 只算"方法执行期间不挂起的时间"，有 `await` 的用例会严重低估（自报 2.9s 的用例实际可能跑 5s+）。
+它被三处消费：`max_duration_ms` 超时判定、`overruns` 报告、`PerfTool` 基线 —— 口径失真会让慢用例漏报。
+**判断"哪个用例慢"看墙钟，别只信 `elapsed` 这一列。**
 
 | 断言 | 说明 |
 |---|---|
@@ -100,6 +83,6 @@ godot --headless --path . -s res://addons/DEVFramework/Test/run_headless.gd -- -
 3. **引擎报错也计入失败**：区间内新出现的 error 会被去重、带 `file:line` 记进 `failures`（最多 3 条）。别顺手触发错误看行为；headless 可用 `--allow-errors` 关掉。
 4. 每个 `test_` 方法之后运行器都会 `ResetTool.all()` 复位会话静态态并调 `cleanup()`：cleanup 必须幂等，用例之间不要依赖残留状态。
 5. 判定从严：0 个可执行用例、用例脚本解析失败都算失败；文件名/类名错了会直接红。
-6. **慢用例要用选择器点出来**：用例覆写 `is_slow() -> true`（分钟级：整场回放/实战对拍）。选择器 `"fast"`（默认，等同不传）只跑快用例，`"slow"` 只跑慢用例，`"all"` 快+慢全跑；显式点名某个脚本时一律照跑。理由：慢用例能占掉一次全量八成时间，而日常回归不需要每次回放六分钟。注意 `all` 是字面意义的全部 —— 只要快用例请用默认/`fast`。
+6. **慢用例要用选择器点出来**：用例覆写 `is_slow() -> true`（分钟级：整场回放/实战对拍）。选择器 `"fast"`（默认，等同不传）只跑快用例，`"slow"` 只跑慢用例，`"all"` 快+慢全跑；显式点名某个脚本时一律照跑。慢用例能占掉一次全量八成时间，日常回归不需要每次回放六分钟；注意 `all` 是字面意义的全部，只要快用例请用默认/`fast`。
 7. **报告一律落盘**：子进程由 `run_headless` 用 `--report` 写；游戏进程 / `in_process` 由运行器自己写 —— `user://mcp_test_runs/<pid>_<mode>/report_<时间戳>.json`（每类保留 12 份）。job 超时/断线时这是唯一能取回明细的地方。
-8. **编辑器与游戏进程都开新鲜度闸门**（`dev_framework/test/freshness`，默认 `strict`）：磁盘脚本比进程里已加载的版本新时拒绝跑，`warn` 只警告，`off` 不检查；headless 子进程每次重新加载，不需要这层。游戏进程尤其要注意——`GDScript.reload()` 对**已实例化**的脚本返回 OK 却不换源码（实测 `source_code` 仍是旧的），以前会静默跑旧代码，表现成「改了没用」「探针没有输出」；现在直接拒绝并提示 `control_game stop/start`。用例目录写死 `res://Scripts/Test/`（递归扫 `test_*.gd`，跳过 `.` 开头目录）。
+8. **编辑器与游戏进程都开新鲜度闸门**（`dev_framework/test/freshness`，默认 `strict`）：磁盘脚本比进程里已加载的版本新时拒绝跑，`warn` 只警告，`off` 不检查；headless 子进程每次重新加载，不需要这层。游戏进程尤其要注意 —— `GDScript.reload()` 对**已实例化**的脚本返回 OK 却不换源码，以前会静默跑旧代码，表现成「改了没用」「探针没有输出」；现在直接拒绝并提示 `control_game stop/start`。用例目录写死 `res://Scripts/Test/`（递归扫 `test_*.gd`，跳过 `.` 开头目录）。

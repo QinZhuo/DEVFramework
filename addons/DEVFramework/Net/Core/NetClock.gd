@@ -1,12 +1,8 @@
 class_name NetClock extends RefCounted
 
-## 固定步长逻辑时钟: 把"真实时间"换算成"确定的 tick 序号"。
-##
-## 为什么不能用 ECSTick 的 _process(delta) 直接驱动联机:
-##   变步长下, 同样的输入在不同帧率/不同机器上会算出不同结果;
-##   而且服务端与客户端的 tick 无法对齐, 预测与和解就无从谈起。
-##
-## 这里只负责"该跑第几 tick", 不碰游戏逻辑 —— 由 NetServer/NetClient 各自驱动。
+## 固定步长逻辑时钟: 把真实时间换算成确定的 tick 序号。变步长的 _process(delta) 不行 —— 同样的输入在
+## 不同帧率/不同机器上会算出不同结果, 且服务端与客户端 tick 无法对齐, 预测与和解就无从谈起。
+## 这里只负责「该跑第几 tick」, 不碰游戏逻辑, 由 NetServer/NetClient 各自驱动。
 
 var tick_rate: float = NetProtocol.TICK_RATE
 var _accum: float = 0.0
@@ -18,7 +14,6 @@ var dropped_catchup: int = 0
 var elapsed: float = 0.0
 ## 时间缩放: 1.0 = 正常; 客户端可微调以对齐服务端(0.98~1.02)
 var time_scale: float = 1.0
-## 单次 advance 最多补几个 tick
 var max_catchup: int = NetProtocol.MAX_CATCHUP_TICKS
 
 
@@ -64,16 +59,11 @@ func get_alpha() -> float:
 	return clampf(_accum * tick_rate, 0.0, 1.0)
 
 
-## 把逻辑时钟**平滑地**收敛到目标 tick, 靠调 time_scale 而不是直接 set_tick。
-##
-## 为什么需要它: 客户端只在 WELCOME 时对齐一次, 之后两个进程各按自己的帧率推进。
-## 60Hz 与实际帧率之间那点差异会持续累积 —— 实测跑几分钟后客户端就超前服务端 348 tick,
-## 待确认输入堆到 121 个, HUD 显示"预测滞后 120 tick"。这不是网络问题, 是时钟漂移。
-##
-## 策略(两条路径, 都必须有界):
-##   · 小偏差: 调 time_scale 让它慢慢追上(玩家察觉不到);
-##   · 大偏差: 直接跳。已经差出几秒了, 再慢慢追等于一直玩"几秒前"的世界。
-## 绝不倒退 current_tick —— 那会让已预测的状态凭空回退, 表现为角色瞬移。
+## 把逻辑时钟**平滑地**收敛到目标 tick, 靠调 time_scale 而不是直接 set_tick: 客户端只在 WELCOME 时
+## 对齐一次, 之后两个进程各按自己的帧率推进, 60Hz 与实际帧率的差异会持续累积(实测跑几分钟后客户端
+## 就超前服务端 348 tick, 待确认输入堆到 121 个)—— 这是时钟漂移, 不是网络问题。
+## 策略两条且都必须有界: 小偏差调 time_scale 慢慢追上(玩家察觉不到); 大偏差直接跳, 已经差出几秒了
+## 再慢慢追等于一直玩「几秒前」的世界。绝不倒退 current_tick —— 那会让已预测的状态凭空回退成角色瞬移。
 func steer_to(target_tick: int, max_scale_delta := 0.05) -> void:
 	var diff := target_tick - current_tick
 	var abs_diff := absi(diff)
@@ -91,7 +81,6 @@ func steer_to(target_tick: int, max_scale_delta := 0.05) -> void:
 	time_scale = want
 
 
-## tick 差换算成秒
 func ticks_to_seconds(ticks: int) -> float:
 	return float(ticks) / tick_rate
 

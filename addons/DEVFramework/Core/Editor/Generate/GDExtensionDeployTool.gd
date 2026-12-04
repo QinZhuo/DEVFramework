@@ -7,14 +7,13 @@ extends RefCounted
 ## 约束 1: 必须 extends RefCounted —— EditorScriptMenuTool 会把 extends…
 
 var _host   # GDExtensionRebuild 实例
-## 本次部署是否真的拿到了新库(直接改名 / 实盘兜底都算)。
-## 只给 _stamp 用: 没拿到新库时绝不能改写指纹 —— 那等于把旧产物盖章成新的。
-## 实测踩过: 一次被杀掉的编译留下一份更新的直出名库, 后续构建 make 认为无需重链,
-## 部署回退到旧的规范名文件, 却照样把新指纹写了上去, 于是旧库被永久当成新鲜。
+## 本次部署是否真的拿到了新库(直接改名 / 实盘兜底都算)。只给 _stamp 用: 没拿到新库时绝不能改写
+## 指纹 —— 那等于把旧产物盖章成新的。实测踩过: 被杀掉的编译留下更新的直出名库, 后续 make 认为
+## 无需重链, 部署回退到旧的规范名文件却照样写了新指纹, 于是旧库被永久当成新鲜。
 var _produced := false
 var _probe: GDExtensionProbeTool   # 规范名/架构/声明解析等只读探测
 
-## 部署: 默认名直出 → 实盘最新非常规名动态库 → 已存在规范名, 三级判定后统一**改名**为规范名
+## 三级判定后统一**改名**为规范名。
 func _deploy(target_res: String, info: Dictionary, type: String, arch: String,
 		out_dir_override := "", tgt := "") -> String:
 	var out_dir: String = out_dir_override
@@ -25,26 +24,23 @@ func _deploy(target_res: String, info: Dictionary, type: String, arch: String,
 	_produced = false
 	var actual := ""
 	var direct := _probe._default_out_file(target)   # CMake 默认直出名(刚链接, mtime 最新, 内容必然新鲜)
-	# 已知命名集合 = 默认名 + 本目标全部 类型×架构 规范名: 都是"声明/最终形态"文件,
+	# 已知命名集合 = 默认名 + 本目标全部 类型×架构 规范名(声明/最终形态文件)。
 	var known := PackedStringArray()
 	if direct != "":
 		known.append(direct)
 	for t in GDExtensionProbeTool.GDEXT_TYPES:
 		for a in GDExtensionProbeTool.GDEXT_ARCHS:
 			known.append(_probe._canonical_file(target, t, a))
-	# 默认名存在即可用, **不再要求它是"本次链接"的**(以前靠 mtime ≥ 编译启动来判断)。
-	# 为什么不看 mtime: make 判断"库比 .o 新"就不重链, 这是完全正常的增量行为 ——
-	# 此时盘上那个库确实就是当前代码的产物。指纹早在上一步就判过"该不该编",
-	# 这里再审一次 mtime 只会造成"编译成功但部署失败"(实测: 删掉规范名后又点构建,
-	# make 不重链 → 默认名文件不是本次时间戳 → 找不到产物 → 报部署失败)。
-	# 唯一还需要 mtime 的地方是区分"刚链出来"与"上次留下的", 那只影响日志措辞。
+	# 默认名存在即可用, **不要求它是"本次链接"的**: make 判断"库比 .o 新"就不重链是正常增量行为,
+	# 此时盘上那个库确实就是当前代码的产物; 指纹上一步已判过"该不该编", 再看 mtime 只会造成
+	# "编译成功但部署失败"。mtime 仅用于区分"刚链出来"与"上次留下的"(只影响日志措辞)。
 	var direct_path := "" if direct == "" else String(out_dir).path_join(direct)
 	if direct_path != "" and FileAccess.file_exists(direct_path):
 		_produced = true
 		var direct_fresh: bool = FileAccess.get_modified_time(direct_path) + 5.0 >= float(_host._build_started_unix)
 		if not direct_fresh:
 			_host._log("默认名产物是上一次链接留下的(make 判定无需重链, 属增量正常行为): ", direct)
-		# 默认名存在 → 强制改名归位(覆盖可能残留的旧规范名, 杜绝陈旧命中)
+		# 强制改名归位, 覆盖可能残留的旧规范名, 杜绝陈旧命中。
 		if _rename_lib(out_dir, direct, canonical):
 			_host._log("产物规范命名: ", direct, " → ", canonical)
 			actual = canonical
@@ -52,7 +48,7 @@ func _deploy(target_res: String, info: Dictionary, type: String, arch: String,
 			_host._log("警告: 规范命名失败(文件可能被占用), 保留 ", direct, "; 声明同步将按实盘名对齐。")
 			actual = direct
 	else:
-		# 默认名缺失/非本次产物 → 先实盘取本目标"最新"的非常规名动态库(刚链接完, 最新即本次
+		# 默认名缺失/非本次产物 → 实盘取本目标"最新"的非常规名动态库(刚链接完, 最新即本次)。
 		actual = _probe._scan_dynamic_libs(out_dir, target, known)
 		if actual != "":
 			_produced = true
@@ -70,20 +66,14 @@ func _deploy(target_res: String, info: Dictionary, type: String, arch: String,
 	_host._log("产物已就位: ", _probe._abs_to_res(out_dir).path_join(actual))
 	return actual
 
-## 产物是否"就是当前这份内容编出来的" —— 只比内容指纹, 不比任何时间戳。
-##
-## 为什么不比时间戳: 产物/源码的 mtime 答不出"代码变没变"。git checkout 会把所有文件时间
-## 刷新一遍, 拷贝、还原、部署也会; 而"本项目有没有构建缓存"答的是"这个项目编过没有"。
-## 取决于这些, 就会出现"三个项目同一份源码各编一遍"(实测编出的 .obj 逐字节相同)。
-##
-## 指纹记在产物旁边(addons/<插件>/Native/<产物>.buildinfo), 而该目录在多个项目里往往是
-## **同一个物理目录**(junction) —— 于是 A 项目编过, B 项目打开就是新鲜的, 不必再编。
+## 产物是否"就是当前这份内容编出来的": 只比内容指纹, 不比时间戳(mtime 答不出"代码变没变",
+## git checkout/拷贝/还原都会刷新它)。指纹记在产物旁边(addons/<插件>/Native/<产物>.buildinfo),
+## 而该目录在多个项目里往往是**同一个物理目录**(junction) ⇒ A 编过, B 打开就是新鲜的。
 func _up_to_date(target_res: String, out_dir: String, tgt: String, arch := "") -> bool:
 	var art: String = _host._abs(target_res)
 	if not FileAccess.file_exists(art):
 		return false
-	# 已部署的规范名产物必须是本架构: 共享输出目录下曾出现"arm64 名字里装 x86_64 代码",
-	# 那种文件再新鲜也不能当可用产物复用。arch 为空(调用方未给)时不判。
+	# 必须是本架构: 共享输出目录下出现过"arm64 名字里装 x86_64 代码", 再新鲜也不能复用; arch 为空时不判。
 	if arch != "":
 		var real := _probe._binary_archs(art)
 		if not real.is_empty() and not real.has(arch):
@@ -104,18 +94,17 @@ func _up_to_date(target_res: String, out_dir: String, tgt: String, arch := "") -
 		return false
 	return true
 
-## 部署完成后重写指纹(只在这一步之后, 才能保证"有指纹 == 产物确实是这份内容编的")。
+## 只在这一步重写指纹, 才能保证"有指纹 == 产物确实是这份内容编的"。
 func _stamp(target_res: String, tgt: String) -> void:
 	var art: String = _host._abs(target_res)
 	var src_dir := GDExtensionProbeTool._native_src_dir_of(tgt)
 	if src_dir == "":
 		return
 	var fp := GDExtensionStampTool.compute(src_dir, tgt, _cmake_abs())
-	# 只有"这次真的产出了新库"才盖章。否则(编译被跳过、或产物回退到上次的规范名文件)
-	# 把这次的指纹写上去, 等于给旧二进制发新身份证 —— 之后它对任何内容都判"新鲜"。
+	# 只有"这次真的产出了新库"才盖章: 否则等于给旧二进制发新身份证, 之后它对任何内容都判新鲜。
 	if not _produced:
 		return
-	# 内容没变就不重写: 否则每次点构建都会刷新 sidecar 的 mtime, 白白制造"有变化"的假象。
+	# 内容没变就不重写, 否则每次构建都刷新 sidecar mtime, 制造"有变化"的假象。
 	if fp == "" or fp == GDExtensionStampTool.read(art):
 		return
 	if GDExtensionStampTool.write(art, fp, String(Engine.get_version_info().get("string", ""))):
@@ -123,16 +112,14 @@ func _stamp(target_res: String, tgt: String) -> void:
 	else:
 		_host._log("警告: 构建指纹写入失败(下次会再编一遍): ", art.get_file() + GDExtensionStampTool.SUFFIX)
 
-## 同目录改名。
 func _rename_lib(dir_path: String, from_file: String, to_file: String) -> bool:
 	var from_abs := String(dir_path).path_join(from_file)
 	var to_abs := String(dir_path).path_join(to_file)
 	if from_abs == to_abs:
 		return true
 	if FileAccess.file_exists(to_abs) and DirAccess.remove_absolute(to_abs) != OK:
-		# 被编辑器锁着(已加载的 dll 在 Windows 上删不掉): 旁置一份再覆盖。
-		# 只有一份旧产物值得留(回滚用), 但旁置文件名带 ticks 各不相同, 会越攒越多 ——
-		# 所以旁置前先把同类旧副本清掉, 保证这类文件永远最多 1 个。
+		# 被编辑器锁着(已加载的 dll 在 Windows 上删不掉) → 旁置一份再覆盖; 旁置名带 ticks 会越攒越多,
+		# 所以先清掉同类旧副本, 保证最多 1 个。
 		_drop_old_aside(to_abs)
 		var aside := "%s.old.%d" % [to_abs, Time.get_ticks_usec()]
 		if DirAccess.rename_absolute(to_abs, aside) != OK:
@@ -140,8 +127,8 @@ func _rename_lib(dir_path: String, from_file: String, to_file: String) -> bool:
 		_host._log("旧产物被占用, 已旁置: ", aside.get_file(), "(下次部署时替换)")
 	return DirAccess.rename_absolute(from_abs, to_abs) == OK
 
-## 共享输出目录里的同名直出库若是别的架构(上一轮编译刚覆盖), 删掉它再编 ——
-## 否则 make 认为"产物比目标文件新"不会重链, 部署阶段又把它改名成本架构产物。
+## 同名直出库若是别的架构(上一轮编译刚覆盖)就删掉再编: 否则 make 认为产物比目标文件新不重链,
+## 部署阶段又把它改名成本架构产物。
 func _drop_foreign_artifact(out_dir_override: String, target: String, arch: String) -> void:
 	var def_file := _probe._default_out_file(target)
 	if def_file == "":
@@ -153,7 +140,7 @@ func _drop_foreign_artifact(out_dir_override: String, target: String, arch: Stri
 	if DirAccess.remove_absolute(p) == OK:
 		_host._log("直出库实际架构是 %s(非本轮 %s), 已删除以强制重新链接。" % [", ".join(real), arch])
 
-## 终清: 全部轮次与合并完成后执行一次(轮间零清理, 合并输入绝不误删)。
+## 全部轮次与合并完成后执行一次(轮间零清理, 合并输入绝不误删)。
 func _final_cleanup(targets: Array, gdext_by_target: Dictionary) -> void:
 	var types: Array[String] = _host._build_types if not _host._build_types.is_empty() else ["debug", "release"]
 	var seen := {}
@@ -175,7 +162,7 @@ func _final_cleanup(targets: Array, gdext_by_target: Dictionary) -> void:
 				keep.append(_probe._universal_file(target, bt))
 		_cleanup_native(native_dir, keep)
 
-## lipo 合并: 同类型多架构产物 → universal 单文件, 成功后**删除输入架构文件**
+## 成功后**删除输入架构文件**。
 func _lipo_merge(out_dir_override: String, target: String, type: String, files: Array) -> String:
 	if _probe._os_label() != "macos" or files.size() < 2:
 		return ""
@@ -203,10 +190,9 @@ func _lipo_merge(out_dir_override: String, target: String, type: String, files: 
 		_host._log("已删除合并输入架构产物 %d 项(universal 为最终形态)。" % removed)
 	return _probe._abs_to_res(out_dir).path_join(out_name)
 
-## 声明切换 universal: 合并成功后调用 —— 本平台本类型统一到**无架构后缀的通用键**。
-## 引擎拼库名时只按 平台.类型[.架构](架构取 Engine.get_architecture_name()) 逐级回退,
-## 从不认识 "universal" 这种键名: 写成 macos.release.universal 等于没有这一条, 编辑器/导出包
-## 都会报 "Can't open GDExtension dynamic library"。所以 universal 的正确写法是去掉架构段。
+## 合并成功后本平台本类型统一到**无架构后缀的通用键**: 引擎按 平台.类型[.架构] 逐级回退,
+## 从不认识 "universal" 键名 —— 写成 macos.release.universal 等于没有这一条, 会报
+## "Can't open GDExtension dynamic library"。
 func _gdext_adopt_universal(gdext_res: String, platform: String, type: String, uni_res: String) -> void:
 	var parsed := _probe._gdext_parse(gdext_res)
 	if parsed.is_empty():
@@ -244,8 +230,8 @@ func _gdext_adopt_universal(gdext_res: String, platform: String, type: String, u
 			edits[base_line] = "%s = %s" % [base_key, value]
 			_host._synced.append("%s → %s(切换 universal)" % [base_key, uni_res])
 			_host._log("已同步声明(切换 universal): ", gdext_res, " [", base_key, "] = ", value)
-	# 同平台其它键若指向已被合并删除的文件(如 macOS 的 debug 复用 release 产物),
-	# 一并改指 universal, 否则编辑器(debug 库)启动就 dlopen 失败。
+	# 指向已被合并删除文件的同平台键(如 macOS debug 复用 release 产物)一并改指 universal,
+	# 否则编辑器(debug 库)启动就 dlopen 失败。
 	for pair in siblings:
 		var skey := String(pair[0])
 		var sln := int(pair[1])
@@ -253,7 +239,7 @@ func _gdext_adopt_universal(gdext_res: String, platform: String, type: String, u
 		if declared == "" or declared == uni_res or FileAccess.file_exists(declared):
 			continue
 		if bool(pair[2]):
-			# 架构专属的旁支键(如 macos.debug.arm64)指向的文件已合并删除 → 这是条死键, 删掉
+			# 架构专属旁支键指向的文件已合并删除 → 死键, 删掉。
 			remove_lines[sln] = true
 			_host._synced.append("%s → (删除, 架构产物已合并)" % skey)
 			_host._log("已删除死键(指向的架构产物已合并): ", gdext_res, " [", skey, "]")
@@ -274,7 +260,6 @@ func _gdext_adopt_universal(gdext_res: String, platform: String, type: String, u
 	if FileTool.atomic_write_text(gdext_res, "\n".join(out)) != OK:
 		_host._log("声明写回失败: ", gdext_res)
 
-## 在已过滤的行数组里找 [libraries] 段的插入位置(段内最后一行之后)。
 func _lib_end_of(lines: Array[String]) -> int:
 	var at := -1
 	for i in lines.size():
@@ -295,7 +280,7 @@ func _lib_end_of(lines: Array[String]) -> int:
 		at -= 1
 	return at
 
-## 声明同步: 以实盘产物为准, 把 [libraries] 里"本平台"的键值对齐到本次产物。
+## 以实盘产物为准, 把 [libraries] 里本平台的键值对齐到本次产物。
 func _gdext_sync(gdext_res: String, file_res: String, platform: String, type: String, file: String,
 		canonical := "") -> void:
 	var parsed := _probe._gdext_parse(gdext_res)
@@ -331,7 +316,7 @@ func _gdext_sync(gdext_res: String, file_res: String, platform: String, type: St
 		_host._log("声明写回失败: ", gdext_res)
 		return
 
-	# 本平台没有任何可用的键(纯 CMake 新工程)才补一条; 同名键已存在时改写而非追加,
+	# 本平台没有任何可用键才补一条; 同名键存在时改写而非追加。
 	for ent in parsed["entries"]:
 		if String(ent.get("key")).begins_with(platform + "."):
 			return
@@ -355,7 +340,7 @@ func _cleanup_native(native_dir: String, keep: PackedStringArray) -> void:
 	if dir == null:
 		return
 	var removed := 0
-	# ⚠ 必须包含隐藏文件: Windows 的 ReplaceFile 残留(`xxx.dll~RF123abc.TMP`)与部分改名旁置
+	# ⚠ 必须包含隐藏文件: Windows 的 ReplaceFile 残留(xxx.dll~RF123abc.TMP)与改名旁置都是隐藏的。
 	dir.include_hidden = true
 	dir.list_dir_begin()
 	var entry := dir.get_next()
@@ -371,7 +356,7 @@ func _cleanup_native(native_dir: String, keep: PackedStringArray) -> void:
 				removed += 1
 				_host._log("清理非必要产物: ", entry)
 			elif entry.begins_with("~lib"):
-				# Windows 上 Godot 会把扩展库复制成 `~<原名>` 再加载(为了能覆盖原文件),
+				# Windows 上 Godot 会把扩展库复制成 ~<原名> 再加载(为了能覆盖原文件)。
 				_host._log("跳过引擎运行期副本(重启编辑器后可清理): ", entry)
 			else:
 				_host._log("清理失败(文件可能被占用): ", entry)
@@ -380,15 +365,13 @@ func _cleanup_native(native_dir: String, keep: PackedStringArray) -> void:
 	if removed > 0:
 		_host._log("Native 仅保留 CMake 声明的各平台产物, 已清理 ", removed, " 项。")
 
-## 指纹要读的构建配置**文件**。
-## 必须是文件而不是目录: compute() 对不存在的路径会静默返回空的编译参数段,
-## 于是"编译参数改了也不重编"(实测踩过, 因为两个调用点各自拼路径、其中一个传了目录)。
+## 指纹要读的构建配置**文件**: 必须是文件而不是目录 —— compute() 对不存在的路径会静默返回空参数段,
+## 于是"编译参数改了也不重编"(两个调用点各自拼路径, 其中一个传了目录)。
 func _cmake_abs() -> String:
 	return GDExtensionProbeTool.static_abs(GDExtensionProbeTool.BUILD_ZONE).path_join("CMakeLists.txt")
 
-## 清掉 <库名>.old.* 里除"最新一份"之外的副本。
-## why: 旁置名带 ticks 永不重复, 不做这一步就会在 Native/ 里越攒越多
-## (实测攒下 4 个 1.6 MB 的副本); 留最新的一个够回滚, 多一个都不值。
+## 清掉 <库名>.old.* 里除最新一份之外的副本: 旁置名带 ticks 永不重复, 不清理会越攒越多
+## (实测攒下 4 个 1.6 MB 副本); 留一个够回滚。
 func _drop_old_aside(base_abs: String) -> void:
 	var dir_path := base_abs.get_base_dir()
 	var prefix := base_abs.get_file() + ".old."
@@ -406,14 +389,13 @@ func _drop_old_aside(base_abs: String) -> void:
 	if found.size() <= 1:
 		return
 	found.sort()
-	# 带 ticks 的名字按字典序即为时间序, 保留最后一个(= 最新)
+	# 带 ticks 的名字按字典序即时间序, 保留最后一个。
 	for i in found.size() - 1:
 		dir.remove(found[i])
 
-## 删掉链接器留下的中间产物: 导入库(.dll.a/.lib/.a)与模块定义(.def)。
-## 它们既不是 .gdextension 声明的东西, 也不是运行时要加载的文件, 留在发布目录里
-## 只会让"这个目录该有什么"变得没法一眼判断(还被 git 当成未跟踪文件)。
-## 独立成一次(而不是并进 _final_cleanup): 跳过编译的分支不调终清, 那里也会留下残留。
+## 删掉链接器中间产物(导入库 .dll.a/.lib/.a 与模块定义 .def): 既不是声明的东西也不是运行时加载
+## 的文件, 留着会让"这个目录该有什么"没法一眼判断(还被 git 当未跟踪)。
+## 独立成一次: 跳过编译的分支不调终清。
 func _drop_linker_junk(targets: Array) -> void:
 	var seen := {}
 	for tg in targets:

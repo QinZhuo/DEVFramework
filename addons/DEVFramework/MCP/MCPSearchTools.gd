@@ -2,8 +2,7 @@
 extends RefCounted
 
 ## ======= 代码与资源索引域 =======
-## 工具面: list_dir / search_symbols / search_resource_users。
-## 必须带 @tool 且不声明 class_name, 见 MCPDevServer 顶部说明。
+## 工具面: list_dir / search_symbols / search_resource_users。必须带 @tool 且不声明 class_name(见 MCPDevServer 顶部说明)。
 const MCPResult := preload("res://addons/DEVFramework/MCP/MCPResult.gd")
 const MCPFormat := preload("res://addons/DEVFramework/MCP/MCPFormat.gd")
 const MCPToolContract := preload("res://addons/DEVFramework/MCP/MCPToolContract.gd")
@@ -44,8 +43,7 @@ static func register(add_tool: Callable) -> void:
 
 ## ======= 实现 =======
 
-## 隐藏项一律跳过: .godot/ 是导入缓存, .import/ 是旧版残留, 都不是项目内容。
-## res:// 递归的绝大头都在 .godot/ 里, 不剪枝只会把上下文挤爆。
+## 隐藏项一律跳过(.godot/ 是导入缓存, .import/ 是旧版残留, 都不是项目内容): res:// 递归的绝大头都在 .godot/ 里, 不剪枝只会把上下文挤爆。
 const _HIDDEN_PREFIX := "."
 
 
@@ -77,8 +75,7 @@ static func _list_one(base: String, dir: DirAccess, dirs: Array, files: Array, e
 		if f.begins_with(_HIDDEN_PREFIX):
 			pass
 		elif is_dir:
-			# DirAccess.get_next() 报出的目录名**不带结尾斜杠**, 拼接时必须自己补:
-			# 少了它, base+f 会与下一层的文件名连成 "res://AssetsAudio" 这种不存在的路径。
+			# DirAccess.get_next() 报出的目录名**不带结尾斜杠**, 拼接时必须自己补: 少了它 base+f 会连成 "res://AssetsAudio" 这种不存在的路径。
 			if full_path:
 				dirs.append(base + f + "/")
 			else:
@@ -89,13 +86,11 @@ static func _list_one(base: String, dir: DirAccess, dirs: Array, files: Array, e
 	dir.list_dir_end()
 
 
-## 递归收集目录内容(供 list_dir 使用)。
 static func _collect_dir(base: String, dirs: Array, files: Array, exts: PackedStringArray) -> void:
 	var d := DirAccess.open(base)
 	if d == null:
 		return
-	# 拼路径的前提是 base 以 "/" 收尾: 调用方常传 "res://Assets"(无斜杠),
-	# 少了这一步就会拼出 "res://AssetsAudio/" 这种不存在的路径, 递归当场断在第一层。
+	# 拼路径的前提是 base 以 "/" 收尾(调用方常传 "res://Assets"): 少了这一步就会拼出 "res://AssetsAudio/", 递归当场断在第一层。
 	var prefix := base if base.ends_with("/") else base + "/"
 	var subdirs: Array = []
 	_list_one(prefix, d, subdirs, files, exts, true)
@@ -160,13 +155,11 @@ static func _handle_search_symbols(args: Dictionary) -> Dictionary:
 		var rpath := ResourceUID.uid_to_path(query)
 		if not rpath.is_empty():
 			needles.append(rpath)
-	# 收集文件(仅 .gd 或含 .tscn/.tres)
 	var code_files: Array = []
 	var extensions := PackedStringArray([".gd"])
 	if include_resources:
 		extensions = PackedStringArray([".gd", ".tscn", ".tres"])
 	_collect_files(base_dir, code_files, extensions)
-	# 逐文件扫描
 	var defs: Array = []
 	var refs: Array = []
 	for fpath in code_files:
@@ -227,7 +220,6 @@ static func _collect_files(dir_path: String, out: Array, extensions: PackedStrin
 			continue
 		var full := dir_path.path_join(fname)
 		if dir.current_is_dir():
-			# 跳过隐藏/构建目录
 			if not fname.begins_with(".") and fname != "build" and fname != "Native":
 				_collect_files(full, out, extensions)
 		elif _has_any_ext(fname, extensions):
@@ -268,25 +260,20 @@ static func _match_symbol(line: String, needles: Array) -> Variant:
 	if stripped.begins_with("#"):
 		return null
 	var query := String(needles[0])
-	# 定义: func 名字(
 	if RegEx.create_from_string("\\bfunc\\s+(" + _regex_escape(query) + ")\\s*\\(").search(stripped):
 		return {"type": "function", "symbol": query}
-	# 定义: class_name 名字 或 class 名字
 	if RegEx.create_from_string("\\bclass(?:_name)?\\s+(" + _regex_escape(query) + ")\\b").search(stripped):
 		return {"type": "class", "symbol": query}
 	# 定义: @export var 名字 —— 必须在 variable 之前判, 否则同一行会先落进 variable
 	if RegEx.create_from_string("\\b@export[\\w_() ,]*\\s+var\\s+(" + _regex_escape(query) + ")\\b").search(stripped):
 		return {"type": "export", "symbol": query}
-	# 定义: var 名字 / const 名字
 	if RegEx.create_from_string("\\b(?:var|const)\\s+(" + _regex_escape(query) + ")\\s*(?::|=)").search(stripped):
 		return {"type": "variable", "symbol": query}
-	# 定义: signal 名字(声明) 与引用: emit_signal("名字") / 名字.connect(
 	if RegEx.create_from_string("\\bsignal\\s+(" + _regex_escape(query) + ")\\b").search(stripped):
 		return {"type": "signal", "symbol": query}
 	# 着色器只按行文本判: .gdshader 不在本工具的扫描扩展名里, 但 .gd 的 String 里也可能写着它
 	if stripped.contains("shader") and stripped.contains(query):
 		return {"type": "shader", "symbol": query}
-	# 引用: 任一 needle 命中
 	for needle in needles:
 		if stripped.contains(String(needle)):
 			return {"type": "ref", "symbol": String(needle)}
@@ -312,12 +299,10 @@ static func _match_scene_symbol(line: String, needles: Array) -> Variant:
 			var name_end := name_part.find("\"")
 			if name_end != -1 and name_part.substr(0, name_end) == query:
 				return {"type": "node", "symbol": query}
-	# ext_resource / sub_resource 定义(资源/脚本关联)
 	if stripped.begins_with("[ext_resource") or stripped.begins_with("[sub_resource"):
 		for needle in needles:
 			if stripped.contains(String(needle)):
 				return {"type": "resource", "symbol": String(needle)}
-	# 普通引用: 任一 needle 命中(含属性值引用, 如 script=ExtResource(...) 等)
 	for needle in needles:
 		if stripped.contains(String(needle)):
 			return {"type": "ref", "symbol": String(needle)}
@@ -337,7 +322,6 @@ static func _handle_search_resource_users(args: Dictionary) -> Dictionary:
 	var include_script_refs := VariantTool.get_bool(args, "include_script_refs", true)
 	var include_class_refs := VariantTool.get_bool(args, "include_class_refs", true)
 	var max_results := VariantTool.get_int(args, "max_results", 100)
-	# 目标资源的 UID 与归一化路径
 	var target_uid := ResourceLoader.get_resource_uid(path)
 	var needles: Array = [ResourceUID.ensure_path(path)]
 	if target_uid >= 0:
@@ -350,7 +334,6 @@ static func _handle_search_resource_users(args: Dictionary) -> Dictionary:
 			if String(c.get("path", "")) == target_res_path:
 				target_class_name = str(c.get("name", c.get("class", "")))
 				break
-	# 收集全部代码/资源配置文件
 	var files: Array = []
 	var extensions := PackedStringArray([".gd", ".tscn", ".tres", ".res"])
 	_collect_files("res://", files, extensions)
@@ -389,7 +372,6 @@ static func _handle_search_resource_users(args: Dictionary) -> Dictionary:
 		for dep in deps:
 			var dep_str := String(dep)
 			if dep_str.contains("::"):
-				# uid::<空>::path 三段格式
 				if target_uid >= 0 and dep_str.get_slice("::", 0) == str(target_uid):
 					matched = true
 					break
@@ -480,7 +462,6 @@ static func _collect_deps_recursive(path: String, deps: Dictionary, visited: Dic
 	var sub := ResourceLoader.get_dependencies(path)
 	for dep in sub:
 		var dep_str := String(dep)
-		# 格式: path 或 uid::<空>::path
 		var real := dep_str
 		if dep_str.contains("::"):
 			real = dep_str.get_slice("::", 2)

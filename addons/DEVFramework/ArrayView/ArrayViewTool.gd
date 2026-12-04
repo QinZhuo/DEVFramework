@@ -1,7 +1,6 @@
 ## 数组视图的公共实现（三类视图共用，算法只此一份）：
 class_name ArrayViewTool
 
-## 获取数据项的视图名（= 视图的节点名）。
 static func get_item_name(item, index: int = -1) -> String:
 	var suffix := "" if index < 0 else "_%d" % index
 	if item == null:
@@ -12,7 +11,6 @@ static func get_item_name(item, index: int = -1) -> String:
 			if not view_name.is_empty():
 				return view_name
 		return _class_name_of(item) + suffix
-	## 值类型（Dictionary / bool / int...）：可读且合法的标识符直接当名字，否则退回类型名
 	var text := str(item)
 	return (text if text.is_valid_identifier() else type_string(typeof(item))) + suffix
 
@@ -52,15 +50,13 @@ static func _data_accepts(view: Node, item) -> bool:
 		return typeof(item) == t
 	return true
 
-## ---- 视图列表的通用操作 ----
 
-## 取第 index 个视图（越界 / 空位返回 null）
+## 越界 / 空位返回 null。
 static func get_view(views: Array, index: int) -> Node:
 	if index < 0 or index >= views.size() or not is_instance_valid(views[index]):
 		return null
 	return views[index]
 
-## 释放第 index 个视图并在列表里置空（**不改 data**）。
 static func free_at(views: Array, index: int, pool) -> void:
 	if index < 0 or index >= views.size():
 		return
@@ -68,7 +64,7 @@ static func free_at(views: Array, index: int, pool) -> void:
 		free_view(views[index], pool)
 	views[index] = null
 
-## 把视图列表的长度对齐到 count（多出来的直接释放）
+## 多出来的直接释放。
 static func resize_views(views: Array, count: int, pool) -> void:
 	while views.size() < count:
 		views.append(null)
@@ -77,11 +73,10 @@ static func resize_views(views: Array, count: int, pool) -> void:
 		if is_instance_valid(view):
 			free_view(view, pool)
 
-## 数据项在 data 里的索引（data 空间；data 为空 / 未收录返回 -1）
+## data 为空 / 未收录返回 -1。
 static func index_in_data(data: Array, item) -> int:
 	return data.find(item) if data else -1
 
-## 定位数据项：先查 data，查不到再扫描视图。
 static func index_of_item(data: Array, views: Array, item) -> int:
 	var i := index_in_data(data, item)
 	return i if i >= 0 else index_of_view(views, item)
@@ -108,7 +103,6 @@ static func refresh_item(host, item) -> Node:
 		return rebind_view(host.views, view_index, item)
 	return host.add_item(item)
 
-## 删除某个数据项的视图。
 static func remove_item(host, item) -> void:
 	if item == null:
 		return
@@ -132,14 +126,14 @@ static func rebind(view: Node, item, index: int) -> bool:
 	view.name = get_item_name(item, index)
 	return true
 
-## 空槽显隐（auto_hide_empty）：只让"有视图"的槽位显示
+## auto_hide_empty: 只让"有视图"的槽位显示。
 static func update_slot_visibility(slots: Array, views: Array, enabled: bool) -> void:
 	if not enabled:
 		return
 	for i in slots.size():
 		slots[i].visible = i < views.size() and is_instance_valid(views[i])
 
-## 数据项的类名：优先取脚本的 class_name（如 Item / ItemDef），没有脚本时退回引擎原生类名
+## 没有脚本时退回引擎原生类名。
 static func _class_name_of(item: Object) -> String:
 	var script := item.get_script()
 	if script:
@@ -148,13 +142,13 @@ static func _class_name_of(item: Object) -> String:
 			return cls
 	return item.get_class()
 
-## 按 pool_key 解析池：空 key / 没视图场景 / 编辑器下一律不池化（返回 null）
+## 空 key / 没视图场景 / 编辑器下一律不池化(返回 null)。
 static func resolve_pool(pool_key: String, view_scene: PackedScene) -> Pool:
 	if pool_key.is_empty() or view_scene == null or Engine.is_editor_hint():
 		return null
 	return PoolTool.ensure(pool_key, view_scene.instantiate)
 
-## 惰性解析并写回宿主的 pool（data 可能早于 _ready 赋值），并应用宿主声明的池容量
+## 惰性解析并写回宿主 pool(data 可能早于 _ready 赋值), 同时应用宿主声明的池容量。
 static func ensure_pool(host) -> void:
 	if host.pool == null:
 		host.pool = resolve_pool(host.pool_key, host.view_scene)
@@ -165,7 +159,6 @@ static func ensure_pool(host) -> void:
 	if host.pool.idle_count() == 0 and host.pool.in_use_count() == 0:
 		host.pool.prewarm(size)
 
-## 创建并配置一个数据项的视图实例。
 static func create_view(view_scene: PackedScene, pool: Pool, item, index: int = -1) -> Node:
 	var view: Node = pool.pool_get() if pool else null
 	if view == null:
@@ -173,7 +166,7 @@ static func create_view(view_scene: PackedScene, pool: Pool, item, index: int = 
 			LogTool.error("数组视图", "view_scene 未赋值!")
 			return null
 		view = view_scene.instantiate()
-	## Node 型数据项挂在视图下：必须从旧父节点（上一个拿它的池化视图）迁过来。
+	# Node 型数据项必须从旧父节点(上一个拿它的池化视图)迁过来。
 	if item is Node and item.get_parent() != view:
 		if item.get_parent() != null:
 			item.get_parent().remove_child(item)
@@ -186,7 +179,6 @@ static func create_view(view_scene: PackedScene, pool: Pool, item, index: int = 
 ## 释放标记：tween_free 淡出期间节点仍在树内（也不在 queue_free 队列里）。
 const FREEING_META := &"_array_view_freeing"
 
-## 释放一个视图节点。
 static func free_view(view: Node, pool: Pool) -> bool:
 	if not is_instance_valid(view):
 		return false
@@ -207,7 +199,6 @@ static func free_view(view: Node, pool: Pool) -> bool:
 
 ## ---- 槽位操作（SlotArrayView2D / SlotArrayView3D 共用同一份实现）----
 
-## 按 data 重建全部槽位视图
 static func slot_refresh(host) -> void:
 	host._resize_views()
 	slot_clear(host)
@@ -226,13 +217,12 @@ static func slot_refresh(host) -> void:
 		set_slot_view(host, i, host.data[i])
 	host._update_slot_visibility()
 
-## 清空所有槽位视图（不改 data）
+## 不改 data。
 static func slot_clear(host) -> void:
 	for i in host.views.size():
 		free_at(host.views, i, host.pool)
 	host._update_slot_visibility()
 
-## 按 data 重新对齐：保证 views[i] 显示 data[i]。
 static func slot_resync(host) -> void:
 	host._resize_views()
 	for i in host.views.size():
@@ -251,12 +241,12 @@ static func slot_resync(host) -> void:
 			set_slot_view(host, i, item)
 	host._update_slot_visibility()
 
-## 刷第 index 项：对齐后返回该槽位的视图（越界 / 空数据位返回 null）
+## 对齐后返回该槽位的视图; 越界 / 空数据位返回 null。
 static func slot_refresh_at(host, index: int) -> Node:
 	slot_resync(host)
 	return get_view(host.views, index)
 
-## 追加一项到第一个空槽（满槽则落到最后一格，表现型视图靠它回收最后一格）
+## 满槽则落到最后一格(表现型视图靠它回收最后一格)。
 static func slot_add_item(host, item) -> Node:
 	host._resize_views()
 	var view := set_slot_view(host, find_slot_index(host.views), item)
@@ -270,7 +260,7 @@ static func slot_set_item(host, slot_index: int, item) -> Node:
 	host._update_slot_visibility()
 	return view
 
-## 移除第 index 个视图（**不改 data**）并补洞重排
+## 之后补洞重排。
 static func slot_remove_at(host, index: int) -> void:
 	host._resize_views()
 	if index < 0 or index >= host.views.size():
@@ -290,7 +280,7 @@ static func set_slot_view(host, slot_index: int, item) -> Node:
 		host.views[slot_index] = view
 	return view
 
-## 第一个空槽的索引；全满则返回最后一个（溢出兜底）；没有槽位返回 -1
+## 全满返回最后一个(溢出兜底), 没有槽位返回 -1。
 static func find_slot_index(views: Array) -> int:
 	if views.is_empty():
 		return -1
@@ -299,7 +289,7 @@ static func find_slot_index(views: Array) -> int:
 			return i
 	return views.size() - 1
 
-## 编辑器预览：每个槽位铺一个空视图（owner 为空 ⇒ 不会存进场景）
+## owner 为空 ⇒ 不会存进场景。
 static func slot_preview_setup(host) -> void:
 	if not Engine.is_editor_hint():
 		return
@@ -312,7 +302,7 @@ static func slot_preview_setup(host) -> void:
 		set_slot_view(host, i, null)
 	host._update_slot_visibility()
 
-## 整排间距的缩放系数：整排总长（间距 × (count-1)）超过 max_length 时压到该长度。
+## 整排总长(间距 × (count-1))超过 max_length 时等比压缩间距。
 static func layout_scale(step_length: float, count: int, max_length: float) -> float:
 	if max_length <= 0.0 or count < 2 or step_length <= 0.0:
 		return 1.0

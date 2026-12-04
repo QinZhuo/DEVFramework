@@ -1,18 +1,11 @@
 class_name NetSnapshotCodec extends RefCounted
 
-## 快照的线格式编解码: 把"哪些实体的哪些字段变了"压成字节, 再解回来。
-##
-## 设计要点(每一条都对应一个真实带宽问题):
-##   1. 按 **netId 而非行号** 传输 —— 行号会因结构变化重排, 两端对不上。
-##   2. 字段级差分 —— 只发变化的字段, 静止实体的开销趋近于 0。
-##   3. 变长整数(VarInt) —— tick 和 id 在几百的量级, 用 1~2 字节而不是 4~8。
-##   4. 稀疏行索引 —— 只发"变了的那些行", 而不是整列数组。
-##
+## 快照的线格式编解码。按 **netId 而非行号** 传输(行号会因结构变化重排, 两端对不上); 字段级差分只发变化
+## 的字段, 静止实体开销趋近 0; tick/id 用 VarInt(1~2 字节); 只发变了的行而不是整列稀疏数组。
 ## 编解码两端共用 NetSchema 的字段顺序, 所以 schema 必须一致。
 
-## 编码一个快照。
-## [param snapshot] 形如 {net_id: {comp_name: {field: value}}}
-## [param changed_only] 不为空时, 只编码其中列出的 (net_id, comp, field) 三元组
+## 编码一个快照。[param snapshot] 形如 {net_id: {comp_name: {field: value}}};
+## [param changed_only] 不为空时只编码其中列出的 (net_id, comp, field) 三元组。
 static func encode_snapshot(schema: NetSchema, snapshot: Dictionary,
 		tick: int, base_tick: int, flags: int = 0) -> PackedByteArray:
 	var buf := StreamPeerBuffer.new()
@@ -27,8 +20,7 @@ static func encode_snapshot(schema: NetSchema, snapshot: Dictionary,
 	var ids: Array = snapshot.keys()
 	ids.sort()
 
-	# netId 用**增量**而不是原值: 升序之后相邻两个往往只差 1~2,
-	# 一个 netId 从 2 字节压到 1 字节。实体越多、越密集, 收益越大。
+	# netId 用**增量**而不是原值: 升序后相邻往往只差 1~2, 一个 netId 从 2 字节压到 1 字节, 实体越密收益越大。
 	var prev_id := 0
 	for nid in ids:
 		var cid := int(nid)
@@ -100,8 +92,7 @@ static func decode_snapshot(schema: NetSchema, data: PackedByteArray, offset: in
 	return out
 
 
-## 计算两份快照之间变化的字段集合, 返回 {(net_id, comp, field): true}
-## 与服务端的 "acked 基线" 对比配合使用。
+## 计算两份快照之间变化的字段集合, 返回 {(net_id, comp, field): true}; 与服务端的「acked 基线」对比配合使用。
 static func diff_fields(prev: Dictionary, cur: Dictionary) -> Dictionary:
 	var out := {}
 	for nid in cur:
@@ -128,14 +119,12 @@ static func _comp_index(schema: NetSchema, comp_name) -> int:
 	return 0
 
 
-# ---- 生命周期事件(走可靠通道) ----
-# 差分包丢了下一帧会补, 但"实体没了"丢一次客户端就永远留个幽灵。
+# ---- 生命周期事件(走可靠通道): 差分包丢了下一帧会补, 但「实体没了」丢一次客户端就永远留个幽灵,
 # 所以生成/销毁单独走可靠通道, 且带完整初始字段(新实体在差分里是没有值的)。
 
 
-## 编码一批事件。
-## [param events] 形如 [{type: EVT_SPAWN, net_id: 5, comps: {comp: {f: v}}},
-##                      {type: EVT_DESPAWN, net_id: 7}]
+## 编码一批事件。[param events] 形如 [{type: EVT_SPAWN, net_id: 5, comps: {comp: {f: v}}},
+## {type: EVT_DESPAWN, net_id: 7}]
 static func encode_events(schema: NetSchema, events: Array) -> PackedByteArray:
 	var buf := StreamPeerBuffer.new()
 	buf.big_endian = false
@@ -219,8 +208,7 @@ static func _default_for(type: int):
 	return null
 
 
-# ---- 变长整数 ----
-# 分两套: tick/netId/计数 恒为正, 走无符号版(0..127 只占 1 字节);
+# ---- 变长整数: tick/netId/计数 恒为正走无符号版(0..127 只占 1 字节),
 # 只有可能为负的量(增量、坐标差)才走 zigzag 的有符号版。
 
 static func put_uvarint(buf: StreamPeerBuffer, value: int) -> void:
@@ -278,8 +266,7 @@ static func _put_field(buf: StreamPeerBuffer, type: int, value) -> void:
 			buf.put_float(v3.z)
 
 
-## 世界坐标 -> uint16。钳到 [0, 65535] 而不是溢出: 溢出会变成"跑到地图另一端",
-## 钳制只是贴在边缘, 后者的错误可控得多。
+## 世界坐标 -> uint16。钳到 [0, 65535] 而不是溢出: 溢出会变成「跑到地图另一端」, 钳制只是贴边, 可控得多。
 static func _quant(v: float) -> int:
 	var lo := -NetProtocol.WORLD_QUANT_RANGE
 	var hi := NetProtocol.WORLD_QUANT_RANGE

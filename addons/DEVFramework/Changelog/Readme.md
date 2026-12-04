@@ -3,14 +3,10 @@
 把"这一版改了什么"做成 Def 数据（版本 / 日期 / 分类 / 正文），由工具侧算出"有没有新内容要看"。
 版本号是点分字符串，比较交给 `SaveTool.is_version_newer`；"已读到哪个版本"是进程级静态状态，落存档请自己带。
 
-| 类 | 职责 |
-|---|---|
-| `ChangelogDef` | Def：`entries: Array[ChangelogEntryDef]`，`get_max_version()` 取最高版本 |
-| `ChangelogEntryDef` | Resource：单条记录，`version` / `date` / `category` / `text` / `target` / `debug_only` |
-| `ChangelogTool` | 纯 static：当前版本、待看条目、已读标记 |
+类：`ChangelogDef`（`entries: Array[ChangelogEntryDef]`，`get_max_version()` 取最高版本）、`ChangelogEntryDef`（单条记录：`version` / `date` / `category` / `text` / `target` / `debug_only`）、`ChangelogTool`（纯 static：当前版本、待看条目、已读标记）。
 
 `ChangelogEntryDef.Category`：`NEW`（新增玩法）、`IMPROVE`（优化调整）、`FIX`（修复）、`EVENT`（活动）。
-`ChangelogTool.is_debug_mode()` 转调 `DebugTool.is_debug_mode()`，决定 `debug_only` 条目是否出现。
+`date` 是纯展示文本（`@export_multiline` 的是 `text`），`target` 可关联资源用于"点击跳转"，`debug_only` 为 true 时只在 Debug 模式出现（`ChangelogTool.is_debug_mode()` 转调 `DebugTool`）。
 
 ```gdscript
 if ChangelogTool.has_update():
@@ -22,15 +18,6 @@ var cur := ChangelogTool.get_current_version()    # 项目设置 application/con
 ChangelogTool.load_seen_version(save_data.get("seen_version", ""))   # 读档回填
 ChangelogTool.reset_seen_version()                                   # 清成空串，等于全量未读
 ```
-
-| 条目字段 | 说明 |
-|---|---|
-| `version` | 点分版本串，如 `"0.5.0"` |
-| `date` | 纯展示文本，不参与比较 |
-| `category` | 见上面的 Category |
-| `text` | `@export_multiline` 正文 |
-| `target` | 可选的关联资源（做"点击跳转"用） |
-| `debug_only` | 为 true 时只在 Debug 模式下出现 |
 
 ## 坑
 

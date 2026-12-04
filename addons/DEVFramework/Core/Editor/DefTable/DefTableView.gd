@@ -36,7 +36,6 @@ var editor_plugin: EditorPlugin
 @onready var sel_label: Label = %SelLabel
 @onready var hint_label: Label = %HintLabel
 
-## 当前加载数据
 var rows: Array = []                 # Array[Resource]
 var columns: Array[StringName] = []
 var column_types: Array[int] = []
@@ -52,7 +51,6 @@ var edited_cells: Array[Vector2i] = []
 var first_row := 0
 var last_row := 0
 
-## 排序
 var sorting_by := &"name"
 var sorting_reverse := false
 
@@ -103,11 +101,9 @@ func _ready() -> void:
 	set_process_shortcut_input(true)
 	set_process_unhandled_input(true)
 
-## 递归收集 base 下的所有子目录(含子孙), 返回完整 res:// 路径(带尾部 /)
 func _list_dirs(base: String) -> Array[String]:
 	return FileTool.list_dirs(base)
 
-## 刷新左侧目录树: 按 DEFS_BASE 下的目录层级构建 Tree(父目录可折叠, 选中加载整个子树)
 func _refresh_dir_list() -> void:
 	_dirs = _list_dirs(DEFS_BASE)
 	dir_tree.clear()
@@ -135,7 +131,6 @@ func _refresh_dir_list() -> void:
 			item = child
 	root.collapsed = false
 
-## 获取编辑器文件夹图标(与 FileSystem 停靠面板一致的 Folder 图标)
 func _folder_icon() -> Texture2D:
 	if editor_interface == null:
 		return null
@@ -171,7 +166,6 @@ func _on_dir_selected() -> void:
 		_current_dir += "/"
 	_load_dir(_current_dir)
 
-## 重新加载当前目录(公开入口: 插件在面板首次可见时调用)。
 func refresh() -> void:
 	_load_dir(_current_dir)
 
@@ -221,7 +215,6 @@ func _load_dir(path: String) -> void:
 	count_label.text = "共 %d 个 Def" % rows.size()
 	sel_label.text = "未选中"
 
-## 清空网格中所有单元格节点(目录切换/列结构变化时调用)。
 func _clear_grid_cells() -> void:
 	_recycle_all_rows()
 	first_row = 0
@@ -333,7 +326,6 @@ func _to_text(value, col: int) -> String:
 		_:
 			return str(value)
 
-## 打包数组转展示文本(PackedStringArray 等)
 func _packed_array_to_text(value) -> String:
 	var items: Array = []
 	for item in value:
@@ -464,7 +456,6 @@ static func _enum_value(opts: PackedStringArray, text: String) -> Dictionary:
 			return {"found": true, "value": i}
 	return {"found": false, "value": 0}
 
-## 枚举值的显示文本, 与 _enum_value 互为反向.
 static func _enum_label(opts: PackedStringArray, value: int) -> String:
 	for i in opts.size():
 		var o := opts[i]
@@ -490,7 +481,6 @@ func _type_display_name(t: int) -> String:
 			# 向量/矩形/变换等留给引擎自己命名, 报错时才说得清是哪种类型
 			return type_string(t)
 
-## 将序列化的 JSON 值还原为实际值(资源路径 -> load, 数组/字典递归)
 func _jsonable_to_value(v) -> Variant:
 	if v is Dictionary and v.has("__res"):
 		var p = v["__res"]
@@ -509,7 +499,6 @@ func _jsonable_to_value(v) -> Variant:
 		return d
 	return v
 
-## 将实际值转为可 JSON 序列化的形式(资源 -> {__res: 路径}, 数组/字典递归)
 func _value_to_jsonable(v) -> Variant:
 	if v is Resource:
 		return {"__res": v.resource_path}
@@ -557,7 +546,6 @@ func _compare_values(a, b) -> bool:
 		return a.resource_path < b.resource_path
 	return str(a).filenocasecmp_to(str(b)) < 0
 
-## 计算列宽 + 行高 (单次遍历, 缓存文本测量结果)
 func _compute_layout() -> void:
 	var font := get_theme_font("font", "Label")
 	var fsize := get_theme_font_size("font", "Label")
@@ -593,7 +581,6 @@ func _compute_layout() -> void:
 			var tw := _measure_text_width(measure_text, font, fsize)
 			if is_bb:
 				tw += text.count("[img]") * IMG_PREVIEW_MIN_WIDTH
-			# 列宽扩到能容纳单行文本: 留足 CELL_PADDING 余量。
 			if tw + CELL_PADDING >= column_widths[col] and column_widths[col] < MAX_COL_WIDTH:
 				column_widths[col] = minf(tw + CELL_PADDING, MAX_COL_WIDTH)
 			# 自动行高: 仅显式多行内容(字典/数组/多段描述)按实际渲染高度撑行。
@@ -607,10 +594,9 @@ func _compute_layout() -> void:
 		heights.append(row_h)
 	grid.set_row_heights(heights)
 	frozen_grid.set_row_heights(heights)
-	# 冻结首列宽度跟随 name 列
 	frozen_grid.custom_minimum_size = Vector2(column_widths[0], 0)
 
-## 用复用 RichTextLabel(进树 + reset_size 同步测量)计算 BBCode 文本高度
+## 复用单个 RichTextLabel 测量(进树 + reset_size 才能同步拿到高度)。
 func _ensure_measure_rtl() -> RichTextLabel:
 	if not is_instance_valid(_measure_rtl):
 		_measure_rtl = RichTextLabel.new()
@@ -633,7 +619,7 @@ func _measure_bbcode_height(text: String, width: float) -> float:
 	rtl.reset_size()
 	return rtl.get_content_height() + ROW_V_PADDING
 
-## 测量当前主题下单行文本实际高度 + 垂直余量(替代硬编码 ROW_HEIGHT, 适配不同编辑器字号)。
+## 实测主题字号下单行高度 + 余量(替代硬编码 ROW_HEIGHT)。
 func _measure_line_height() -> float:
 	if not is_inside_tree():
 		return ROW_HEIGHT
@@ -652,7 +638,6 @@ func _is_bbcode(text: String) -> bool:
 static var _re_img: RegEx
 static var _re_tag: RegEx
 
-## 去除 BBCode 标签, 保留纯文本内容(含 [img]..[/img] 与带参标签整体移除)
 func _strip_bbcode(text: String) -> String:
 	var out := text
 	# 正则一次性编译(热路径: 布局阶段每格调用, 逐次 new+compile 开销显著)
@@ -665,7 +650,7 @@ func _strip_bbcode(text: String) -> String:
 	out = _re_tag.sub(out, "", true)
 	return out
 
-## 用纯 Font 测量单行文本宽度(纯文本宽, 不含内边距; 调用方自行加 CELL_PADDING)
+## 纯文本宽, 不含内边距(调用方自行加 CELL_PADDING)。
 func _measure_text_width(text: String, font: Font, fsize: int) -> float:
 	if text == "" or font == null:
 		return 0.0
@@ -701,11 +686,9 @@ func _rebuild_header() -> void:
 	var frozen_header_sc := frozen_header_row.get_parent() as ScrollContainer
 	if frozen_header_sc != null:
 		frozen_header_sc.custom_minimum_size = Vector2(0, header_h)
-	# 冻结首列(列 0)不随横向滚动
 	if columns.size() > 0:
 		frozen_header_row.add_child(_make_header_button(0))
 	frozen_header_row.custom_minimum_size = Vector2(column_widths[0] if columns.size() > 0 else 0, header_h)
-	# 可滚动列(列 1..n-1)
 	for col in range(1, columns.size()):
 		header_row.add_child(_make_header_button(col))
 	header_row.custom_minimum_size = Vector2(_scroll_total_width(), header_h)
@@ -720,7 +703,6 @@ func _make_header_button(col: int) -> Button:
 	btn.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	btn.pressed.connect(_on_header_pressed.bind(col))
 	btn.tooltip_text = String(columns[col])
-	# 表头分隔线。
 	var sb := StyleBoxFlat.new()
 	sb.bg_color = Color(0.16, 0.16, 0.18, 0.35)
 	sb.set_border_width_all(0)
@@ -765,14 +747,12 @@ func _update_header_arrows() -> void:
 		if btn != null:
 			btn.text = _column_header_text(col + 1)
 
-## 可滚动列(列 1..n-1)的宽度数组, 供 scroll grid 布局
 func _scroll_column_widths() -> Array[float]:
 	var w: Array[float] = []
 	for col in range(1, columns.size()):
 		w.append(column_widths[col])
 	return w
 
-## 滚动防抖 + 脏标记 + 延迟 tooltip/预览
 var _scroll_frame_pending := false
 var _fill_count := 0          # 本帧实际填充的格子数(诊断用)
 var _scroll_settle_frame := -1  # 滚动停止后的帧号(延迟预览用)
@@ -850,7 +830,7 @@ var _last_col := 0
 func _pool_key(frozen: bool, kind: int) -> StringName:
 	return StringName(("f" if frozen else "m") + str(kind))
 
-## 散格入池(脱离父节点): 打停泊标记+移出裁剪区, 复用时由调用方重新挂载摆位
+## 打停泊标记 + 移出裁剪区(无绘制无输入), 复用时由调用方重新挂载摆位。
 func _pool_give_cell(cell: DefTableCellClass, frozen: bool) -> void:
 	cell.set_meta(&"cell_parked", true)
 	cell.position = Vector2(CELL_PARK_X, CELL_PARK_X)
@@ -867,7 +847,6 @@ func _pool_give_cell(cell: DefTableCellClass, frozen: bool) -> void:
 		_cell_fill_cache.erase(cell.get_instance_id())
 		cell.queue_free()
 
-## 取散格(池空则新建); 由调用方提供目标父节点完成挂载
 func _pool_take_cell(col: int, frozen: bool, target_parent: Node) -> DefTableCellClass:
 	var bucket: Array = _cell_pool.get(_pool_key(frozen, _display_kind(col)), [])
 	while not bucket.is_empty():
@@ -956,7 +935,6 @@ func _attach_cell(ctl: Control, cells: Dictionary, row: int, col: int) -> DefTab
 	cell.size = Vector2(column_widths[col], ctl.size.y)
 	return cell
 
-## 水平窗口变化: 对既有行做列增删(新增格立即填充)。
 func _sync_row_cells(row: int) -> int:
 	var entry: Dictionary = _live_rows.get(row, {})
 	if entry.is_empty():
@@ -976,7 +954,6 @@ func _sync_row_cells(row: int) -> int:
 		added += 1
 	return added
 
-## 填充一行的全部在窗单元格(行容器定点摆位一次; 格子在行内静态 x 偏移)
 func _fill_row(row: int) -> void:
 	var entry: Dictionary = _live_rows.get(row, {})
 	if entry.is_empty() or row >= rows.size():
@@ -1008,7 +985,6 @@ func _fill_row(row: int) -> void:
 		cell.size = Vector2(column_widths[ci], rh)
 		_fill_cell(cell, Vector2i(ci, row), tint)
 
-## 计算水平可见列窗口。
 func _compute_visible_cols() -> bool:
 	var prev_first := _first_col
 	var prev_last := _last_col
@@ -1034,7 +1010,7 @@ func _compute_visible_cols() -> bool:
 	_last_col = clampi(_last_col + 1, _first_col + 1, columns.size())
 	return _first_col != prev_first or _last_col != prev_last
 
-## 滚动停止后补拉可见 RESOURCE 格预览(滚动中延迟的请求在此统一发出)
+## 滚动中延迟的预览请求在此统一补发。
 func _backfill_resource_previews() -> void:
 	if editor_interface == null or editor_interface.get_resource_previewer() == null:
 		return
@@ -1058,7 +1034,7 @@ func _backfill_resource_previews() -> void:
 			if v is Resource:
 				_request_resource_preview(cell, v)
 
-## 行染色(don-tnowe row stylization): 取该行首个有效 Color 值, 低透明度染整行。
+## 取该行首个有效 Color 值, 低透明度染整行。
 func _compute_row_tints() -> void:
 	_row_tints.clear()
 	for r in rows.size():
@@ -1081,7 +1057,7 @@ func _row_tint_for(row: int) -> Color:
 		tint = Color(tint.r * 0.82, tint.g * 0.82, tint.b * 0.82, tint.a)
 	return tint
 
-## 悬停行高亮(B3, Excel crosshair 风格): 由 DefTableGrid 自绘(hover_row 属性)。
+## 由 DefTableGrid 自绘(hover_row 属性)。
 func _setup_hover_highlight() -> void:
 	grid.mouse_exited.connect(func() -> void: _set_hover_row(-1))
 	frozen_grid.mouse_exited.connect(func() -> void: _set_hover_row(-1))
@@ -1116,7 +1092,6 @@ func _make_cell(pos: Vector2i) -> DefTableCellClass:
 	cell.mouse_entered.connect(_on_cell_mouse_entered.bind(cell))
 	return cell
 
-## 列 -> 显示类型(参考 resources_spreadsheet_view 的类型化单元格)
 func _display_kind(col: int) -> int:
 	if col < 1:
 		return DefTableCellClass.Kind.TEXT
@@ -1137,7 +1112,6 @@ func _display_kind(col: int) -> int:
 			return DefTableCellClass.Kind.DICT
 	return DefTableCellClass.Kind.TEXT
 
-## 该行是否含可预览的资源引用(OBJECT 列): 用于把行撑高以容纳缩略图。
 func _row_has_resource_preview(res: Resource) -> bool:
 	for col in range(1, columns.size()):
 		if column_types[col] != TYPE_OBJECT:
@@ -1195,7 +1169,6 @@ func _fill_cell(cell: DefTableCellClass, pos: Vector2i, tint: Color = Color(1, 1
 	else:
 		is_empty = true
 		cell.set_value_text("")
-	# 对齐
 	cell.set_content_align(HORIZONTAL_ALIGNMENT_CENTER if (is_empty or cell.kind == DefTableCellClass.Kind.BOOL) else HORIZONTAL_ALIGNMENT_LEFT)
 
 ## 取单元格展示文本(带缓存): 计算型 getter 属性(如 EntityDef.tr_desc 递归构建整棵
@@ -1207,7 +1180,6 @@ func _cell_text(res: Resource, col: int) -> String:
 		_text_cache[res] = arr
 	return arr[col]
 
-## 请求资源预览图(参考 resources_spreadsheet_view 的 cell_editor_resource)
 func _request_resource_preview(cell: DefTableCellClass, res: Resource) -> void:
 	if res is Texture2D:
 		cell.set_meta(&"preview_path", res.resource_path)
@@ -1251,13 +1223,11 @@ func _on_cell_gui_input(event: InputEvent, cell: Control) -> void:
 		if pos.y < rows.size() and editor_interface != null:
 			editor_interface.edit_resource(rows[pos.y])
 
-## 定向更新单个单元格选中态(仅当该单元格当前可见), 替代全量遍历
 func _set_cell_selected(cell_pos: Vector2i, selected: bool) -> void:
 	var node := _get_cell_node(cell_pos)
 	if node != null:
 		node.set_selected(selected)
 
-## 定位单元格节点(冻结列或滚动网格), 不可见返回 null。
 func _get_cell_node(cell_pos: Vector2i) -> DefTableCellClass:
 	if not _live_rows.has(cell_pos.y):
 		return null
@@ -1320,7 +1290,6 @@ func _select_cells_to(pos: Vector2i) -> void:
 	_update_sel_label()
 
 func _update_selection_visuals() -> void:
-	# 空选早退(最常见路径); 非空时按 _live_rows 行身份遍历(仅物化列存在)
 	if edited_cells.is_empty():
 		return
 	for row in _live_rows:
@@ -1361,7 +1330,7 @@ func _on_frozen_v_scroll(v: float) -> void:
 	_syncing_scroll = false
 	_schedule_scroll_update()
 
-## 滚动统一入口: 防抖合并同帧多次事件(下一帧统一重建), 并安排"停止检测"补拉预览。
+## 防抖合并同帧多次事件(下一帧统一重建), 并安排"停止检测"补拉预览。
 var _scroll_seq := 0
 
 func _schedule_scroll_update() -> void:
@@ -1384,10 +1353,9 @@ func _on_h_scroll(v: float) -> void:
 	_syncing_scroll = true
 	header_scroll.set_h_scroll(int(v))
 	_syncing_scroll = false
-	# 水平滚动 → 列窗口增删(经统一防抖, 与垂直共用一次重建)
 	_schedule_scroll_update()
 
-## 表头横向滚动反向同步(兜底: 任何表头滚动变化都回到主网格, 保证表头与数据列不错位)
+## 兜底: 表头任何滚动变化都回到主网格, 保证表头与数据列不错位。
 func _on_header_h_scroll(v: float) -> void:
 	if _syncing_scroll:
 		return
@@ -1395,7 +1363,7 @@ func _on_header_h_scroll(v: float) -> void:
 	grid_scroll.set_h_scroll(int(v))
 	_syncing_scroll = false
 
-## 同步冻结列底部高度: 主网格显示横向滚动条时, 冻结列底部补等高的占位, 使 name 列与其它列底部对齐
+## 主网格出横向滚动条时冻结列底部补等高占位, 否则 name 列与其它列底部错位。
 func _sync_frozen_spacer() -> void:
 	if frozen_spacer == null or grid_scroll == null:
 		return
@@ -1416,7 +1384,6 @@ func _copy_selected() -> void:
 			lines.append(_cell_copy_text(_get_value(rows[pos.y], pos.x), pos.x))
 	DisplayServer.clipboard_set("\n".join(lines))
 
-	# 复制反馈: 显示首个单元格的行/列/内容
 	var first: Vector2i = sorted[0] if sorted.size() > 0 else Vector2i()
 	if first.y < rows.size() and first.x < columns.size():
 		var row_name: String = rows[first.y].resource_path.get_file().get_basename()
@@ -1428,7 +1395,7 @@ func _copy_selected() -> void:
 	elif sorted.size() > 0:
 		sel_label.text = "已复制 %d 个单元格" % sorted.size()
 
-## 复制用文本: 保证能与 _from_text 往返还原(原始值序列化)
+## 必须能与 _from_text 往返还原。
 func _cell_copy_text(value, col: int) -> String:
 	if value == null:
 		return ""
@@ -1531,7 +1498,6 @@ func _paste_to_selected() -> void:
 		undo.add_undo_method(self, "_persist_resources", edited_resources.keys(), edited_resources.values())
 		undo.commit_action()
 
-	# 粘贴改值后文本/列宽/行高都可能变化: 失效缓存并整体重算布局。
 	_text_cache.clear()
 	_cell_fill_cache.clear()
 	_compute_layout()
@@ -1566,10 +1532,9 @@ func _persist_resources(res_list: Array, path_list: Array) -> void:
 		editor_interface.get_resource_filesystem().scan()
 
 func _shortcut_input(event: InputEvent) -> void:
-	# 仅当 DefTable 是当前激活的 Main Screen(可见)时才处理快捷键, 避免误吞编辑器其他处的 Ctrl+C/V
 	if not visible or not is_inside_tree():
 		return
-	# 处理 Ctrl+C / Ctrl+V 复制粘贴(在编辑器里 _shortcut_input 比 _unhandled_input…
+	# 用 _shortcut_input: 编辑器自身的 Ctrl+C/V 快捷键会先消费 _unhandled_input。
 	if event is InputEventKey:
 		var key_event := event as InputEventKey
 		if not key_event.pressed:
@@ -1587,7 +1552,6 @@ func _shortcut_input(event: InputEvent) -> void:
 			_paste_to_selected()
 			accept_event()
 			return
-	# 兼容系统内置 ui_copy / ui_paste 动作
 	elif event.is_action_pressed(&"ui_copy"):
 		_copy_selected()
 		accept_event()
@@ -1626,7 +1590,6 @@ func _navigate_vertical(delta: int) -> void:
 	_deselect_all()
 	edited_cells.append(Vector2i(col, target_y))
 	_ensure_row_visible(target_y)
-	# ensure 可能触发虚拟化重建, 此处全量刷新选中态
 	_update_selection_visuals()
 	_update_sel_label()
 	if editor_interface != null:
@@ -1641,13 +1604,12 @@ func _navigate_horizontal(delta: int) -> void:
 	var new_pos := Vector2i(col, current_y)
 	edited_cells.append(new_pos)
 	_ensure_col_visible(col)
-	# ensure 可能重建格子, 选中态要在之后刷
 	_set_cell_selected(new_pos, true)
 	_update_sel_label()
 	if editor_interface != null and current_y < rows.size():
 		editor_interface.edit_resource(rows[current_y])
 
-## 横向滚动到列可见(列 0 是冻结的 name 列, 不参与滚动)
+## 列 0 是冻结的 name 列, 不参与滚动。
 func _ensure_col_visible(col: int) -> void:
 	var idx := col - 1
 	if idx < 0 or idx >= grid.column_offsets.size():

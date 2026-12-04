@@ -1,9 +1,8 @@
 class_name ECSSpatialIndex
 extends RefCounted
 
-## ECS 空间索引 —— 网格分桶, 快速邻居查询。
-## 索引里存的是**行号**(与 world.query_rows / get_column 同一套下标, 列按行取值),
-## 不是实体 ID; 要实体对象请再走 world.query_entities(rows)。
+## ECS 空间索引 —— 网格分桶, 快速邻居查询。索引里存的是**行号**(与 query_rows/get_column 同一套下标),
+## 不是实体 ID; 要实体请再走 world.query_entities(rows)。
 
 var world: ECSWorld
 var comp: Script          # 位置组件
@@ -15,18 +14,17 @@ var _cell_entities := {}  # 行号 -> 所在格(快速移除)
 var _struct_v := -1       # 建索引时的全局结构版本
 var _comp_v := -1         # 建索引时该位置组件的结构版本
 
-## 需要世界 + 位置组件 + 位置字段 + 网格大小
 func _init(p_world: ECSWorld, p_comp: Script, p_field: StringName = &"pos", p_cell_size: float = 64.0) -> void:
 	world = p_world
 	comp = p_comp
 	field = p_field
 	cell_size = maxf(p_cell_size, 1.0)
 
-## 重建索引(实体移动后调用; 一般每帧一次)
+## 实体移动后调用, 一般每帧一次。
 func rebuild() -> void:
 	_cells.clear()
 	_cell_entities.clear()
-	# 先记版本再取数据: 取的过程中若有结构变更, 下次查询会发现版本不符而重来
+	# 先记版本再取数据: 取的过程中若有结构变更, 下次查询会发现版本不符而重来。
 	_struct_v = world.struct_version()
 	_comp_v = world.comp_version(comp)
 	var rows: PackedInt32Array = world.query_rows(comp, [], [])
@@ -40,19 +38,18 @@ func rebuild() -> void:
 		_cells[key].append(e)
 		_cell_entities[e] = key
 
-## 行号是 swap-remove 维护的, 结构一变(增删实体/组件)旧索引就会指向错行。
-## 三个查询入口都先过这里: 版本不符就地重建, 拿到的行号永远对应当前世界。
+## 行号由 swap-remove 维护, 结构一变旧索引就指向错行。三个查询入口都先过这里:
+## 版本不符就地重建, 拿到的行号永远对应当前世界。
 func _ensure_fresh() -> void:
 	if _struct_v != world.struct_version() or _comp_v != world.comp_version(comp):
 		rebuild()
 
 
-## 半径查询: 返回以 pos 为中心、radius 范围内(含 comp 组件)的**行号**数组。
+## 以 pos 为中心、radius 内的**行号**数组(含 comp 组件)。
 func query_radius(pos: Vector2, radius: float) -> Array[int]:
 	_ensure_fresh()
 	var out: Array[int] = []
 	var radius2 := radius * radius
-	# 计算覆盖的网格范围
 	var min_gx := int(floor((pos.x - radius) / cell_size))
 	var max_gx := int(floor((pos.x + radius) / cell_size))
 	var min_gy := int(floor((pos.y - radius) / cell_size))
@@ -71,7 +68,7 @@ func query_radius(pos: Vector2, radius: float) -> Array[int]:
 					out.append(e)
 	return out
 
-## 单位距离内最近实体(用于"最近敌人"逻辑)
+## "最近敌人"逻辑用。
 func query_nearest(pos: Vector2, radius: float) -> int:
 	var candidates := query_radius(pos, radius)
 	if candidates.is_empty():
@@ -86,7 +83,7 @@ func query_nearest(pos: Vector2, radius: float) -> int:
 			best = e
 	return best
 
-## 快速最近实体: 只查所在格及相邻 8 格(比 query_nearest 的半径扫描快)。
+## 只查所在格及相邻 8 格(比 query_nearest 的半径扫描快)。
 func query_cell_nearest(pos: Vector2, max_dist: float, exclude: int = -1) -> int:
 	_ensure_fresh()
 	var pos_col: PackedVector2Array = world.get_column(comp, field)
@@ -108,7 +105,6 @@ func query_cell_nearest(pos: Vector2, max_dist: float, exclude: int = -1) -> int
 					best = e
 	return best
 
-## 网格 key
 func _cell_key(p: Vector2) -> String:
 	var gx := int(floor(p.x / cell_size))
 	var gy := int(floor(p.y / cell_size))

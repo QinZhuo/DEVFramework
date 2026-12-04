@@ -2,7 +2,6 @@
 class_name CSVDataAccess
 extends RefCounted
 
-## Load CSV file and return dictionary (ID -> data dictionary)
 static func load_csv_data(path: String) -> Dictionary[String, Dictionary]:
 	var data: Dictionary[String, Dictionary] = {}
 	var file = FileAccess.open(path, FileAccess.READ)
@@ -34,47 +33,41 @@ static func load_csv_data(path: String) -> Dictionary[String, Dictionary]:
 	file.close()
 	return data
 
-## Save dictionary to CSV file.
 static func save_csv_data(path: String, data: Dictionary[String, Dictionary]) -> void:
 	if !path.ends_with(".csv"):
 		path += ".csv"
 
 	if data.is_empty():
 		LogTool.warn("表格", "没有数据可保存到CSV:", path)
-		# 优化：数据为空时，只写空列头，保留文件结构
+		# 数据为空时只写空列头, 保留文件结构。
 		_write_empty_csv(path)
 		return
 
-	# 优化：在打开写文件之前先读取现有列顺序
+	# 打开写文件前先读现有列顺序。
 	var existing_columns := _read_columns(path)
 
-	# 收集所有列，保持现有列顺序
 	var all_columns: Array[String] = []
 
-	# 先添加现有列（保持顺序）
 	for col in existing_columns:
 		if !all_columns.has(col):
 			all_columns.append(col)
 
-	# 再添加数据中的新列
 	for id in data:
 		var entry: Dictionary = data[id]
 		for col in entry:
 			if !all_columns.has(col):
 				all_columns.append(col)
 
-	# 写文件
 	var file = FileAccess.open(path, FileAccess.WRITE)
 	if file == null:
 		LogTool.error("表格", "无法写入CSV文件:", path)
 		return
 
-	# 写列头
 	var header = ["id"]
 	header.append_array(all_columns)
 	file.store_csv_line(header)
 
-	# 写内容（按 ID 排序）
+	# 按 ID 排序写出(排序保证 diff 可读)。
 	var sorted_ids: Array[String] = []
 	sorted_ids.assign(data.keys())
 	sorted_ids.sort()
@@ -89,7 +82,7 @@ static func save_csv_data(path: String, data: Dictionary[String, Dictionary]) ->
 	file.close()
 	LogTool.log("表格", "CSV文件已保存到:", path)
 
-## 读取 CSV 的列顺序（不含 id）
+## 不含 id。
 static func _read_columns(path: String) -> Array[String]:
 	var file = FileAccess.open(path, FileAccess.READ)
 	if file == null:
@@ -103,7 +96,7 @@ static func _read_columns(path: String) -> Array[String]:
 		columns.append(header_line[i])
 	return columns
 
-## 写入空的 CSV 文件（仅列头）
+## 仅列头。
 static func _write_empty_csv(path: String) -> void:
 	var file = FileAccess.open(path, FileAccess.WRITE)
 	if file == null:
@@ -111,39 +104,35 @@ static func _write_empty_csv(path: String) -> void:
 	file.store_csv_line(PackedStringArray(["id"]))
 	file.close()
 
-## 获取单个值
 static func get_csv_value(path: String, id: String, column: String, default: String = "") -> String:
 	var data := load_csv_data(path)
 	var row: Dictionary = data.get(id.strip_edges(), {})
 	return row.get(column, default)
 
-## 设置单个值（完整读写一次）
+## 完整读写一次。
 static func set_csv_value(path: String, id: String, column: String, value: String):
 	var data := load_csv_data(path)
 	data.get_or_add(id.strip_edges(), {})[column] = value
 	save_csv_data(path, data)
 
-## 批量更新数据（一次读写，适用于多处修改的场景）
+## 一次读写, 多处修改时用它。
 static func update_csv_data(path: String, modify: Callable) -> void:
 	var data := load_csv_data(path)
 	modify.call(data)
 	save_csv_data(path, data)
 
-## 删除一行
 static func remove_row(path: String, id: String) -> void:
 	var data := load_csv_data(path)
 	if data.erase(id.strip_edges()):
 		save_csv_data(path, data)
 
-## 检查 CSV 文件是否包含指定列
 static func has_column(path: String, column: String) -> bool:
 	return _read_columns(path).has(column)
 
-## 获取 CSV 文件的所有列名（不含 id）
 static func get_columns(path: String) -> PackedStringArray:
 	return PackedStringArray(_read_columns(path))
 
-## 将 locale 映射到 CSV 中匹配度最高的列名
+## 映射到匹配度最高的列名。
 static func _locale_to_column(path: String, locale: String) -> String:
 	if locale.is_empty():
 		return "en"
@@ -152,7 +141,6 @@ static func _locale_to_column(path: String, locale: String) -> String:
 	if csv_columns.is_empty():
 		return "en"
 
-	# 用 Godot 内置的 compare_locales 找最佳匹配列
 	var best := csv_columns[0]
 	var best_score := 0
 	for col in csv_columns:
@@ -160,21 +148,20 @@ static func _locale_to_column(path: String, locale: String) -> String:
 		if score > best_score:
 			best_score = score
 			best = col
-	## 表头里还没有这个语种(一个都不匹配)时拿 locale 当新列名: 否则会落到第一列, 把那里的译文覆盖掉。
+	# 一个都不匹配时拿 locale 当新列名: 否则会落到第一列, 覆盖那里的译文。
 	if best_score <= 0:
 		return locale
 	return best
 
-## 确保 CSV 文件存在，不存在则创建一个空文件（仅 id 列头）
+## 不存在则创建(仅 id 列头)。
 static func ensure_csv_headers(path: String) -> void:
 	if not path.ends_with(".csv"):
 		path += ".csv"
 
-	# 用 FileAccess.file_exists 替代 open→close 检查，更轻量
+	# 用 file_exists 而不是 open→close, 更轻量。
 	if FileAccess.file_exists(path):
 		return
 
-	# 文件不存在 → 创建
 	var file := FileAccess.open(path, FileAccess.WRITE)
 	if file == null:
 		LogTool.error("表格", "无法创建CSV文件:", path)
@@ -183,22 +170,20 @@ static func ensure_csv_headers(path: String) -> void:
 	file.close()
 	LogTool.log("表格", "CSV文件已创建:", path)
 
-## 写入翻译值到 CSV（自动将 locale 映射到列名）
+## 自动把 locale 映射到列名。
 static func set_translation_value(path: String, id: String, locale: String, value: String) -> void:
 	ensure_csv_headers(path)
 	var col := _locale_to_column(path, locale)
 	set_csv_value(path, id, col, value)
 
-## 重新加载 CSV 对应的翻译文件，使修改立即生效
+## 使修改立即生效。
 static func apply_translation(csv_path: String, locale: String) -> void:
-	# 强制触发 Godot 重导入 CSV（确保 .translation 文件是最新的）
+	# 强制重导入 CSV, 确保 .translation 是最新的。
 	if ResourceLoader.exists(csv_path):
 		ResourceLoader.load(csv_path, "", ResourceLoader.CACHE_MODE_REPLACE)
-	# 优先使用 TranslationTool 统一刷新
 	if TranslationTool.get_current_locale() != "":
 		TranslationTool.set_locale(TranslationTool.get_current_locale())
 		return
-	# 回退：直接加载对应 .translation 文件到 TranslationServer
 	var translation_path := csv_path.get_basename() + "." + locale + ".translation"
 	if ResourceLoader.exists(translation_path):
 		ResourceLoader.load(translation_path, "", ResourceLoader.CACHE_MODE_REPLACE)

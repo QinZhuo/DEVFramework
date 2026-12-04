@@ -2,18 +2,15 @@
 extends RefCounted
 
 ## ======= MCP 多实例中枢(实例注册表 + 目标路由 + HTTP 转发) =======
-##   · 机器级固定端口(见 MCPDevServer.SETTING_HUB_PORT)只有一个实例能持有, 即中枢;
-##   · 其余实例各绑系统分配的临时端口(listen(0)), 每 4 秒向中枢登记一次;
-##   · 中枢对外只暴露固定端口那一个 MCP 端点, 工具表是它的全量工具(每个多一个可选 instance);
-##   · 中枢退出后成员心跳连续失败 → 抢绑固定端口(bind 原子), 抢到的成为新中枢。
+## 机器级固定端口只有一个实例能持有, 即中枢; 其余实例各绑系统分配的临时端口(listen(0)), 每 4 秒向中枢登记一次(登记即续约)。
+## 中枢对外只暴露固定端口那一个端点, 工具表每项多一个可选 instance; 中枢退出后成员连续失败即抢绑固定端口, 抢到者成为新中枢。
 
 ## 心跳周期: 成员每隔这么久向中枢登记一次(登记即续约, 不另设 ping)。
 const HEARTBEAT_MS := 4000
 ## 转发时带的协议版本头: 与 MCP 端点共用同一个常量, 不各写一份。
 const MCPTransport := preload("res://addons/DEVFramework/MCP/MCPTransport.gd")
-## 成员存活上限: 心跳停止超过这个时长即从表中剔除。
-## 它只用于"手动关掉一个编辑器"后的清理 —— 崩溃/强杀同样走这条路径, 故不能太长(否则
-## 会对着已死的实例报错); 也不能太短(否则一次 GC 卡顿就被误判为退出)。
+## 成员存活上限: 心跳停止超过它就剔除。只用于"手动关掉一个编辑器"后的清理(崩溃/强杀同路径),
+## 故不能太长(否则对着已死的实例报错), 也不能太短(否则一次 GC 卡顿就被误判为退出)。
 const MEMBER_TTL_MS := 20000
 ## 连接阶段的独立超时(见 post_json)。本机回环握手是微秒级, 2 秒足够宽容。
 ## **不能**与工具执行超时共用: 后者可达 610 秒, 会让"目标已关闭"表现为挂死十分钟。
@@ -28,32 +25,27 @@ const HUB_HEALTH_PATH := "/hub/health"
 ## 默认目标落盘的文件名(机器级共享; 目录见 _target_path)
 const TARGET_FILE := "devframework_mcp_target.json"
 
-## 测试用: 覆盖目标状态文件路径。空 = 用默认位置。
-## 用例必须设它 —— 否则跑一次测试就会改掉开发者真实会话的默认目标。
+## 测试用: 覆盖目标状态文件路径(空 = 默认位置)。用例必须设它 —— 否则跑一次测试就会改掉开发者真实会话的默认目标。
 static var target_path_override := ""
 
 ## uid -> 实例条目。条目形状见 _make_entry()。
 var members := {}
 # 最近离开的实例(uid → {name, project_path, at_ms, clean, reason}), clean=false 表示没走注销(崩溃/强杀)。
-# 这是"项目是不是崩了"的唯一判据 —— 心跳超时被 prune 掉的人不会自己说再见。
-# clean=false 的语义只在这里产生, list_instances 与 launch_project 都靠它回溯。
+# 这是"项目是不是崩了"的唯一判据 —— 心跳超时被 prune 掉的人不会自己说再见, list_instances 与 launch_project 靠它回溯。
 var recent_exits := {}
-## 默认目标(服务端唯一的全局状态)。三个字段一起落盘: uid 里的进程号会变,
-## instance_id 重启不变, 用于 uid 失效后重解析。
+## 默认目标(服务端唯一的全局状态)。三个字段一起落盘: uid 里的进程号会变, instance_id 重启不变, 用于 uid 失效后重解析。
 var active_instance := ""        # 目标 uid(带进程号, 唯一)
 var active_instance_id := ""     # 目标项目级身份(重启不变, uid 失效时的恢复依据)
 var active_project_path := ""    # 目标项目路径(仅用于报错/展示)
 var _target_loaded := false
 
-## 本实例身份
 var own_uid := ""
 var own_instance_id := ""
 var own_name := ""
 var own_project_path := ""
 ## 本实例的 MCP 端口(中枢=固定端口, 成员=系统分配的临时端口)
 var own_port := 0
-## 用户可读别名(联机时按角色命名: host / client1 / client2), 供 instance 参数直接选中。
-## 唯一性不做强校验 —— 撞名时 resolve 会报"有歧义", 与 uid 的现有行为一致。
+## 用户可读别名(联机时按角色命名: host / client1 / client2), 供 instance 参数直接选中。撞名不做强校验 —— resolve 会报"有歧义"。
 var own_label := ""
 ## 本实例角色: "editor" / "game" / ""(未知)。list_instances 用它区分编辑器与游戏进程。
 var own_role := ""
@@ -66,8 +58,7 @@ var hub_instance_id := ""
 var registered := false
 ## 成员侧: 连续登记失败次数(达到阈值才尝试接管, 避免中枢一次卡顿就抢端口)
 var fail_streak := 0
-## 转发时带去的中枢鉴权(见 MCPDevServer.SETTING_TOKEN)。各实例须用同一个值,
-## 否则跨实例转发会被目标以 401 拒掉 —— 这是可见的失败, 比静默放行好。
+## 转发时带去的中枢鉴权(见 MCPDevServer.SETTING_TOKEN)。各实例须用同一个值, 否则跨实例转发会被目标以 401 拒掉 —— 可见的失败比静默放行好。
 var auth_token := ""
 
 
@@ -92,8 +83,7 @@ static func make_instance_id(project_name: String, project_path: String) -> Stri
 	return "%s@%s" % [safe_name(project_name), hash8(_normalize_path(project_path))]
 
 
-## 路径规范化: 反斜杠统一 + 去尾分隔符 + 转小写。
-## **传进来的必须是绝对路径**(调用方负责 globalize), 否则所有项目会撞成同一个 id。
+## 路径规范化: 反斜杠统一 + 去尾分隔符 + 转小写。**传进来的必须是绝对路径**(调用方负责 globalize), 否则所有项目会撞成同一个 id。
 static func normalize_path(path: String) -> String:
 	var norm := path.strip_edges().replace("\\", "/")
 	while norm.ends_with("/"):
@@ -130,8 +120,7 @@ func set_self(uid: String, instance_id: String, project_name: String, project_pa
 	own_uid = uid
 	own_instance_id = instance_id
 	own_name = project_name
-	# 存规范化后的路径(去尾分隔符/统一斜杠): globalize_path("res://") 带尾斜杠, 原样存会让
-	# 同一项目在不同会话里比对不上。
+	# 存规范化后的路径: globalize_path("res://") 带尾斜杠, 原样存会让同一项目在不同会话里比对不上。
 	own_project_path = normalize_path(project_path)
 	members[uid] = _make_entry(uid, instance_id, project_name, own_project_path, own_port, true)
 
@@ -168,12 +157,10 @@ func _make_entry(uid: String, instance_id: String, project_name: String, project
 		"project_path": project_path,
 		"port": int(port),
 		"is_self": is_self,
-		# 同一项目多开(联机调试)时 instance_id 会重复, 光靠它选不中目标。
-		# label 是用户可读且可为空的别名, 由调用方经 instance 参数直接指定。
+		# 同一项目多开(联机调试)时 instance_id 会重复, 光靠它选不中目标; label 是用户可读且可为空的别名。
 		"label": own_label,
 		"role": own_role,
-		# pid 也进条目: uid 尾巴上虽然有一个, 但那是字符串, 要手动清理时得自己切出来。
-		# 有了这个字段, list_instances 直接给出可用的 pid。
+		# pid 也进条目: uid 尾巴上那个只是字符串, 要手动清理时得自己切出来。
 		"pid": OS.get_process_id(),
 		"last_seen": Time.get_ticks_msec(),
 		# 首次登记时间: 崩溃时用它算 uptime —— "启动 3 秒就崩"和"跑了 9 小时才崩"是两类问题
@@ -181,8 +168,7 @@ func _make_entry(uid: String, instance_id: String, project_name: String, project
 	}
 
 
-## 中枢侧: 接收一条登记(幂等 upsert)。**不接受覆盖自身条目** —— 自己那份以本地为准,
-## 否则一个成员(或伪造的 uid)就能把中枢自己的端口改掉。
+## 中枢侧: 接收一条登记(幂等 upsert)。**不接受覆盖自身条目** —— 自己那份以本地为准, 否则一个成员(或伪造的 uid)就能把中枢自己的端口改掉。
 func upsert(data: Dictionary) -> void:
 	var uid := str(data.get("uid", "")).strip_edges()
 	if uid.is_empty() or uid == own_uid:
@@ -211,8 +197,7 @@ func touch_self() -> void:
 		members[own_uid]["last_seen"] = Time.get_ticks_msec()
 
 
-## 剔除心跳超时的成员。必须在**每次访问注册表前**调用(中枢的 handle 与对外快照都会调),
-## 否则"刚关掉的那个编辑器"会在 TTL 内继续被当成可选目标, 调它只会等超时。
+## 剔除心跳超时的成员。必须在**每次访问注册表前**调用(handle 与对外快照都会调), 否则"刚关掉的那个编辑器"在 TTL 内仍会被当成可选目标。
 func prune(now: int = -1) -> void:
 	var t := now if now >= 0 else Time.get_ticks_msec()
 	for uid in members.keys():
@@ -220,8 +205,7 @@ func prune(now: int = -1) -> void:
 		if bool(e.get("is_self", false)):
 			continue
 		if t - int(e.get("last_seen", 0)) > MEMBER_TTL_MS:
-			# 心跳超时 = 该实例**没有走正常注销**(崩溃/被强杀/断电)。
-			# 这正是"怎么知道项目崩了"的判据: 正常关闭会先 unregister(clean=true)。
+			# 心跳超时 = 该实例**没有走正常注销**(崩溃/被强杀/断电) —— 这正是"怎么知道项目崩了"的判据。
 			_note_exit(e, false, "heartbeat_timeout")
 			members.erase(uid)
 
@@ -275,9 +259,8 @@ func last_exit_for(project_path: String) -> Dictionary:
 	return best
 
 
-## 崩溃环判定: 同一项目在 window_ms 内**非正常退出** >= limit 次 → 不建议再自动拉起。
+## 崩溃环判定: 同一项目在 window_ms 内**非正常退出** >= limit 次 → 不建议再自动拉起(思路取自 systemd 的 StartLimitBurst)。
 ## 额外区分"启动期崩溃"(uptime < 60s): 那基本是原生库/初始化问题, 重启无用。
-## 思路取自 systemd 的 StartLimitBurst / StartLimitIntervalSec。
 func crash_loop(project_path: String, limit := 3, window_ms := 600000) -> Dictionary:
 	_journal_load()
 	var want := project_path.simplify_path()
@@ -329,8 +312,7 @@ func exits_snapshot(limit := 5) -> Array:
 	return out.slice(0, limit)
 
 
-## 成员侧: 用中枢回包里的实例表**整体替换**非自身条目。
-## 这样成员的 list_instances 也能看到全机器, 而不只是自己。
+## 成员侧: 用中枢回包里的实例表**整体替换**非自身条目, 这样成员的 list_instances 也能看到全机器。
 func sync_from_snapshot(instances: Array) -> void:
 	var self_entry: Variant = members.get(own_uid, null)
 	members = {}
@@ -346,8 +328,7 @@ func sync_from_snapshot(instances: Array) -> void:
 			continue
 		var copy: Dictionary = e.duplicate(true)
 		copy["is_self"] = false
-		# 中枢给的是 age_ms(相对它自己的时钟), 换算回本进程时间轴, 否则 prune 会拿中枢的
-		# 时间轴去比本进程的, 条目永远不过期。
+		# 中枢给的是 age_ms(相对它自己的时钟), 换算回本进程时间轴, 否则 prune 会拿两条不同的时间轴去比, 条目永远不过期。
 		copy["last_seen"] = now - int(e.get("age_ms", 0))
 		members[uid] = copy
 
@@ -367,8 +348,7 @@ func live_members() -> Array:
 	return out
 
 
-## 对外可读快照(list_instances 工具 / /hub/instances), 附带 age_ms(心跳有多旧)与 is_hub。
-## **必须先 prune**: 列出已死的成员, 调用方就会选中它并收到一次转发超时。
+## 对外可读快照(list_instances 工具 / /hub/instances), 附带 age_ms 与 is_hub。**必须先 prune**: 列出已死的成员, 调用方就会选中它并收到一次转发超时。
 func snapshot(now: int = -1) -> Array:
 	var t := now if now >= 0 else Time.get_ticks_msec()
 	prune(t)
@@ -376,8 +356,7 @@ func snapshot(now: int = -1) -> Array:
 	for e in live_members():
 		var item: Dictionary = (e as Dictionary).duplicate()
 		item["age_ms"] = t - int(item.get("last_seen", t))
-		# 只有自己的条目由本地判定; 别人的条目必须沿用中枢快照里的 is_hub ——
-		# 否则成员进程里看中枢也是 is_hub=false, 客户端会以为这台机器没有中枢。
+		# 只有自己的条目由本地判定; 别人的条目必须沿用中枢快照里的 is_hub, 否则成员进程里看中枢也是 is_hub=false。
 		if str(item.get("uid", "")) == own_uid:
 			item["is_hub"] = hub_mode
 		item.erase("last_seen")
@@ -385,8 +364,7 @@ func snapshot(now: int = -1) -> Array:
 	return out
 
 
-## 按 instance_id(= 项目级身份)查条目。**同项目多开时会把多个命中都返回**, 由调用方自己决定
-## 怎么呈现。
+## 按 instance_id(项目级身份)查条目: **同项目多开时会把多个命中都返回**, 由调用方决定怎么呈现。
 func find_all_by_instance_id(instance_id: String) -> Array:
 	var out: Array = []
 	if instance_id.is_empty():
@@ -404,10 +382,8 @@ func find_by_uid(uid: String) -> Dictionary:
 	return members.get(uid, {})
 
 
-## 解析调用方给的实例标识, 四档匹配, 从精确到宽松:
-##   1. uid 精确("MyGame@a1b2c3d4#12345", 带进程号, **唯一**, 路由与绑定都用它);
-##   2. uid 前缀;  3. instance_id(项目级身份, 同项目多开会撞);
-##   4. 前缀(项目名 / hash / uid 前缀) —— 必须**唯一命中**, 否则返回空。
+## 解析调用方给的实例标识, 四档匹配由精确到宽松: 1) uid 精确("MyGame@a1b2c3d4#12345", 带进程号, **唯一**, 路由与绑定都用它);
+## 2) uid 前缀; 3) instance_id(项目级身份, 同项目多开会撞); 4) 前缀(项目名 / hash / uid 前缀) —— 必须**唯一命中**, 否则返回空。
 func resolve(query: String) -> Dictionary:
 	var q := query.strip_edges()
 	if q.is_empty():
@@ -429,8 +405,7 @@ func resolve(query: String) -> Dictionary:
 				exact.append(members[uid])
 	if exact.size() == 1:
 		return exact[0]
-	# label: 同项目多开时 instance_id 撞在一起, label 是唯一能"按名字点人"的东西。
-	# 放在 instance_id 之后、前缀匹配之前 —— label 是显式命名, 应当比模糊前缀更可信。
+	# label: instance_id 在同项目多开时撞在一起, label 是唯一能"按名字点人"的东西。放在 instance_id 之后、前缀匹配之前 —— 显式命名比模糊前缀更可信。
 	var by_label: Array = []
 	for uid in members:
 		var lb := str(members[uid].get("label", "")).strip_edges()
@@ -468,7 +443,6 @@ func count_matches(query: String) -> int:
 	return n
 
 
-## ------- 目标绑定 -------
 ## 绑定用 **uid** 而非 instance_id: uid 带进程号, 唯一; 而 instance_id 在同项目多开时会撞。
 func set_active(entry: Dictionary) -> void:
 	active_instance = str(entry.get("uid", ""))
@@ -520,7 +494,6 @@ func active_is_remote() -> bool:
 	return not e.is_empty() and not bool(e.get("is_self", false))
 
 
-## ------- 默认目标持久化 -------
 ## 位置必须**机器级**: user:// 按项目隔离, 换一个项目当中枢就读不到上个项目写下的目标。
 
 func _target_path() -> String:
@@ -532,9 +505,8 @@ func _target_path() -> String:
 	return base.path_join("DEVFrameworkMCP").path_join(TARGET_FILE)
 
 
-## ------- 崩溃日志落盘 -------
-## 必须落盘: `recent_exits` 在内存里, 而**中枢自己崩掉时**它随之消失, 下次启动就不知道
-## "刚才崩过"。用 append-only 小文件, 进程死了文件还在。
+## 必须落盘: `recent_exits` 在内存里, 而**中枢自己崩掉时**它随之消失, 下次启动就不知道"刚才崩过"。
+## 用 append-only 小文件: 进程死了文件还在。
 const JOURNAL_FILE := "devframework_mcp_crash.jsonl"
 const JOURNAL_MAX_LINES := 200
 
@@ -742,13 +714,9 @@ func register_to(hub_port: int, payload: Dictionary) -> Dictionary:
 	return await post_json(hub_port, HUB_REGISTER_PATH, payload, 3000)
 
 
-## 把一条 JSON-RPC 请求原样转发给目标实例的 MCP 端点, 返回它解析后的 JSON-RPC 响应。
-## proto 经 HTTP 头带过去: 目标实例要按同一协议版本整形结果(2026-07-28 起 result 必须带
-## structuredContent)。
-## actor 非空时写进转发的 _meta(devframework/actor): 目标实例据此判定"这是谁发起的 job/游戏"。
-## 不带就没有身份, 目标侧的归属校验会静默退化成人人可取消。
+## 把一条 JSON-RPC 请求原样转发给目标实例的 MCP 端点, 返回它解析后的 JSON-RPC 响应。proto 经 HTTP 头带过去: 目标要按同一协议版本整形结果(2026-07-28 起结果须带 structuredContent)。
+## actor 非空时写进转发的 _meta(devframework/actor), 目标据此判定"这是谁发起的 job/游戏"; 不带就没有身份, 目标侧归属校验会静默退化成人人可取消。
 func forward(port: int, rpc: Dictionary, timeout_ms: int, actor := "") -> Dictionary:
-	# 归属随请求体走(_meta): 会话头已随 2026-07-28 取消, 副本实例靠这个判断"谁发起的 job/游戏"。
 	var who := str(actor).strip_edges()
 	if not who.is_empty() and who != "shared":
 		var params: Variant = rpc.get("params", null)
@@ -761,8 +729,7 @@ func forward(port: int, rpc: Dictionary, timeout_ms: int, actor := "") -> Dictio
 	return await post_json(port, "/mcp", rpc, timeout_ms, extra)
 
 
-## 最小 HTTP 客户端: POST 一个 JSON, 读回一个 JSON。
-## 循环里的 `await` 是必须的 —— 不给主循环机会, 编辑器会整段卡住。
+## 最小 HTTP 客户端: POST 一个 JSON, 读回一个 JSON。循环里的 `await` 是必须的 —— 不给主循环机会, 编辑器会整段卡住。
 ## 连接阶段必须用**独立短超时**: 端口没监听时会一直等到工具执行超时(可达 610 秒)才报错。
 func post_json(port: int, path: String, payload: Dictionary, timeout_ms := 3000, extra_headers: PackedStringArray = PackedStringArray()) -> Dictionary:
 	if port <= 0 or port > 65535:

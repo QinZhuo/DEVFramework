@@ -1,29 +1,29 @@
 @tool
-## 相机模块统一入口(静态): 查询真实相机/生效机位、代码侧切换机位、冲击(震屏)、共享数学。
+## 相机模块统一入口(静态): 查询相机/生效机位、切机位、冲击(震屏)、共享数学。
 class_name CameraTool
 
-## 冲击位移的世界缩放: strength=1 时相机最大偏移约 0.35 米
+## strength=1 时相机最大偏移约 0.35 米。
 const IMPULSE_POSITION_SCALE := 0.35
-## 冲击旋转的世界缩放: strength=1 时相机最大偏转约 3 度
+## strength=1 时最大偏转约 3 度。
 const IMPULSE_ROTATION_SCALE := 3.0
-## 单次冲击的振荡周期数(衰减正弦)
+## 衰减正弦的振荡周期数。
 const IMPULSE_OSCILLATIONS := 2.5
-## 冲击传播速度(米/秒): 越远越晚被"震到", 制造冲击波掠过的层次感
+## 米/秒: 越远越晚被震到, 制造冲击波掠过的层次感。
 const IMPULSE_SPEED := 40.0
 
-## 进行中的冲击; 每项为 Dictionary{origin, strength, radius, duration, start…
+## 进行中的冲击: {origin, strength, radius, duration, start…}
 static var _impulses: Array[Dictionary] = []
-## 无方向震屏(origin 为 null)
+## origin 为 null。
 static var _shake: Dictionary = {}
 
-## 轮转调度(ROUND_ROBIN 策略)的游标与当前被选中的机位
+## ROUND_ROBIN 的游标与当前被选中的机位。
 static var _rr_index: int = 0
 static var _rr_active: VirtualCamera3D = null
 
-## 相机所在视口: 3D 画面被包进 SubViewport 时由业务注册, 缺省为主窗口
+## 3D 画面被包进 SubViewport 时由业务注册, 缺省为主窗口。
 static var viewport: Viewport
 
-## 会话级复位：清空冲击与轮转游标（`viewport` 属注入配置，不清）
+## viewport 属注入配置, 不清。
 static func reset() -> void:
 	_impulses.clear()
 	_shake = {}
@@ -32,12 +32,12 @@ static func reset() -> void:
 
 # ── 查询 ──
 
-## 当前场景的相机大脑(不在场景树中时返回 null)
+## 不在场景树中返回 null。
 static func get_brain() -> CameraBrain3D:
 	var brain := CameraBrain3D.main
 	return brain if is_instance_valid(brain) else null
 
-## 真实渲染相机: 优先 Brain, 否则相机所在视口的当前相机
+## 优先 Brain, 否则相机所在视口的当前相机。
 static func get_camera() -> Camera3D:
 	var brain := get_brain()
 	if brain != null:
@@ -47,31 +47,30 @@ static func get_camera() -> Camera3D:
 		vp = (Engine.get_main_loop() as SceneTree).root
 	return vp.get_camera_3d()
 
-## 当前生效机位
 static func get_current() -> VirtualCamera3D:
 	return VirtualCamera3D.current
 
 # ── 机位切换 ──
 
-## 切到指定机位; blend < 0 时使用机位自身/Brain 的默认过渡时长
+## blend < 0 时用机位自身/Brain 的默认时长。
 static func activate(vcam: VirtualCamera3D, blend: float = -1.0) -> void:
 	if vcam == null or not is_instance_valid(vcam):
 		return
 	vcam.activate(blend)
 
-## 退出指定机位(自动回落到上一个仍激活的机位)
+## 自动回落到上一个仍激活的机位。
 static func deactivate(vcam: VirtualCamera3D) -> void:
 	if vcam == null or not is_instance_valid(vcam):
 		return
 	vcam.deactivate()
 
-## 按节点名在子树中查找机位(便于代码侧无需持有引用)
+## 便于代码侧无需持有引用。
 static func find(root: Node, camera_name: StringName) -> VirtualCamera3D:
 	if root == null or not is_instance_valid(root):
 		return null
 	return root.find_child(String(camera_name), true, false) as VirtualCamera3D
 
-## 立即对齐当前机位(无过渡), 用于传送 / 场景切换后消除拖影
+## 传送 / 场景切换后消除拖影。
 static func snap() -> void:
 	var brain := get_brain()
 	if brain != null:
@@ -79,7 +78,7 @@ static func snap() -> void:
 
 # ── 冲击 / 震屏 ──
 
-## 定向冲击: 从 origin 向外传播, 相机越远震得越轻越晚(对齐 Cinemachine Impulse)。
+## 从 origin 向外传播, 越远越轻越晚(对齐 Cinemachine Impulse)。
 static func impulse(origin: Vector3, strength: float = 1.0, radius: float = 25.0, duration: float = 0.5) -> void:
 	if strength <= 0.0 or radius <= 0.0 or duration <= 0.0:
 		return
@@ -92,18 +91,17 @@ static func impulse(origin: Vector3, strength: float = 1.0, radius: float = 25.0
 		seed = randi() % 100000,
 	})
 
-## 无方向震屏(全屏抖动), 用于爆炸在画面外 / 纯 UI 反馈等没有爆点的场合。
+## 爆炸在画面外 / 纯 UI 反馈等没有爆点的场合。
 static func shake(strength: float = 1.0, duration: float = 0.4, direction: Vector3 = Vector3.ZERO) -> void:
 	if strength <= 0.0 or duration <= 0.0:
 		return
 	_shake = {strength = strength, duration = duration, start = _now(), direction = direction}
 
-## 清空所有进行中的冲击与震屏
 static func clear_impulses() -> void:
 	_impulses.clear()
 	_shake = {}
 
-## 采样冲击对指定位置的贡献, 返回 {position: Vector3(世界空间), rotation: Vector3(世界空间…
+## 返回 {position, rotation}(世界空间)。
 static func sample_impulse(cam_position: Vector3) -> Dictionary:
 	var pos := Vector3.ZERO
 	var rot := Vector3.ZERO
@@ -135,7 +133,7 @@ static func sample_impulse(cam_position: Vector3) -> Dictionary:
 			_shake = {}
 	return {position = pos, rotation = rot}
 
-## 冲击包络: 传播延迟 × 距离衰减 × 时间衰减; 0 表示此刻无贡献
+## 传播延迟 × 距离衰减 × 时间衰减; 0 = 此刻无贡献。
 static func _impulse_amplitude(imp: Dictionary, cam_position: Vector3, now: float, directional: bool) -> float:
 	var elapsed: float = now - float(imp.get("start", 0.0))
 	var duration: float = float(imp.get("duration", 0.0))
@@ -153,7 +151,7 @@ static func _impulse_amplitude(imp: Dictionary, cam_position: Vector3, now: floa
 	var falloff := 1.0 - p * p                      # 前段强、尾段快速收敛
 	return float(imp.get("strength", 0.0)) * atten * falloff
 
-## 衰减正弦波形, 取值 [-1, 1]; 相位从 0 起振(冲击由弱渐强), seed 只用于各轴的相位扰动
+## 取值 [-1, 1]; 相位从 0 起振; seed 只用于各轴相位扰动。
 static func _impulse_wave(imp: Dictionary, cam_position: Vector3, now: float) -> float:
 	var elapsed: float = now - float(imp.get("start", 0.0))
 	var delay: float = 0.0
@@ -167,13 +165,13 @@ static func _now() -> float:
 
 # ── 共享数学 ──
 
-## 帧率无关的指数平滑权重: damping 为追上目标的时间常数(秒), <= 0 表示瞬时到位
+## damping = 追上目标的时间常数(秒), <= 0 瞬时到位。
 static func damp_weight(damping: float, delta: float) -> float:
 	if damping <= 0.0:
 		return 1.0
 	return 1.0 - exp(-delta / damping)
 
-## [method damp_weight] 的分轴版本, 用于按轴独立阻尼
+## damp_weight 的分轴版本。
 static func damp_weight3(damping: Vector3, delta: float) -> Vector3:
 	return Vector3(
 		damp_weight(damping.x, delta),
@@ -181,14 +179,13 @@ static func damp_weight3(damping: Vector3, delta: float) -> Vector3:
 		damp_weight(damping.z, delta),
 	)
 
-## 位置混合轨迹
 enum BlendStyle {
 	LINEAR,       ## 直线插值
 	SPHERICAL,    ## 绕枢纽点走球面弧线(需有枢纽点), 相机不会切过目标内部
 	CYLINDRICAL,  ## 绕枢纽点走柱面弧线: 水平绕行 + 高度线性
 }
 
-## 姿态混合: 旋转恒为四元数 slerp; 位置按 style 走直线 / 球面 / 柱面轨迹。
+## 旋转恒为 slerp; 位置按 style 走直线 / 球面 / 柱面。
 static func interpolate_transform(from: Transform3D, to: Transform3D, pivot: Variant, weight: float, style: BlendStyle) -> Transform3D:
 	if style == BlendStyle.LINEAR or pivot == null:
 		return from.interpolate_with(to, weight)
@@ -210,7 +207,7 @@ static func interpolate_transform(from: Transform3D, to: Transform3D, pivot: Var
 		var dir_a := a / ra
 		var dir_b := b / rb
 		var dir := dir_a
-		# 近似反向时 slerp 无唯一解, 退化为直线
+		# 近似反向时 slerp 无唯一解, 退化直线。
 		if dir_a.dot(dir_b) > -0.9999:
 			dir = dir_a.slerp(dir_b, weight)
 		origin = p + dir * lerpf(ra, rb, weight)
@@ -218,7 +215,7 @@ static func interpolate_transform(from: Transform3D, to: Transform3D, pivot: Var
 
 # ── 内部: 未生效机位的轮转调度 ──
 
-## 每帧把一个"待命"机位轮到可更新状态, 让 ROUND_ROBIN 策略下冷机位也能逐步跟上目标
+## 每帧轮到一个待命机位更新, 让冷机位也能逐步跟上目标。
 static func _advance_round_robin() -> void:
 	var cams := VirtualCamera3D.active_cameras
 	if cams.is_empty():

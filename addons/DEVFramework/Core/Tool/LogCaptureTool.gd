@@ -6,10 +6,10 @@ class_name LogCaptureTool extends Logger
 const CAPACITY := 2000        # 环形缓冲容量(日志条目数)
 const ERROR_CAPACITY := 500   # 错误条目容量(含栈追踪, 占空间)
 
-## 错误旁路: 宿主(如 MCP)注入后, 每条错误额外实时推给另一个进程。
+## 宿主(如 MCP)注入后, 每条错误额外实时推给另一个进程。
 static var error_sink: Callable
 
-## 日志条目结构: {"time":int毫秒, "message":String, "is_error":bool}
+## {"time":毫秒, "message":String, "is_error":bool}
 var _messages: Array = []
 var _errors: Array = []
 var _base_index := 0          # 已从 _messages 头部丢弃的逻辑消息数
@@ -19,11 +19,10 @@ var _mutex := Mutex.new()
 func _init() -> void:
 	pass
 
-## 由 _log_message 调用 — 捕获普通 print / printerr(text流)
 func _log_message(message: String, error: bool) -> void:
 	var text := _strip_ansi(message)
 	if error:
-		# printerr 输出也计入错误列表末尾, 方便统一查看
+		# printerr 也计入错误列表, 方便统一查看。
 		var entry := {"time": Time.get_ticks_msec(), "message": text, "is_error": true, "type": "stderr", "stack": []}
 		_mutex.lock()
 		_push_error(entry)
@@ -38,7 +37,7 @@ func _log_message(message: String, error: bool) -> void:
 		_base_index += 1
 	_mutex.unlock()
 
-## 由 _log_error 调用(捕获 push_error/脚本错误/assert 等, 含栈追踪)
+## 捕获 push_error/脚本错误/assert, 含栈追踪。
 func _log_error(
 		function: String,
 		file: String,
@@ -71,7 +70,7 @@ func _log_error(
 	_mutex.lock()
 	_push_error(entry)
 	_mutex.unlock()
-	# 旁路要在锁外调用: 回调里可能再次打日志
+	# 旁路要在锁外调用: 回调里可能再次打日志(会死锁)。
 	if error_sink.is_valid():
 		error_sink.call(entry)
 
@@ -88,7 +87,6 @@ func _push_error(entry: Dictionary) -> void:
 		_errors.pop_front()
 		_err_base_index += 1
 
-## 剥离 ANSI 转义序列(颜色码等)。
 func _strip_ansi(text: String) -> String:
 	if not text.contains(String.chr(27)):
 		return text
@@ -100,7 +98,6 @@ func _strip_ansi(text: String) -> String:
 		if c == 27:
 			i += 1
 			if i < len and text.unicode_at(i) == 91:
-				# CSI 序列: ESC [ 参数… 最终字节(0x40-0x7E)
 				i += 1
 				while i < len:
 					var cc := text.unicode_at(i)
@@ -108,13 +105,12 @@ func _strip_ansi(text: String) -> String:
 						i += 1
 						break
 					i += 1
-			# 其它 ESC 起始序列直接跳过 ESC 本身
 			continue
 		out += String.chr(c)
 		i += 1
 	return out
 
-## 合并连续重复的条目为一条, 减少 JSON 体积节省 token。
+## 合并连续重复条目, 省 token。
 func merge_duplicates(entries: Array) -> Array:
 	if entries.is_empty():
 		return entries
@@ -141,7 +137,7 @@ func merge_duplicates(entries: Array) -> Array:
 		i = j
 	return out
 
-## 条目合并签名: 日志只有 message; 错误叠加 type/file/line/code(栈帧差异不计入, 保证同位置错误可合并)
+## 栈帧差异不计入签名, 保证同位置错误可合并。
 func _entry_key(e: Dictionary) -> String:
 	var key := str(e.get("message", ""))
 	if e.has("type"):
@@ -154,7 +150,7 @@ func _entry_key(e: Dictionary) -> String:
 			key += "\n" + code
 	return key
 
-## 获取新增日志(自 last_index 起), 返回 [entries, new_index]
+## 返回 [entries, new_index]。
 func take_logs_since(last_index: int) -> Dictionary:
 	_mutex.lock()
 	var new_entries: Array = []
@@ -165,7 +161,6 @@ func take_logs_since(last_index: int) -> Dictionary:
 	_mutex.unlock()
 	return result
 
-## 获取新增错误(自 last_index 起的逻辑序号)
 func take_errors_since(last_index: int) -> Dictionary:
 	_mutex.lock()
 	var new_entries: Array = []
@@ -176,14 +171,14 @@ func take_errors_since(last_index: int) -> Dictionary:
 	_mutex.unlock()
 	return result
 
-## 当前错误逻辑游标(应在执行序列前快照, 作为 take_errors_since 的 since)。
+## 应在执行序列前快照, 作为 take_errors_since 的 since。
 func get_error_cursor() -> int:
 	_mutex.lock()
 	var c := _err_base_index + _errors.size()
 	_mutex.unlock()
 	return c
 
-## 把"自 cursor 起新增的引擎报错"格式化成可读详情(每条带行号, 最多 5 条)。
+## 每条带行号, 最多 5 条。
 func describe_errors_since(cursor: int) -> String:
 	if cursor < 0:
 		return "(未提供错误游标, 详细解析错见 get_logs kind=error)"
@@ -202,7 +197,6 @@ func describe_errors_since(cursor: int) -> String:
 			break
 	return "(引擎未提供详细解析错)" if lines.is_empty() else "具体:\n" + "\n".join(lines)
 
-## 清空错误缓冲区(调试复位用)
 func clear_errors() -> void:
 	_mutex.lock()
 	_errors.clear()
@@ -215,7 +209,7 @@ func clear_messages() -> void:
 	_base_index = 0
 	_mutex.unlock()
 
-## 供运行游戏日志合并(带来源前缀), 线程安全
+## 带来源前缀, 线程安全。
 func append_external(message: String, prefix: String = "[运行] ") -> void:
 	_mutex.lock()
 	_messages.append({"time": Time.get_ticks_msec(), "message": prefix + _strip_ansi(message), "is_error": false})
@@ -236,6 +230,6 @@ func get_error_count() -> int:
 	_mutex.unlock()
 	return n
 
-## 公开清洗接口: 供 MCP 工具在输出 JSON 前兜底剥离控制字符
+## MCP 工具在输出 JSON 前兜底剥离控制字符。
 func sanitize(message: String) -> String:
 	return _strip_ansi(message)

@@ -3,8 +3,7 @@ extends RefCounted
 
 ## ======= 框架运维域(仅编辑器) =======
 ## 运行游戏、重建工具注册表、构建原生扩展 —— 都是在"操作框架本身", 而不是操作项目内容。
-## 注册表生命周期与运行时对象由宿主持有, 本域只经 provider 触发, 不反向引用 MCPDevServer。
-## **必须带 @tool 且不声明 class_name**, 理由见 MCPDevServer 顶部"工具域文件"一段。
+## 注册表生命周期与运行时对象由宿主经 provider 注入, 本域不反向引用 MCPDevServer。**必须带 @tool 且不声明 class_name**。
 const MCPResult := preload("res://addons/DEVFramework/MCP/MCPResult.gd")
 const MCPToolContract := preload("res://addons/DEVFramework/MCP/MCPToolContract.gd")
 
@@ -56,11 +55,9 @@ static func tools() -> Array:
 			"schema": {"type": "object", "properties": {
 				"action": {"type": "string", "enum": ["status", "build"], "description": "status=检查是否需要重编(不编译); build=执行构建"},
 				"restart": {"type": "boolean", "description": "action=build 时: 完成后是否自动重载编辑器(默认 false, 由调用方决定何时重启)"},
-				# action=build 时必填(由 handler 强制): 不指定就只能"全部构建", 而全部构建会把没改的
-				# 插件也重链一遍 —— 链接器每次写入新的 PE TimeDateStamp, 于是"代码一行没改, 产物却变了"。
-				# 需要全部构建时显式传 "all"。action=status 不需要它。
-				# 【为什么不写进 required】JSON Schema 的 required 是整条工具的, 无法按 action 分档;
-				# 写进去会让 status 也变成必须带 plugin。故由 MCPRuntime 在 build 分支强制并给出可选值清单。
+				# action=build 时必填(由 handler 强制): 不指定就只能"全部构建", 而全部构建会把没改的插件也重链一遍 ——
+				# 链接器每次写入新的 PE TimeDateStamp, 于是"代码一行没改, 产物却变了"。需要全部构建时显式传 "all"。
+				# 【为什么不写进 required】JSON Schema 的 required 是整条工具的, 无法按 action 分档; 写进去会让 status 也变成必须带 plugin。
 				"plugin": {"type": "string", "description": "action=build 时**必填**: 要构建的原生目标(插件的 target 名, 如 dev / voxelsupport); 确实要全部时显式传 \"all\"。action=status 可省略"},
 				"queue": {"type": "boolean", "description": "action=build 时: 已有其他长任务(如 run_tests)在跑时, true=排队等它结束(最多 20s)再构建; 默认 false 直接回 started_now=false 的忙碌快照。"},
 			}, "required": ["action"]},
@@ -90,9 +87,8 @@ static func _handle_control_game(args: Dictionary) -> Dictionary:
 	return await rt.call_control_game(args)
 
 
-## 自检结果必须回给调用方: 只落到编辑器日志里等于没查(AI 改完框架脚本看不见对错)。
-## 判定"是否真的生效"以 schema_fingerprint 跨次对比为准 —— 客户端缓存了旧 tools/list 时,
-## 只有指纹能说明服务器侧到底换没换。
+## 自检结果必须回给调用方: 只落到编辑器日志里等于没查。判定"是否真的生效"以 schema_fingerprint 跨次对比为准 ——
+## 客户端缓存了旧 tools/list 时, 只有指纹能说明服务器侧到底换没换。
 static func _handle_refresh_tools(args: Dictionary) -> Dictionary:
 	if not Engine.is_editor_hint():
 		return MCPResult.err_validation("仅在编辑器模式可用", "游戏进程与导出包里没有可重建的编辑域")

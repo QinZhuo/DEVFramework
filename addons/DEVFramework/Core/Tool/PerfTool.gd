@@ -1,13 +1,9 @@
 class_name PerfTool extends RefCounted
 ## 性能采样底座 —— 计时 / 重复采样统计 / 帧率采样 / 滚动窗口 / 历史耗时基线。
-## 一切"测多快"的地方都走这里, 不要再各处手写 `Time.get_ticks_usec` 差值 + 自己求平均。
-## Reset: 进程级（历史基线跨场景/跨轮次复用, 不随会话复位；需要重设基线用 clear_history）
-##
-## 方法论取自业界微基准库(Google Benchmark / nanobench / Catch2)的共识, 四条硬规则:
-##   1) 预热期的样本一律丢弃 —— 首次 load / 着色器编译 / 缓存填充比稳态高一个量级;
-##   2) 迭代数自适应 —— 快的逻辑多跑几轮, 慢的少跑, 由时间预算决定而不是拍一个固定值;
-##   3) 看中位/分位而不是平均值 —— 卡顿来自长尾, 平均会把偶发尖峰稀释掉;
-##   4) 报告可信度(CV) —— 变异系数大说明这次测量本身不可信, 结论不能拿去下判断。
+## 一切"测多快"的地方都走这里, 不要再各处手写 Time.get_ticks_usec 差值 + 自己求平均。
+## Reset: 进程级(历史基线跨场景/轮次复用, 不随会话复位)。
+## 四条硬规则(业界微基准共识): ①丢弃预热期样本 ②迭代数自适应 ③看中位/分位而非平均
+## ④报告可信度(CV) —— 散布过宽说明这次测量不可信。
 
 ## 历史基线的落盘位置(跨进程复用: 编辑器跑一轮、游戏跑一轮, 基线是同一份)
 const HISTORY_PATH := "user://.dev_framework/perf_history.json"
@@ -16,10 +12,10 @@ const HISTORY_VERSION := 1
 const HISTORY_MAX := 300
 ## EMA 平滑系数: 单次离群(机器抖动/首次编译)不该主导下一次预估
 const EMA_ALPHA := 0.3
-## 卡顿判定下限(毫秒): 1 帧 @60fps。实际阈值取 max(中位帧时间×2, 本值) ——
-## 写死 33.4ms 在 144Hz 上会把正常帧全判成卡顿, 在半速场景又什么都抓不到。
+## 卡顿判定下限(毫秒): 1 帧 @60fps。实际阈值取 max(中位帧时间×2, 本值) —— 写死 33.4ms
+## 在 144Hz 上会把正常帧全判成卡顿。
 const MIN_JANK_MS := 16.7
-## 单个样本批至少跑这么久: 否则耗时低于计时器分辨率, 测出来的数是被量化过的(Catch2 的 clock resolution 检查)
+## 单个样本批至少跑这么久: 否则耗时低于计时器分辨率, 读数是被量化过的。
 const MIN_BATCH_MS := 0.1
 ## CV(变异系数)超过此值即视为测量不可信 —— 同一指标的多次结果散布过宽
 const MAX_CV := 0.10
@@ -42,7 +38,7 @@ static func to_ms(usec: int) -> float:
 	return float(usec) / 1000.0
 
 
-## 计时器分辨率(微秒, 进程级缓存一次)。单次耗时低于它时, 读数可能是 0 —— 不是"很快", 是测不出来。
+## 计时器分辨率(微秒, 进程级缓存)。低于它时读数可能是 0 —— 不是"很快", 是测不出来。
 static func clock_resolution_us() -> float:
 	if _clock_res_us > 0.0:
 		return _clock_res_us
@@ -56,23 +52,21 @@ static func clock_resolution_us() -> float:
 	return _clock_res_us
 
 
-## 单次耗时(毫秒)。⚠ 亚微秒逻辑用 bench_auto, 单次读数会被分辨率量化。
+## ⚠ 亚微秒逻辑用 bench_auto: 单次读数会被分辨率量化。
 static func measure(action: Callable) -> float:
 	var t0 := now_us()
 	action.call()
 	return to_ms(now_us() - t0)
 
 
-## 固定迭代采样: 每个样本 = 执行一次 action。
-## [param setup] 每次样本前执行且**不计时** —— 造数据/重置状态不能算进被测代码的账上
+## 固定迭代采样: 每个样本 = 执行一次 action。[param setup] 每次样本前执行且**不计时**
 ## (对应 Google Benchmark 用 ScopedPauseTiming 把准备工作移出计时区)。
 static func bench(action: Callable, iters := 30, warmup := 5, setup := Callable()) -> Dictionary:
 	return _run_batches(action, 1, maxi(iters, 1), maxi(warmup, 0), setup)
 
 
-## 自适应采样 —— 亚微秒逻辑唯一可靠的做法, 也是"不知道跑几次"时的默认选择。
-## ① batch 从 1 起翻倍, 直到一个批次能测到 >= MIN_BATCH_MS(Catch2 的做法: 先确认测得出);
-## ② 样本数按预算反推(Google Benchmark 的 min_time 思路), 预算偏了会被实测纠正, 不会像单次试探那样估偏一个量级。
+## 自适应采样 —— 亚微秒逻辑唯一可靠的做法。① batch 从 1 起翻倍, 直到一批能测到 >= MIN_BATCH_MS;
+## ② 样本数按预算反推, 预算偏了会被实测纠正。
 static func bench_auto(action: Callable, budget_ms := 50.0, setup := Callable()) -> Dictionary:
 	if setup.is_valid():
 		setup.call()
@@ -87,7 +81,7 @@ static func bench_auto(action: Callable, budget_ms := 50.0, setup := Callable())
 	return r
 
 
-## 跑 samples 个样本, 每个样本 = 连续执行 batch 次 action 再除以 batch(把亚微秒信号放大到可测)。
+## 每个样本 = 连续执行 batch 次再除以 batch(把亚微秒信号放大到可测)。
 static func _run_batches(action: Callable, batch: int, samples: int, warmup: int, setup: Callable) -> Dictionary:
 	for i in warmup:
 		if setup.is_valid():
@@ -104,8 +98,7 @@ static func _run_batches(action: Callable, batch: int, samples: int, warmup: int
 	var r := win.stats()
 	r["total_ms"] = to_ms(now_us() - t0)
 	r["batch"] = batch
-	# batch==1 且中位耗时落在计时器分辨率以内 ⇒ 这个数字是量化出来的, 必须换成 bench_auto
-	# (batch>1 时已经用"多跑几遍再除"把信号放大过, 不再受分辨率限制)
+	# batch==1 且中位耗时落在分辨率内 ⇒ 数字是量化出来的, 必须换成 bench_auto。
 	r["below_resolution"] = batch == 1 and float(r["p50_ms"]) < to_ms(int(clock_resolution_us())) * 2.0
 	r["noisy"] = float(r["cv"]) > MAX_CV
 	return r
@@ -116,8 +109,8 @@ static func _run_body(action: Callable, count: int) -> void:
 		action.call()
 
 
-## 对一组耗时值求统计(入参 Array / PackedFloat64Array / PackedFloat32Array)。
-## 除分位外还给 std_ms 与 cv: cv 大说明这次测量不可信, 别拿它下结论。
+## 入参 Array / PackedFloat64Array / PackedFloat32Array。除分位外还给 std_ms 与 cv:
+## cv 大说明这次测量不可信。
 static func stats(values: Variant) -> Dictionary:
 	var arr: Array = []
 	if values is Array:
@@ -160,8 +153,8 @@ static func _pick(sorted: Array, p: float) -> float:
 # 帧率 / 引擎指标
 # ============================================================
 
-## 当前进程的即时指标(不做采样, 零等待)。单位: 时间类已换算成毫秒, 内存为 MB。
-## ⚠ mem_mb 取自 MEMORY_STATIC, **导出 release 包里读不到(恒为 0)**, 只有编辑器/debug 构建有效。
+## 即时指标(不采样, 零等待): 时间类为毫秒, 内存为 MB。
+## ⚠ mem_mb 取自 MEMORY_STATIC, 导出 release 包里恒为 0, 只有编辑器/debug 构建有效。
 static func snapshot() -> Dictionary:
 	var fps := Engine.get_frames_per_second()
 	return {
@@ -176,9 +169,8 @@ static func snapshot() -> Dictionary:
 	}
 
 
-## 采一段真实帧时间(会 await 若干帧, 只能在主循环里调)。
-## 返回 stats 的全部字段 + {frames, fps_p50, fps_p95, fps_1pct_low, stutter, stutter_ms, noisy, env}。
-## 在编辑器进程采样会附带 note: 编辑器空闲节流会把帧率压到 10fps 左右, 那数字只能代表编辑器。
+## 采一段真实帧时间(await 若干帧, 只能在主循环里调)。返回 stats 全部字段 + frames/fps_*/
+## stutter/noisy/env; 编辑器进程采样会附带 note(空闲节流会压到 10fps 左右)。
 static func sample_frames(frames := 120, warmup := 30) -> Dictionary:
 	var tree := Engine.get_main_loop() as SceneTree
 	if tree == null:
@@ -194,18 +186,18 @@ static func sample_frames(frames := 120, warmup := 30) -> Dictionary:
 		prev = now
 	var r := win.stats()
 	var p50 := float(r["p50_ms"])
-	# 卡顿阈值随实际帧长走(见 MIN_JANK_MS): 结果自带 stutter_ms, 一眼能看出按什么尺子量的
+	# 卡顿阈值随实际帧长走(见 MIN_JANK_MS), 结果自带 stutter_ms。
 	var jank_ms := maxf(p50 * 2.0, MIN_JANK_MS)
 	r["frames"] = win.size()
 	r["fps_p50"] = _ms_to_fps(p50)
 	r["fps_p95"] = _ms_to_fps(float(r["p95_ms"]))
-	# 1% low(最差 1% 帧的等效帧率)是业界判断卡顿的标准指标: 平均值再高, 1% low 崩了就是手感差
+	# 1% low: 平均值再高, 1% low 崩了就是手感差。
 	r["fps_1pct_low"] = _ms_to_fps(float(r["p99_ms"]))
 	r["stutter_ms"] = jank_ms
 	r["stutter"] = win.count_over(jank_ms)
 	r["noisy"] = float(r["cv"]) > MAX_CV
 	r.merge(snapshot(), true)
-	# 环境必须跟数字一起记: 开关 vsync / 不同 max_fps / 不同窗口大小下的帧率互相不可比
+	# 环境必须跟数字一起记: 不同 vsync/max_fps/窗口大小下的帧率互相不可比。
 	r["env"] = {
 		"gpu": RenderingServer.get_video_adapter_name(),
 		"cpu": OS.get_processor_name(),
@@ -224,7 +216,7 @@ static func _ms_to_fps(ms: float) -> float:
 
 
 # ============================================================
-# 滚动窗口: 定长环形缓冲, 写入 O(1)(不要再用 Array + pop_front, 那是 O(n))
+# 滚动窗口: 定长环形缓冲, 写入 O(1)(Array + pop_front 是 O(n))。
 # ============================================================
 
 class Rolling:
@@ -260,7 +252,6 @@ class Rolling:
 			s += v
 		return s / float(_items.size())
 
-	## 峰值(最大值)
 	func peak() -> float:
 		var m := 0.0
 		for v in _items:
@@ -305,8 +296,8 @@ static func history_all(filter := "") -> Dictionary:
 	return out
 
 
-## 记录一次实测耗时(毫秒)。只更新内存, 落盘由 flush_history() 统一做(逐条 open/close 太贵)。
-## 0 是合法值(亚毫秒的逻辑), 不要按"无效数据"丢掉 —— 丢掉后那条基线永远建不起来。
+## 只更新内存, 落盘由 flush_history() 统一做(逐条 open/close 太贵)。0 是合法值(亚毫秒逻辑),
+## 不要按"无效数据"丢掉 —— 丢掉后那条基线永远建不起来。
 static func record(key: String, ms: float) -> void:
 	if key.is_empty() or ms < 0.0:
 		return
@@ -377,8 +368,7 @@ static func _prune_history() -> void:
 # 格式化
 # ============================================================
 
-## 单次操作耗时的可读文本: 亚毫秒必须换单位 —— "0.000ms" 这种输出等于没有信息。
-## 0.00008 → "80ns"; 0.0035 → "3.5µs"; 2.5 → "2.50ms"。
+## 亚毫秒必须换单位("0.000ms" 等于没有信息): 0.00008 → "80ns", 0.0035 → "3.5µs", 2.5 → "2.50ms"。
 static func fmt_cost(ms: float) -> String:
 	if ms >= 1.0:
 		return "%.2fms" % ms
@@ -387,7 +377,7 @@ static func fmt_cost(ms: float) -> String:
 	return "%.0fns" % (ms * 1000000.0)
 
 
-## 统一耗时文案: 900 → "900ms"; 12500 → "12.5s"; 125000 → "2m05s"。
+## 统一耗时文案: 900 → "900ms", 12500 → "12.5s", 125000 → "2m05s"。
 static func fmt_ms(ms: float) -> String:
 	var v := int(round(ms))
 	if v < 1000:

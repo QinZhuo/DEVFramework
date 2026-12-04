@@ -1,21 +1,18 @@
 @tool
 extends RefCounted
 
-## ======= 运行时（游戏进程）桥接 =======
-## 由 MCPDevServer 以 preload 常量 `MCPRuntime` 引用。**必须 @tool 且不声明 class_name**。
-## 集中在一处的原因: 这些实现全都围绕同一条判断 —— 这条请求该在编辑器进程还是游戏进程执行。
+## ======= 运行时(游戏进程)桥接 =======
+## 由 MCPDevServer 以 preload 常量引用。**必须 @tool 且不声明 class_name**。这里的实现都围绕同一条判断: 这条请求该在编辑器进程还是游戏进程执行。
 
 const MCPLogTools := preload("res://addons/DEVFramework/MCP/MCPLogTools.gd")
-## 游戏启动凭据存在进程级模块里: 域脚本的 static 会在每次 refresh_tools 重建时归零, 那会让
-## "我刚起了游戏"在刷新后变成"启动者不可验证"(stop 被拒, 只能 force)。
+## 游戏启动凭据存在进程级模块里: 域脚本的 static 会在每次 refresh_tools 重建时归零, 那会让"我刚起了游戏"在刷新后变成"启动者不可验证"。
 const ProcessState := preload("res://addons/DEVFramework/MCP/MCPProcessState.gd")
 
-## MCPDevServer（Variant：跨编译代次不信任类型标注）
+## MCPDevServer(Variant: 跨编译代次不信任类型标注)
 var server = null
 
-## 当前运行中的游戏是谁启动的(空=未知)。start 写入, stop 校验并清空。
-## 没有它时, 第二个调用方的 control_game(action=stop) 会安静地掐掉别人的调试会话。
-## 实际存放在 MCPProcessState.game_owner / game_token(必须跨域重建存活, 见该文件说明)。
+## 当前运行中的游戏是谁启动的(空=未知)。start 写入, stop 校验并清空 —— 没有它时, 第二个调用方的 stop 会安静地掐掉别人的调试会话。
+## 实际存放在 MCPProcessState.game_owner / game_token(必须跨域重建存活)。
 
 
 func _init(owner) -> void:
@@ -23,10 +20,8 @@ func _init(owner) -> void:
 
 
 
-## ------- 编辑器专属依赖的惰性解析 -------
-## TestRunner(Test/) 与 GDExtensionRebuild(Core/Editor/Generate/) 在正式包里通常被
-## exclude_filter 排掉。直接写类名会让本文件在包内**解析失败**, 连带整个运行时 MCP 挂掉。
-## 所以一律按路径 load, 不存在就返回一个可读错误, 而不是让脚本编不过。
+## 编辑器专属依赖的惰性解析: TestRunner(Test/) 与 GDExtensionRebuild(Core/Editor/Generate/) 在正式包里通常被
+## exclude_filter 排掉, 直接写类名会让本文件在包内**解析失败**、连带整个运行时 MCP 挂掉, 故一律按路径 load。
 const TEST_RUNNER_PATH := "res://addons/DEVFramework/Test/TestRunner.gd"
 const TEST_PROCESS_PATH := "res://addons/DEVFramework/Test/TestProcess.gd"
 const GDE_REBUILD_PATH := "res://addons/DEVFramework/Core/Editor/Generate/GDExtensionRebuild.gd"
@@ -89,10 +84,8 @@ func call_run_tests_local(args: Dictionary) -> Dictionary:
 	return await _run_tests_start(args, tr.MODE_GAME)
 
 
-## ------- run_tests: 子进程(默认路径) -------
-## 默认在**独立的 headless 子进程**里跑: 编辑器进程内的 TestRunner 会 ResetTool.all() 复位静态态、
-## 挂自己的 logger 抢错误计数、整段占住主循环 —— 与用户/别的 agent 正在改的东西相撞, 排队解决不了。
-## 子进程读**磁盘**上的脚本, 所以"边改边测"要先保存(这也是测试本该断言的状态)。
+## 默认在**独立的 headless 子进程**里跑: 编辑器进程内的 TestRunner 会复位静态态、抢 logger 的错误计数、整段占住主循环,
+## 与用户/别的 agent 正在改的东西相撞。子进程读**磁盘**上的脚本, 故"边改边测"要先保存。
 func _run_tests_child(args: Dictionary) -> Dictionary:
 	var script := VariantTool.get_string(args, "script").strip_edges()
 	if script.is_empty():
@@ -133,8 +126,7 @@ func _run_tests_child_sync(selector: String, inline: String, game_mode: bool, ti
 		"exit_code": int(raw.get("exit_code", -1)),
 		"timed_out": bool(raw.get("timed_out", false)),
 		"cancelled": bool(raw.get("cancelled", false)),
-			# 引擎退出阶段常有"对象泄漏/捕获未注册"之类清理告警, 会把子进程退出码顶成非零;
-			# 判定一律以报告为准, 这里只在两者矛盾时点明, 免得调用方把绿读成红。
+			# 引擎退出阶段常有清理告警会把退出码顶成非零; 判定一律以报告为准, 只在两者矛盾时点明, 免得把绿读成红。
 			"exit_code_note": ("引擎退出阶段有清理告警, 退出码 %d; 结果以 passed/failed 为准" % int(raw.get("exit_code", -1))) if int(raw.get("exit_code", -1)) != 0 and int(rep.get("failed", 0)) == 0 else "",
 		"elapsed_ms": int(raw.get("elapsed_ms", 0)),
 		"total": int(rep.get("total", 0)),
@@ -169,8 +161,7 @@ func _child_failure_summary(tr: Variant, script: String, out: Dictionary) -> Dic
 	return tr._error_result(text, script, tr.MODE_EDITOR)
 
 
-## 启动测试并等一个窗口: 窗口内跑完直接给结果, 超窗则返回 job 凭据交给客户端轮询。
-## 调用方**不需要**知道 job 的存在 —— 返回体里有 `job_id` 且 `running` 时才需要 job_wait。
+## 启动测试并等一个窗口: 窗口内跑完直接给结果, 超窗返回 job 凭据交给客户端轮询(返回体里有 job_id 且 running 时才需 job_wait)。
 func _run_tests_start(args: Dictionary, mode: String) -> Dictionary:
 	var tr: Variant = _load_optional(TEST_RUNNER_PATH)
 	if tr == null:
@@ -199,10 +190,8 @@ func _queue_wait_ms(args: Dictionary) -> int:
 	return QUEUE_WAIT_MS if VariantTool.get_bool(args, "queue") else 0
 
 
-## 长任务统一收口: 启动 → 等一个窗口(窗口内跑完就直接给结果) → 补"怎么轮询"的提示。
-## 所有返回 job 凭据的工具都走这里, 否则等待时长与提示文案又会各写一份。
-## 调用方归属: 显式 actor 参数优先, 否则用服务器从 MCP 会话头推导出的标识。
-## 只用于"谁的 job / 能不能取消", 不参与调度 —— 缺省拿不到身份时退化为 shared(不拦)。
+## 调用方归属: 显式 actor 参数优先, 否则用服务器从 MCP 会话推导出的标识。
+## 只用于"谁的 job / 能不能取消", 不参与调度 —— 拿不到身份时退化为 shared(不拦)。
 func _owner(args: Dictionary) -> String:
 	return server.actor(args)
 
@@ -234,8 +223,7 @@ func _with_job_hint(snap: Dictionary) -> Dictionary:
 	return snap
 
 
-## editor 侧分派: process 决定"在哪个进程跑", action 决定"启动/查询"。
-## 关键: job 状态在跑测试的进程里, 所以 status/result/cancel 必须路由到同一进程。
+## editor 侧分派: process 决定在哪个进程跑, action 决定启动/查询。job 状态在跑测试的进程里, 故 status/result/cancel 必须路由到同一进程。
 func call_run_tests_routed(args: Dictionary) -> Dictionary:
 	var process := VariantTool.get_string(args, "process").strip_edges()
 	if process == "":
@@ -270,8 +258,7 @@ func _run_tests_in_game(args: Dictionary) -> Dictionary:
 	if script != "":
 		fwd["script"] = script
 	var auto_started := false
-	# 只收"本次自己拉起、且期间没被换成别的实例"的那个游戏: 用 pids 差集 + token 判定。
-	# 人和别的 agent 都可能在你跑测试期间 F5 或重启游戏 —— 那种一律不碰。
+	# 只收"本次自己拉起、且期间没被换成别的实例"的那个游戏(pids 差集 + token): 人和别的 agent 都可能在你跑测试期间 F5 或重启游戏, 那种一律不碰。
 	var spawned_before: Array = ProcessState.spawned_game_pids.duplicate()
 	var started_token := ""
 	# 已有游戏在跑 = 可能是"你正手动 F5 在玩的那个": 不静默把测试注入进去, 要显式 force。
@@ -289,15 +276,13 @@ func _run_tests_in_game(args: Dictionary) -> Dictionary:
 		if not bool(server._game_ready):
 			return server._err_transient("已自动启动游戏, 但调试线 15 秒内未就绪, 本轮测试未执行",
 				"稍后重试; 或 control_game(action=start) 后确认游戏窗口已进入主场景再调 run_tests")
-		# 调试线就绪 ≠ 主场景初始化完: autoload 的 ready 早于场景根 _ready, 此刻注入测试会插进
-		# 半初始化状态, 首轮用例常因依赖对象还是 null 而失败。
+		# 调试线就绪 ≠ 主场景初始化完: autoload 的 ready 早于场景根 _ready, 此刻注入测试会插进半初始化状态。
 		# ignore_time_scale=true: 用例常把 time_scale 调高, 等待不能被它缩短。
 		await server.get_tree().create_timer(2.0, true, false, true).timeout
 	var raw: Dictionary = await server._call_runtime_proxy("run_tests", fwd)
 	if bool(raw.get("is_error", false)):
 		return raw
-	# job 快照(status/progress/...)与"跑完的汇总(total/passed/failed)"是两种形状:
-	# 只有跑完(或已结束)才做汇总修饰, 运行中直接原样返回给调用方轮询。
+	# job 快照与"跑完的汇总"是两种形状: 只有跑完(或已结束)才做汇总修饰, 运行中原样返回给调用方轮询。
 	var payload := _summary_of(raw)
 	if payload.is_empty():
 		payload = raw
@@ -305,8 +290,7 @@ func _run_tests_in_game(args: Dictionary) -> Dictionary:
 		payload["auto_started_game"] = true
 		var keep_text := str(payload.get("text", ""))
 		payload["text"] = "[已自动启动游戏进程(此前无运行实例)]\n%s" % keep_text
-		# 测试自己拉起的游戏, 默认跑完就收: 留着会变成没人管得到的孤儿进程(占端口/占内存)。
-		# 但只在"仍然是本次这个实例"时才收 —— token 变了说明期间有人重启过游戏, 一律不碰。
+		# 测试自己拉起的游戏默认跑完就收(留着是没人管得到的孤儿), 但只在仍属本次实例时收 —— token 变了说明期间有人重启过。
 		var still_mine := not started_token.is_empty() and ProcessState.game_token == started_token
 		if not VariantTool.get_bool(args, "keep_game") and still_mine:
 			var new_pids: Array = ProcessState.spawned_game_pids.filter(func(pid): return not spawned_before.has(pid))
@@ -407,14 +391,13 @@ func _error_text(res: Dictionary) -> String:
 
 ## ------- 游戏生命周期 -------
 
-## start(支持 uid:// 场景, 已在运行时自动停旧实例后重启) / stop / continue。
-## continue 并入本工具而非独立成工具：客户端决定映射哪些工具，恢复路径必须落在一定被映射的那个上。
+## start(支持 uid:// 场景, 已在运行时自动停旧实例后重启) / stop / continue。continue 并入本工具而非独立成工具: 恢复路径必须落在客户端一定映射的那个工具上。
 func call_control_game(args: Dictionary) -> Dictionary:
 	match VariantTool.get_string(args, "action"):
 		"continue":
 			return server._call_debug_continue({})
 		"start":
-			# 已在运行时自动停旧实例再启动：旧实例持有的是启动时固化的脚本, 而重启后才会重新读盘。
+			# 已在运行时自动停旧实例再启动: 旧实例持有启动时固化的脚本, 重启才重新读盘。
 			if _has_game_session():
 				# 旧实例若是别人启动的, 重启等于替它按下停止 —— 同样要归属校验(带 force 才放行)。
 				var stopped: Dictionary = await _call_stop_game(args)
@@ -431,9 +414,8 @@ func call_control_game(args: Dictionary) -> Dictionary:
 	return server._fail("未知 action: %s (可选 start/stop/continue)" % VariantTool.get_string(args, "action"))
 
 
-## 编辑器模式且游戏调试线活跃（编辑器进程指向游戏进程的数据/操作要走代理）
 ## 有游戏在跑吗: 调试会话活着, 或编辑器仍在播放, 或还有本进程 spawn 的游戏没退出。
-## 只看调试会话是不够的 —— 测试/断点结束后会话会消失, 而游戏进程还在跑。
+## 只看调试会话不够 —— 测试/断点结束后会话会消失, 而游戏进程还在跑。
 func _game_running() -> bool:
 	if _has_game_session():
 		return true
@@ -449,8 +431,7 @@ func _has_game_session() -> bool:
 	return server.is_editor_mode() and server.debugger_plugin != null and server.debugger_plugin.has_active_session()
 
 
-## 记录"脚本新鲜度基准"的当前时刻（见 MCPScriptSync.guard_eval）。
-## 基准点必须不晚于脚本加载完成的时刻才安全，故一律取"此刻"而非任何已有时间戳。
+## 记录"脚本新鲜度基准"的当前时刻(见 MCPScriptSync.guard_eval): 基准点必须不晚于脚本加载完成的时刻才安全, 故一律取"此刻"。
 func mark_script_baseline(reason: String) -> void:
 	server._game_started_at = int(Time.get_unix_time_from_system())
 	LogTool.log("MCP", "脚本新鲜度基准更新(%s): %d" % [reason, server._game_started_at])
@@ -470,21 +451,14 @@ func call_take_screenshot(args: Dictionary) -> Dictionary:
 
 
 ## 起一个**独立**游戏进程(带命令行参数), 供多客户端联机调试。
-##
-## 为什么不用编辑器的 F5: EditorInterface.play_custom_scene() 不接受任何参数, 而联机
-## 必须让每个进程拿到不同的 --role/--port。编辑器自身也只能跑一个游戏实例。
-##
-## 这个进程**没有** EngineDebugger 调试线, 所以 eval_code(process=game) 走不到它 ——
-## 要用 instance 参数打到它自己的 MCP 端点(见 MCPDevServer._start_game_endpoint)。
+## 不用 F5 是因为 EditorInterface.play_custom_scene() 不接受参数, 而联机必须让每个进程拿到不同的 --role/--port, 编辑器自身也只能跑一个游戏实例。
+## 这个进程**没有** EngineDebugger 调试线, 故 eval_code(process=game) 走不到它 —— 要用 instance 参数打到它自己的 MCP 端点。
 func _spawn_game_process(scene: String, extra_args: String) -> Dictionary:
 	var exe := OS.get_executable_path()
 	if exe.is_empty():
 		return server._fail("拿不到 Godot 可执行文件路径, 无法起独立进程")
 	# 参数逐个切分(支持引号), 直接交给 create_process 而不经过 shell —— 避免注入。
-	# --mcp-parent-port 让子进程盯着本编辑器的 MCP 端点: 编辑器一退出(含崩溃/被强杀),
-	# 子进程连续探测失败后自行退出。不传的话, spawned_game_pids 会随编辑器重启丢失,
-	# 而那些进程仍然活着 —— 攒出孤儿。用端口而不是 pid: Windows 上 OS.is_process_running()
-	# 对父进程恒返回 false(只认本进程树), 拿它当判据会把刚起来的进程全杀掉。
+	# --mcp-parent-port 让子进程盯着本编辑器的 MCP 端点, 编辑器一退出(含崩溃/被强杀)它就自行退出, 免得攒孤儿进程(为何用端口而非 pid 见 MCPDevServer 看门狗)。
 	var argv: PackedStringArray = ["--path", _project_dir(), scene, "--"]
 	# 只传端口不传 pid: 看门狗靠 TCP 握手探活(见 MCPDevServer._watchdog_tick)。
 	argv.append("--mcp-parent-port=%d" % server.listening_port())
@@ -496,7 +470,7 @@ func _spawn_game_process(scene: String, extra_args: String) -> Dictionary:
 	return server._ok("已启动独立游戏进程(pid=%d, 无调试线)。用 list_instances 找到它的 MCP 端口, 之后用 instance 参数寻址。" % pid)
 
 
-## 项目根目录绝对路径(--path 必需)。globalize_path 带尾斜杠, 原样传给 --path 会解析失败。
+## 项目根目录绝对路径(--path 必需): globalize_path 带尾斜杠, 原样传给 --path 会解析失败。
 func _project_dir() -> String:
 	var dir := ProjectSettings.globalize_path("res://")
 	while dir.ends_with("/") or dir.ends_with("\\"):
@@ -504,8 +478,7 @@ func _project_dir() -> String:
 	return dir.replace("\\", "/")
 
 
-## 按空白切命令行参数, 双引号内的空白不切(引号本身丢弃)。
-## 只做这一件事: 不解释转义/shell 元字符 —— 我们直接调 create_process, 不经过 shell。
+## 按空白切命令行参数, 双引号内的空白不切(引号丢弃)。不解释转义/shell 元字符: 直接调 create_process, 不经过 shell。
 func _split_args(s: String) -> PackedStringArray:
 	var out := PackedStringArray()
 	var cur := ""
@@ -550,9 +523,7 @@ func _call_run_game(args: Dictionary) -> Dictionary:
 	var scene_res: Resource = ResourceLoader.load(scene)
 	if not scene_res is PackedScene:
 		return server._fail("不是有效场景文件: %s(类型: %s)" % [scene, scene_res.get_class() if scene_res else "null"])
-	# 独立进程模式: 编辑器 F5 不能传命令行参数(EditorInterface.play_custom_scene 无此入口),
-	# 而联机调试恰恰要给每个客户端不同的 --role/--port。此时自己 spawn 进程。
-	# 该进程没有 EngineDebugger 调试线, 只能靠它自己开的 MCP 端点寻址。
+	# 独立进程模式: F5 不能传命令行参数, 而联机调试要给每个客户端不同的 --role/--port; 该进程没有调试线, 只能靠它自己的 MCP 端点寻址。
 	var extra: String = VariantTool.get_string(args, "extra_args").strip_edges()
 	if not extra.is_empty():
 		ProcessState.game_owner = server.actor(args)
@@ -560,8 +531,7 @@ func _call_run_game(args: Dictionary) -> Dictionary:
 		return _attach_game_token(_spawn_game_process(scene, extra))
 	# 以调试模式启动(等效编辑器 F5): 编辑器自动建立 EngineDebugger 调试线。
 	server._mod("MCPEditorEnv").play_custom_scene(scene)
-	# 谁启动的游戏、凭据是什么, 在**启动处**统一铸一次 —— 否则 run_tests 自动启动会拿不到 token,
-	# 后续"只收自己启动的那个"就判不出来。
+	# 谁启动的游戏、凭据是什么, 在**启动处**统一铸一次 —— 否则 run_tests 自动启动拿不到 token, 后续"只收自己启动的那个"就判不出来。
 	ProcessState.game_owner = server.actor(args)
 	ProcessState.game_token = JobTool.new_token()
 	var ok_ready := await _wait_game_ready(15.0)
@@ -592,13 +562,11 @@ func _call_stop_game(args: Dictionary) -> Dictionary:
 	if not Engine.is_editor_hint():
 		return server._fail("仅在编辑器模式可停止游戏")
 	var has_session: bool = server.debugger_plugin != null and server.debugger_plugin.has_active_session()
-	# 会话可能在测试结束/断线后消失, 而编辑器仍在"播放中"(进程还活着) —— 那种情况必须能停,
-	# 否则 run_tests 自动拉起的游戏会变成没人管得到的孤儿进程。
+	# 会话可能在测试结束/断线后消失而编辑器仍在播放中, 那种情况必须能停, 否则自动拉起的游戏会变成孤儿进程。
 	var playing: bool = bool(server._mod("MCPEditorEnv").is_playing_scene()) if Engine.is_editor_hint() else false
 	if not has_session and not playing and ProcessState.spawned_game_pids.is_empty():
 		return server._fail("当前没有运行中的游戏")
-	# 没有调试会话就无法证明"这个游戏是谁启动的": 可能是你手动 F5 正在玩的那个。
-	# 不静默停 —— 要停必须显式 force。
+	# 没有调试会话就无法证明这个游戏是谁启动的(可能是你手动 F5 正在玩的那个): 不静默停, 要停必须显式 force。
 	if not has_session and not VariantTool.get_bool(args, "force"):
 		return server._err_conflict("没有调试会话, 无法证明这个游戏是谁启动的",
 			"若确实要停编辑器里当前那个游戏(例如你手动 F5 的), 再带 force=true 调用")
@@ -606,16 +574,14 @@ func _call_stop_game(args: Dictionary) -> Dictionary:
 	var token := VariantTool.get_string(args, "game_token").strip_edges()
 	var token_ok := not token.is_empty() and token == ProcessState.game_token
 	var owner_known := not (ProcessState.game_owner.is_empty() or ProcessState.game_owner == "shared")
-	# 停别人的游戏是破坏性的: 他可能正在断点里看状态、正在跑截图/输入模拟。
-	# 归属不可证明(共享身份/没带 token)时**不静默放行**, 而是要求明示: 带 token 或 force。
+	# 停别人的游戏是破坏性的(他可能正在断点里看状态): 归属不可证明时**不静默放行**, 而是要求明示 token 或 force。
 	if has_session and not VariantTool.get_bool(args, "force") and not token_ok and not (owner_known and not JobTool.owners_differ(ProcessState.game_owner, me)):
 		return server._err_conflict(
 			"拒绝停止游戏: 启动者不可验证(game_owner=%s, 你是 %s, game_token 未命中)。" % [ProcessState.game_owner if not ProcessState.game_owner.is_empty() else "(未知)", me],
 			"按顺序试: ① 带上启动时返回的 game_token; ② 用 whoami 确认自己的 actor(多代理时应显式传 actor); ③ 确认要停别人的游戏才带 force=true。",
 			{"game_owner": ProcessState.game_owner, "actor": me, "stopped": false, "token_matched": token_ok})
 	server._mod("MCPEditorEnv").stop_playing_scene()
-	# 联机多开时 spawn 出来的独立进程没有调试线, stop_playing_scene 停不到它们 ——
-	# 不在这里收尾就会留下孤儿进程(占着端口, 下次再起会撞上)。
+	# 联机多开时 spawn 出来的独立进程没有调试线, stop_playing_scene 停不到它们 —— 不在这里收尾就留下占端口的孤儿。
 	var killed := _kill_spawned_games()
 	var prior_owner := ProcessState.game_owner
 	ProcessState.game_owner = ""
@@ -667,16 +633,12 @@ func _wait_game_ready(timeout_sec: float = 15.0) -> bool:
 	return false
 
 
-# ------------------------------------------------------------
-# 通用长任务查询(与具体工具无关)
-# 客户端只认一条规则: 返回体里有 job_id 且 running → job_wait(job_id) 循环。
-# job 状态在"跑任务的进程"里, 这里自动判断在本进程还是游戏进程, 调用方不必关心。
-# ------------------------------------------------------------
+# 通用长任务查询(与具体工具无关): 客户端只认一条规则 —— 返回体里有 job_id 且 running → job_wait(job_id) 循环。
+# job 状态在"跑任务的进程"里, 这里自动判断本进程还是游戏进程。
 
 func call_job_wait_local(args: Dictionary) -> Dictionary:
-	# 等待时长**固定** 28s(JobTool.DEFAULT_WAIT_MS): 不接受调用方指定 ——
-	# 传大值只会把自己卡到 MCP 客户端的 30s 上限, 传小值则无谓地多次往返。
-	# JobTool.wait 内部 await 主循环帧, 是协程 —— 必须 await
+	# 等待时长**固定** 28s(JobTool.DEFAULT_WAIT_MS): 传大值只会卡到客户端的 30s 上限, 传小值则无谓地多次往返。
+	# JobTool.wait 内部 await 主循环帧, 是协程 —— 必须 await。
 	var id := VariantTool.get_string(args, "job_id").strip_edges()
 	var snap: Dictionary = await JobTool.wait(id)
 	var token := VariantTool.get_string(args, "job_token").strip_edges()
@@ -713,8 +675,7 @@ func call_job_cancel_local(args: Dictionary) -> Dictionary:
 	var owner_known := not (owner.is_empty() or owner == "shared")
 	var owner_ok := owner_known and not JobTool.owners_differ(owner, me)
 	if not VariantTool.get_bool(args, "force") and not token_ok and not owner_ok:
-		# 认领: **只**在"归属本来就不可能验证"(owner 为空/shared)时开放。这是"忘存 token"的恢复路径 ——
-		# 具名 owner 不属于你时绝不放行(那不是归属不可验证, 是明确属于别人)。
+		# 认领: **只**在归属本来就不可能验证(owner 为空/shared)时开放, 这是"忘存 token"的恢复路径; 具名 owner 不属于你时绝不放行。
 		if VariantTool.get_bool(args, "claim") and not owner_known:
 			var c := JobTool.claim(id, me)
 			if not bool(c.get("ok", false)):
@@ -741,8 +702,7 @@ func call_job_cancel_routed(args: Dictionary) -> Dictionary:
 	return await _route_job("job_cancel", args, call_job_cancel_local)
 
 
-## 列出 job: 本地有就直接给本地; 本地空且有游戏会话时才去问游戏进程。
-## 与 wait/cancel 的"先探本地"不同 —— 列表没有 id 可探, 本地"空列表"本身不是答案。
+## 列出 job: 本地有就直接给本地; 本地空且有游戏会话时才去问游戏进程 —— 列表没有 id 可探, 本地"空列表"本身不是答案。
 func call_job_list_local(args: Dictionary) -> Dictionary:
 	var listed := JobTool.list()
 	var me: String = str(server.actor(args))
@@ -771,9 +731,8 @@ func call_job_list_routed(args: Dictionary) -> Dictionary:
 	return server._ok_json(local)
 
 
-## ------- measure_perf: 帧率 / 引擎指标 -------
 ## action=snapshot(即时指标) / fps(采样 N 帧) / history(历史耗时基线) / reset(清基线)。
-## 逻辑微基准**不走这里**: 用 run_tests 传内联 TestCase + assert_under_ms —— 那边才有断言与历史基线。
+## 逻辑微基准**不走这里**: 用 run_tests 传内联 TestCase + assert_under_ms, 那边才有断言与历史基线。
 
 func call_measure_perf_local(args: Dictionary) -> Dictionary:
 	var action := VariantTool.get_string(args, "action", "snapshot").strip_edges().to_lower()
@@ -818,7 +777,6 @@ func _native_target_names() -> Array[String]:
 	return out
 
 
-## ------- build_native: 原生扩展构建 -------
 ## 构建流程**只存在于 GDExtensionRebuild**(菜单与 MCP 共用同一份), 这里只做 action 分发 + job 包装。
 
 func call_build_native_local(args: Dictionary) -> Dictionary:
@@ -831,8 +789,7 @@ func call_build_native_local(args: Dictionary) -> Dictionary:
 			return server._ok_json(ge.native_status())
 		"build":
 			var restart := bool(args.get("restart", false))
-			# 必须显式指定插件: 全部构建会把没改的插件也重链一遍, 产物时间戳因此变化。
-			# schema 已把 plugin 标为必填(见 MCPActions), 这里再兜一层并给出可选项。
+			# 必须显式指定插件: 全部构建会把没改的插件也重链一遍。schema 已把 plugin 标为必填, 这里再兜一层并给出可选项。
 			var plugin := VariantTool.get_string(args, "plugin").strip_edges()
 			if plugin == "":
 				return server._fail("build 必须指定 plugin(要全部构建请显式传 \"all\")。可选: %s"
@@ -843,8 +800,7 @@ func call_build_native_local(args: Dictionary) -> Dictionary:
 	return server._fail("action 必须是 status / build, 收到: '%s'" % action)
 
 
-## ------- export_build: 导出走 CLI -------
-## 导出是典型的"CLI 该干的活": 进程隔离、退出码、可进流水线。这里只做参数整理 + job 包装。
+## 导出是典型的"CLI 该干的活"(进程隔离、退出码、可进流水线); 这里只做参数整理 + job 包装。
 
 func call_export_build_local(args: Dictionary) -> Dictionary:
 	if not Engine.is_editor_hint():
@@ -909,8 +865,7 @@ func _export_presets() -> Array:
 	return out
 
 
-## job 状态存在**跑任务的那个进程**里: 先查本进程, 没有再转发游戏进程。
-## wait / cancel 的路由逻辑完全相同, 抽在这里避免两份拷贝各自漂移。
+## job 状态存在**跑任务的那个进程**里: 先查本进程, 没有再转发游戏进程(wait / cancel 路由相同, 抽在这里避免两份拷贝各自漂移)。
 func _route_job(tool: String, args: Dictionary, local: Callable) -> Dictionary:
 	var job_id := VariantTool.get_string(args, "job_id").strip_edges()
 	var probe := JobTool.status(job_id)

@@ -1,6 +1,6 @@
 @tool
 class_name SpriteFramesToAnimationLibrary extends EditorScript
-## This is an editor script for generating an animation library from SpriteFrames resources
+## 编辑器脚本: 由 SpriteFrames 资源生成 AnimationLibrary。
 
 func _run():
 	var paths = EditorInterface.get_selected_paths()

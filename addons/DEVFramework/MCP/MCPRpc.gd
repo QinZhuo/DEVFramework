@@ -2,9 +2,8 @@
 extends RefCounted
 
 ## ======= JSON-RPC 分派与协议语义 =======
-## 服务器只留: 生命周期 / 注册装配 / 路由转发 / 运行时桥接。
-## "一个方法该怎么应答"全在这里 —— 方法表、结果装饰、分页、资源与提示的分发。
-## 跨层引用一律走 server 实例(域脚本也都是这个约定), 本模块不持任何服务器状态。
+## 服务器只留生命周期 / 注册装配 / 路由转发 / 运行时桥接; "一个方法该怎么应答"全在这里(方法表、结果装饰、分页、资源与提示分发)。
+## 跨层引用一律走 server 实例(域脚本同此约定), 本模块不持任何服务器状态。
 
 const MCPResult := preload("res://addons/DEVFramework/MCP/MCPResult.gd")
 const MCPFormat := preload("res://addons/DEVFramework/MCP/MCPFormat.gd")
@@ -29,7 +28,7 @@ const META_SERVER_INFO_KEY := "io.modelcontextprotocol/serverInfo"
 const LIST_TTL_MS := 600000
 ## 列表每页条数; 0 = 不分页。
 const LIST_PAGE_SIZE := 100
-## 扩展标识: 只声明**真实现了**的。skills 已实现(list/get + 与文档同源)。
+## 扩展标识: 只声明**真实现了**的(skills: list/get, 与文档同源)。
 const EXT_SKILLS := "io.modelcontextprotocol/skills"
 ## 服务器级使用说明(discover 的 instructions 字段), 面向模型。
 const BASE_INSTRUCTIONS := "Godot 开发调试 MCP 服务器(编辑器/游戏双模式): 改场景节点前先 get_scene_tree/get_node_info; 不确定 Godot 原生 API 先 query_classdb; get_logs / clear_logs / eval_code 用**必填** process 参数选进程(editor|game; 游戏进程工具需游戏在跑、导出运行时=本进程); simulate_*/take_screenshot(game) 作用于游戏进程(编辑器里调用经调试线转发)。长任务(run_tests/build_native)用 job_wait 轮询; 工作流入口见 prompts/list。工程纪律(改契约同步文档、删除即删段、注释只写为什么)见 resources/read devframework://docs/discipline。"
@@ -44,8 +43,7 @@ func _init(owner) -> void:
 	server = owner
 
 ## ======= JSON-RPC 分派 =======
-## 方法表是"有哪些方法"的**唯一**判据: 传输层据此回 404, 这里据此派发。
-## 加一个方法只改这张表 + 一个分支, 不再有"支持多版本所以每条都要判"的分支链。
+## 方法表是"有哪些方法"的**唯一**判据(传输层据此回 404, 这里据此派发); 加一个方法只改这张表 + 一个分支。
 const RPC_METHODS := [
 	"server/discover",
 	"tools/list",
@@ -66,8 +64,7 @@ func supports_rpc_method(method: String) -> bool:
 	return RPC_METHODS.has(method)
 
 
-## 处理一条 JSON-RPC 请求(MCP), 返回响应字典(通知返回空字典)。
-## ctx 由传输层给出: 版本、客户端能力、客户端身份 —— 这三样都已逐请求校验过。
+## 处理一条 JSON-RPC 请求(MCP), 返回响应字典(通知返回空字典)。ctx 由传输层给出, 版本/客户端能力/身份都已逐请求校验过。
 func handle(req: Dictionary, ctx: Dictionary = {}) -> Dictionary:
 	var req_id: Variant = req.get("id", null)
 	if req_id == null:
@@ -105,8 +102,7 @@ func handle(req: Dictionary, ctx: Dictionary = {}) -> Dictionary:
 			return _jsonrpc_error(req_id, ERR_METHOD_NOT_FOUND, "Method not found: %s" % method)
 
 
-## ======= 结果形状的统一出口 =======
-## 所有列表方法走这一条: 分页 + 缓存提示 + resultType, 不在每个分支里各写一遍。
+## 所有列表方法的统一出口: 分页 + 缓存提示 + resultType, 不在每个分支里各写一遍。
 
 func _rpc_list(req_id: Variant, key: String, items: Array, params: Dictionary) -> Dictionary:
 	var page := _paginate(items, params)
@@ -117,8 +113,7 @@ func _rpc_list(req_id: Variant, key: String, items: Array, params: Dictionary) -
 	return {"jsonrpc": "2.0", "id": req_id, "result": _cacheable(result)}
 
 
-## 可缓存结果(CacheableResult): 在普通结果之上再补 ttlMs + cacheScope。
-## 清单在进程生命周期内静态, 故 ttl 给得较长; 工具集开关会主动发 list_changed 使其立即失效。
+## 可缓存结果(CacheableResult): 补 ttlMs + cacheScope。清单在进程内静态故 ttl 给得较长, 工具集开关会主动发 list_changed 使其立即失效。
 func _cacheable(result: Dictionary) -> Dictionary:
 	result = _complete_result(result)
 	result["ttlMs"] = LIST_TTL_MS
@@ -260,9 +255,7 @@ func toolsets_snapshot() -> Dictionary:
 	}
 
 
-## set_toolsets 的实现: 改启用集 → 立刻推 list_changed。
-## 不回传被放开工具的 schema —— 那是给"不处理 list_changed"的客户端做的兜底;
-## 本服务器只对齐 2026-07-28: 要新清单就按通知重拉 tools/list。
+## set_toolsets 的实现: 改启用集 → 立刻推 list_changed。不回传被放开工具的 schema —— 本服务器只对齐 2026-07-28, 要新清单就按通知重拉 tools/list。
 func set_toolsets(spec: String) -> Dictionary:
 	var raw := spec.strip_edges()
 	if raw.is_empty() or raw.to_lower() == "all":
@@ -281,14 +274,12 @@ func set_toolsets(spec: String) -> Dictionary:
 	return MCPResult.ok_json(report)
 
 
-## 工具清单变了(工具集开关 / refresh_tools 重建): 通知所有订阅者立即重拉。
-## 没有订阅者时是空操作 —— 绝大多数会话都是这种。
+## 工具清单变了(工具集开关 / refresh_tools 重建) → 通知所有订阅者立即重拉; 没有订阅者时是空操作。
 func notify_tools_changed() -> void:
 	server._notifications().publish("notifications/tools/list_changed")
 
 
-## server/discover 的载荷: 规范形状(supportedVersions + _meta.serverInfo + 缓存提示)。
-## 不额外回填旧字段名 —— 本服务器只服务 2026-07-28 的客户端。
+## server/discover 的载荷: 规范形状(supportedVersions + _meta.serverInfo + 缓存提示), 不回填旧字段名 —— 只服务 2026-07-28 的客户端。
 func _discover_result() -> Dictionary:
 	var result := {
 		"supportedVersions": SUPPORTED_PROTOCOL_VERSIONS,
@@ -323,8 +314,7 @@ func _server_instructions() -> String:
 
 
 # ======= server-card(SEP-2127) =======
-## 连接前就能读到的静态卡片: 谁、哪个项目、支持哪个版本、端点在哪。
-## 多实例下它顺手回答了"9988 现在是谁"—— 这是纯运行时查询给不出的信息。
+## 连接前就能读到的静态卡片: 谁、哪个项目、支持哪个版本、端点在哪 —— 多实例下它顺手回答了"9988 现在是谁"。
 func server_card_json() -> String:
 	var port: int = server._http.get_port() if server._http else 0
 	var card := {
@@ -354,8 +344,7 @@ func _jsonrpc_error(req_id: Variant, code: int, message: String) -> Dictionary:
 # ======= 各方法的具体实现 =======
 
 ## tools/call: 忙碌闸门 → 路由 → 校验 → 执行 → 整形。
-## 不做人机确认: 是否拦截/确认由宿主决定(annotations 里的 destructiveHint 就是给宿主看的信号),
-## 服务器不替宿主再问一遍, 也不因此拒绝执行。
+## 不做人机确认: 是否拦截/确认由宿主决定(annotations.destructiveHint 就是给宿主看的信号), 服务器不替宿主再问一遍。
 func _rpc_tools_call(req_id: Variant, req: Dictionary, params: Dictionary) -> Dictionary:
 	var tool_name := str(params.get("name", ""))
 	var raw_args: Variant = params.get("arguments", {})
@@ -437,8 +426,7 @@ func _toolset_hint(tool_name: String) -> String:
 
 
 # ======= 编辑器忙碌闸门 =======
-## 编辑器重扫资源/导入期间改场景会得到"改了但没生效"的假成功, 也可能让命令排队到超时。
-## 在派发**之前**就拒绝, 并给出一条可执行的恢复路径。
+## 编辑器重扫资源/导入期间改场景会得到"改了但没生效"的假成功, 也可能让命令排队到超时; 故在派发**之前**拒绝并给出一条可执行的恢复路径。
 func _busy_gate(tool_name: String) -> Dictionary:
 	if not server.is_editor_mode() or _meta().is_read_only(tool_name):
 		return {}

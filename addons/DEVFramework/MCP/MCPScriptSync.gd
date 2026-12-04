@@ -52,7 +52,6 @@ static func _guard_editor() -> Dictionary:
 			"recovery": "调用 restart_editor 重启编辑器(插件自启会自动恢复 MCP 连接); 或在插件面板禁用再启用 DEVFramework。",
 			"reloaded": [] as Array[String],
 		}
-	# 丢弃缓存并从磁盘重新加载。
 	var failed: Array[String] = []
 	for p in stale:
 		if not (ResourceLoader.load(p, "", ResourceLoader.CACHE_MODE_REPLACE) is GDScript):
@@ -122,7 +121,6 @@ static func live_instances(tree: SceneTree, scripts: Dictionary) -> Dictionary:
 	var out: Dictionary = {}
 	if tree == null or tree.root == null or scripts.is_empty():
 		return out
-	# 反查表: 脚本对象 -> 路径。
 	var by_object: Dictionary = {}
 	for p in scripts:
 		by_object[scripts[p]] = p
@@ -186,7 +184,6 @@ static func changed_by_content() -> Array[String]:
 static func script_status_of(path: String) -> Dictionary:
 	if not ResourceLoader.exists(path) and not FileAccess.file_exists(path):
 		return {"state": "missing", "path": path}
-	# 磁盘侧哈希: 读原始文本。
 	var disk := FileAccess.get_file_as_string(path)
 	var disk_hash := int(disk.hash())
 	if not ResourceLoader.has_cached(path):
@@ -224,7 +221,6 @@ static func changed_by_mtime(since: int) -> Array[String]:
 	_collect_gd("res://", out, since)
 	return out
 
-## 递归收集 mtime 晚于 since 的 .gd
 static func _collect_gd(dir_path: String, out: Array[String], since: int) -> void:
 	var dir := DirAccess.open(dir_path)
 	if dir == null:

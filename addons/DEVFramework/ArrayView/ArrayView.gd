@@ -4,7 +4,6 @@ class_name ArrayView extends FlowContainer
 
 signal view_finished
 
-## 视图场景（每项实例化一个）
 @export var view_scene: PackedScene:
 	set(value):
 		view_scene = value
@@ -15,11 +14,10 @@ signal view_finished
 	set(value):
 		pool_key = value
 		pool = ArrayViewTool.resolve_pool(pool_key, view_scene)
-## 池容量（0 = 不预热、空闲不限）：首次使用前预建这么多个空闲实例，同时作为空闲上限
+## 0 = 不预热、空闲不限: 首次使用前预建这么多个空闲实例, 同时作为空闲上限。
 @export var pool_size: int = 0
 ## 每帧生成数量，0 表示全部立即生成（默认）。
 @export var items_per_frame: int = 0
-## 仅编辑器：铺几个空视图看排版（owner 为空，不会存进场景）
 @export var preview_count: int = 3:
 	set(value):
 		preview_count = value
@@ -30,10 +28,9 @@ var data: Array:
 		data = value
 		refresh()
 
-## 与 data 一一对应的视图列表。
 var views: Array[Node] = []
 
-## 对象池（pool_key 自动解析到这里；也可直接注入）
+## pool_key 自动解析到这里; 也可直接注入。
 var pool: Pool
 
 ## 当前生成批次；refresh / clear 都会 +1，用来作废进行中的分帧生成
@@ -41,7 +38,6 @@ var _generation_id := 0
 ## 已完成生成到的批次（== _generation_id 表示"没有待生成的内容"）
 var _finished_generation := 0
 
-## 刷新视图，根据当前数据重新显示所有项目
 func refresh() -> void:
 	_generation_id += 1
 	ArrayViewTool.ensure_pool(self)
@@ -57,7 +53,7 @@ func refresh() -> void:
 		queue_sort()
 		_mark_finished()
 
-## 等待全部视图生成完毕；已建完 / data 为空 / 从未刷新过时立即返回
+## 已建完 / data 为空 / 从未刷新过时立即返回。
 func wait_finished() -> void:
 	while _finished_generation != _generation_id:
 		await view_finished
@@ -84,7 +80,6 @@ func _clear_children() -> void:
 		ArrayViewTool.free_view(view, pool)
 	views.clear()
 
-## 创建 item 的视图并放到 index 位置（views 不够长就补空位）
 func _insert_view(index: int, item) -> Node:
 	if index < 0:
 		return null
@@ -99,17 +94,16 @@ func _insert_view(index: int, item) -> Node:
 	views[index] = view
 	return view
 
-## 添加新项目到视图中（追加到末尾）
 func add_item(item) -> Node:
 	return _insert_view(views.size(), item)
 
 ## ---- 索引接口（主实现）----
 
-## 取第 index 个视图（越界 / 空位返回 null）
+## 越界 / 空位返回 null。
 func get_view(index: int) -> Node:
 	return ArrayViewTool.get_view(views, index)
 
-## 把第 index 项重新绑到视图：没有就补建，并摆到它该在的位置
+## 没有就补建, 并摆到它该在的位置。
 func refresh_at(index: int) -> Node:
 	var item = data[index] if (data and index < data.size()) else null
 	if item == null:
@@ -120,25 +114,22 @@ func refresh_at(index: int) -> Node:
 	ArrayViewTool.rebind(view, item, index)
 	return view
 
-## 移除第 index 个视图（**不改 data**）
+## 不改 data。
 func remove_at(index: int) -> void:
 	ArrayViewTool.free_at(views, index, pool)
 
 ## ---- 数据项接口（便利重载：① ② ③ 骨架统一在 ArrayViewTool.refresh_item）----
 
-## 刷新单项视图（便利重载）；定位不到时当作新增
 func refresh_item(item) -> Node:
 	return ArrayViewTool.refresh_item(self, item)
 
-## 从视图中移除指定项目
 func remove_item(item) -> void:
 	ArrayViewTool.remove_item(self, item)
 
-## 找到正在显示 item 的视图（只读查询；没有则 null）
 func find_item_view(item) -> Node:
 	return get_view(ArrayViewTool.index_of_view(views, item))
 
-## 编辑器预览：铺 preview_count 个空视图（owner 为空 ⇒ 不会存进场景）
+## 编辑器预览: 铺 preview_count 个空视图(owner 为空 ⇒ 不会存进场景)。
 func _preview() -> void:
 	if not Engine.is_editor_hint():
 		return

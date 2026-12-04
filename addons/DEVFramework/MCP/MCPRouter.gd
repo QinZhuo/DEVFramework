@@ -7,12 +7,10 @@ extends RefCounted
 
 const MCPResult := preload("res://addons/DEVFramework/MCP/MCPResult.gd")
 
-## 实例管理工具名。它们**不**注入 `instance` 参数, 也不参与转发 ——
-## 它们本身就在操作"实例"这个维度, 必须在收到请求的进程上执行。
+## 实例管理工具名: 它们**不**注入 instance 参数, 也不参与转发 —— 本身就在操作"实例"这个维度, 必须在收到请求的进程上执行。
 const HUB_TOOLS := ["list_instances", "use_instance", "list_toolsets", "set_toolsets"]
 
-## 注入进每个工具 schema 的 `instance` 参数说明。
-## **这段文字会在每个工具里各存一份**, 故只留"怎么填"一行;
+## 注入进每个工具 schema 的 instance 参数说明。**这段文字会在每个工具里各存一份**, 故只留"怎么填"一行;
 ## 完整规则(歧义判定/默认目标/离线时为何拒执行)见 resources: devframework://docs/instances。
 const INSTANCE_ARG_DESC := "目标编辑器实例: 实例 id / 唯一前缀 / 端口号; 省略则用默认目标(未设置=本实例)。不确定时先 list_instances。"
 
@@ -40,7 +38,6 @@ func resolve_route(tool_name: String, args: Dictionary) -> Dictionary:
 	# 成员进程没有注册表(只是被转发的一端): 请求能到这里就说明是直连成员端口的。
 	if hub == null or not bool(hub.hub_mode):
 		return {"port": 0}
-	# 实例管理工具本身不路由。
 	if HUB_TOOLS.has(tool_name):
 		return {"port": 0}
 	var raw := VariantTool.get_string(args, "instance", "").strip_edges()
@@ -106,9 +103,7 @@ func forward(req: Dictionary, req_id: Variant, _tool_name: String, route: Dictio
 		# 先探注册表里它还活着吗: 心跳过期与"TCP 拒绝"是两种不同诊断。
 		var still: Dictionary = hub.find_by_uid(str(route.get("uid", "")))
 		var tail := "该实例已不在注册表中(可能刚被关闭)。" if still.is_empty() else "该实例仍在注册表中, 但端口 %d 不接受连接(可能正在启动/卡住/防火墙拦截)。" % int(route["port"])
-		# —— 崩溃判定与自助恢复 ——
-		# 目标进程**崩了**时没有任何实例能替它调 restart_editor(那是目标进程内的事),
-		# 故"崩没崩"与"怎么拉回来"必须写进**这条错误本身** —— 调用方只有这一条信息可用。
+		# 目标进程**崩了**时没有任何实例能替它调 restart_editor(那是目标进程内的事), 故"崩没崩"与"怎么拉回来"必须写进**这条错误本身** —— 调用方只有这一条信息可用。
 		var proj := str(still.get("project_path", ""))
 		if proj == "":
 			proj = str(hub.active_project_path)

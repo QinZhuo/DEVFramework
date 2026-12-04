@@ -189,6 +189,7 @@ const BUILTIN_DISCIPLINE := """# 工程纪律(跨项目通用, 与具体业务�
 ## 文档与注释
 文档只写现状; 注释只写为什么(约束、坑、非直觉行为), 不写做了什么。
 一行能说清就别写两行; 不为不存在的模块预先写文档。
+被测试/工具用字符串匹配的标记注释(如 `## Reset: 进程级`)是契约, 不能改写措辞或并入句中。
 """
 
 const BUILTIN_CONV := """# 本 MCP 服务器的工具契约约定
@@ -407,7 +408,6 @@ static func register(docs: Array) -> void:
 			_docs.append(doc)
 
 
-## resources/list 的响应体。
 static func list_all() -> Array:
 	var out: Array = []
 	for d in _docs:
@@ -443,8 +443,7 @@ static func _doc_for(uri: String) -> Dictionary:
 
 
 ## ======= 资源模板 =======
-## 只列**带变量**的 URI: 固定 URI 已经在 resources/list 里, 再列一遍是重复。
-## godot:// 的模板由服务器展开成活数据(转调对应工具), 这里只声明形状。
+## 只列**带变量**的 URI(固定 URI 已经在 resources/list 里, 再列一遍是重复); godot:// 的模板由服务器展开成活数据, 这里只声明形状。
 static func templates() -> Array:
 	return [
 		{"uriTemplate": "devframework://docs/{slug}", "name": "框架约定文档",
@@ -469,8 +468,7 @@ static func uris() -> Array:
 
 
 ## ======= skills(同一份文档的第二种视图) =======
-## 不另存一份内容: skill 目录就是内置文档本身, SKILL.md 的正文 = 文档正文, 清单里只有它一个文件。
-## 这样"给人看的文档"和"给 agent 加载的 skill"不会漂移。
+## 不另存内容: SKILL.md 的正文 = 文档正文, 清单里只有它一个文件 —— 这样"给人看的文档"和"给 agent 加载的 skill"不会漂移。
 
 const SKILL_SCHEME := "skill://"
 const SKILL_FILE := "SKILL.md"
@@ -527,9 +525,7 @@ static func _digest(content: String) -> String:
 
 
 ## ======= 内置文档(本框架自带的"长文档在此, 别塞进工具描述") =======
-## 为什么要有它: tools/list 是**常驻**开销(每个会话开始都要交一次全部工具的 description+schema),
-## 而 resources 是**按需**的 —— 只有真要按这份说明操作时才读。
-## 所以凡是"背景/为什么/例外/踩坑"这类长文都放这里, 工具描述只留"什么时候用、关键约束"。
+## tools/list 是**常驻**开销, resources 是**按需**的: 故"背景/为什么/例外/踩坑"这类长文都放这里, 工具描述只留"什么时候用、关键约束"。
 ## 这些 uri 是稳定契约(工具描述里直接引用了它们), 改名等于改 API。
 static func register_builtin() -> void:
 	register([

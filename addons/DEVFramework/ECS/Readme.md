@@ -17,14 +17,7 @@ world.register_system(HealSystem.new())   # priority 越大越先跑
 world.tick(delta)                         # 或用 ECSTick 节点自动驱动
 ```
 
-| 操作 | API |
-|---|---|
-| 创建 / 销毁 | `create_entity()` / `destroy_entity(e)` |
-| 组件 | `add_component` / `remove_component` / `has_component` |
-| 字段 | `get_field(e, Comp, &"hp")` / `set_field(...)` |
-| 查询 | `is_alive(e)` / `count(Comp)` |
-
-系统内改结构必须走命令缓冲。
+结构变更（组件增删、实体销毁）在系统内必须走命令缓冲。
 
 ## 组件
 
@@ -45,14 +38,10 @@ sys.heal_amount = 5.0
 world.register_system(sys)
 ```
 
-| 成员 | 说明 |
-|---|---|
-| `required_components()` | 需要的组件（自动注册） |
-| `read_components()` / `write_components()` | 读写声明（并行冲突检测 + 依赖排序） |
-| `can_run_parallel()` | 默认 true；碰场景树须覆写 false |
-| `_run(ctx, delta)` | 每帧逻辑 |
-| `priority` / `enabled` | 权重 / 启停 |
-| `interval` / `rate` / `fixed_step` | 频率控制（优先级 `fixed_step` > `interval` > `rate`） |
+- `required_components()` 声明依赖（自动注册）；`read_components()` / `write_components()` 供并行冲突检测与依赖排序。
+- `can_run_parallel()` 默认 true；**碰场景树必须覆写 false**。
+- `_run(ctx, delta)` 每帧逻辑；`priority` / `enabled` 控制权重与启停。
+- 频率控制优先级：`fixed_step` > `interval` > `rate`。
 
 ## 查询链
 

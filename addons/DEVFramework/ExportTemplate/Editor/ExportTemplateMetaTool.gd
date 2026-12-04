@@ -2,18 +2,12 @@
 class_name ExportTemplateMetaTool
 extends RefCounted
 
-## 模板身份指纹(sidecar)。每个模板旁边放一个 <模板名>.tplmeta, 记下它是什么版本、用哪把钥匙编的。
-##
-## 解决的真实事故: 模板嵌的是钥匙 A, 导出时引擎用的是钥匙 B(环境变量或 preset),
-## 导出会"成功", 但游戏启动时报
-##   The MD5 sum of the decrypted file does not match the expected value.
-## 有了指纹, 导出前就能对账并提示"模板与当前密钥不一致, 请重编"。
-##
-## 指纹只存密钥的 SHA-256 前 16 位(不可逆), 不落明文密钥。
-##
-## **对账必须是纯只读的**: 它会被导出面板的 inspector 反复调用, 也会被构建前体检调用。
-## 早期版本在这里调了 ExportTemplateKeyTool.ensure(), 结果只是打开 项目→导出 就会
-## 凭空生成并落盘一把密钥 —— 现在一律走 peek()。
+## 模板身份指纹(sidecar): 每个模板旁边放一个 <模板名>.tplmeta, 记下它是什么版本、用哪把钥匙编的。
+## 要挡住的事故: 模板嵌的是钥匙 A, 导出时引擎用的是钥匙 B(环境变量或 preset), 导出会「成功」但游戏启动时
+## 报 The MD5 sum of the decrypted file does not match the expected value. —— 有指纹就能在导出前对账并
+## 提示「模板与当前密钥不一致, 请重编」。指纹只存密钥的 SHA-256 前 16 位(不可逆), 不落明文密钥。
+## **对账必须纯只读**: 它会被导出面板的 inspector 反复调用, 也会被构建前体检调用 —— 在这里调 ensure() 会让
+## 「打开 项目→导出」凭空生成并落盘一把密钥, 所以一律走 peek()。
 
 const SUFFIX := ".tplmeta"
 const FINGERPRINT_LEN := 16
@@ -25,12 +19,10 @@ static func fingerprint(key_hex: String) -> String:
 		return ""
 	return k.sha256_text().substr(0, FINGERPRINT_LEN)
 
-## 写指纹。返回是否成功。
-## source_version: 源码树自己的版本(version.py), 与编辑器版本可能不同, 必须分开记
-## build_fingerprint: 构建输入的内容指纹(见 ExportTemplateBuildTool.fingerprint)。
-##   记在这里而不是 .godot/ 下, 因为它描述的是**这份产物**, 而产物是入库、要跨机器交接的。
-##   放在 .godot/ 里有两个毛病: 换台机器 clone 下来模板在、指纹不在(白编一次);
-##   同一台机器换平台编会互相覆盖(两个产物共用一个指纹文件)。
+## 写指纹, 返回是否成功。
+## source_version: 源码树自己的版本(version.py), 与编辑器版本可能不同, 必须分开记。
+## build_fingerprint: 构建输入的内容指纹(见 ExportTemplateBuildTool.fingerprint)。记在这里而不是 .godot/ 下,
+## 是因为它描述的是**这份产物**(入库、要跨机器交接): 放 .godot/ 换台机器 clone 下来指纹就没了, 换平台编还会互相覆盖。
 static func write(out_dir: String, template_name: String, platform: String, arch: String, key_hex: String, source_version := "", build_fingerprint := "") -> bool:
 	if template_name == "" or out_dir == "":
 		return false
@@ -64,8 +56,7 @@ static func read(template_path: String) -> Dictionary:
 static func stored_fingerprint(template_path: String) -> String:
 	return String(read(template_path).get("build_fingerprint", ""))
 
-## 对账: 这份模板和"现在要用的钥匙/引擎版本"是否匹配。
-## 返回一句人话(不匹配原因), 匹配或无从判断时返回空串。
+## 对账: 这份模板和「现在要用的钥匙/引擎版本」是否匹配, 返回一句人话(不匹配原因), 匹配或无从判断时返回空串。
 ## 纯只读: 不生成密钥、不写任何文件。
 static func mismatch(template_path: String) -> String:
 	if not FileAccess.file_exists(template_path):
@@ -82,8 +73,7 @@ static func mismatch(template_path: String) -> String:
 	if String(meta.get("key_fingerprint", "")) != want:
 		return "是用另一把密钥编的(模板 %s / 当前 %s), 导入后会因密钥不符而启动崩溃, 请重新编译" % [
 			String(meta.get("key_fingerprint", "?")), want]
-	# 版本对账: 先看源码树自己记的版本(模板是从源码树编出来的), 再退回编辑器版本
-	# 两者不同(源码树比编辑器旧/新)时, 只比编辑器版本会得出错误结论
+	# 版本对账先看源码树自己记的版本(模板从源码树编出), 再退回编辑器版本 —— 两者不同时只比编辑器版本会得出错误结论
 	var src_dir := ExportTemplateBuildTool.source_dir()
 	var src_ver := ExportTemplateProbeTool.source_version(src_dir) if ExportTemplateProbeTool.source_ok(src_dir) else ""
 	var built := String(meta.get("source_version", ""))

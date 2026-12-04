@@ -1,13 +1,7 @@
 # Audio 运行时音频与总线
 
-一个静态入口负责放音效 / 换 BGM / 调总线音量，配一个总线布局工具和一个仅编辑器的烘焙工具。
+一个静态入口负责放音效 / 换 BGM / 调总线音量（`AudioTool`），配一个总线布局工具（`AudioMixerTool`）和一个仅编辑器的烘焙工具（`AudioBakeTool`）。
 声音通道挂在 `SceneTree.root` 下的常驻容器，跨场景存活、暂停时照常出声；BGM 单通道且带交叉淡化。
-
-| 类 | 职责 |
-|---|---|
-| `AudioTool` | 运行时：`play` / `play_music` / `stop_music` / `stop_all` / 总线音量与静音 / `reset` |
-| `AudioMixerTool` | 总线布局：`fx` 效果预设、`build_layout` / `apply_layout` / `save_layout` / `setup` |
-| `AudioBakeTool` | 仅编辑器：把流经效果链真实录回并写标准 WAV |
 
 ```gdscript
 AudioTool.play(stream)                                     # 2D，默认 bus = "Master"
@@ -21,8 +15,7 @@ AudioTool.set_bus_volume("Music", -12.0)
 AudioTool.reset()                                          # 切场景 / 回标题
 ```
 
-`play` 的 `opts`：`bus`（默认 `"Master"`）、`target`（`Node3D`）、`volume_db`、`pitch`、`jitter`、`unit_size`、`attenuation_model`。
-`play_music` 的 `opts`：`bus`（默认 `"Music"`）、`volume_db`、`fade`（秒，默认 0.5）。
+`play` 的 `opts` 另有 `unit_size`、`attenuation_model`（3D 用）；`play_music` 的 `opts` 另有 `volume_db`、`fade`（秒，默认 0.5）。
 
 ```gdscript
 var spec := {

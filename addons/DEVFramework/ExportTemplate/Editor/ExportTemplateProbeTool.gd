@@ -2,21 +2,15 @@
 class_name ExportTemplateProbeTool
 extends RefCounted
 
-## 导出模板构建的只读探测: 版本标签、源码树、Python/SCons、MinGW。
 ## 版本号取自 Engine.get_version_info(), 不解析 exe / PE 资源 / GDExtension 产物。
-
-## 源码树可用的判据文件
 const SOURCE_MARKERS := ["SConstruct", "version.py"]
 ## 按顺序尝试的 Python 解释器
 const PYTHON_CANDIDATES := ["python", "python3"]
 ## SCons 最低版本(与 SConstruct 的 EnsureSConsVersion(4, 4) 对齐), 仅用于文案
 const SCONS_MIN := "4.4"
 
-## SCons 启动器源码。为什么不用 python -m SCons:
-## Windows 应用商店版 Python 把 pip --user 的包装进 %LOCALAPPDATA%\Packages\PythonSoftwareFoundation.Python.*\
-## LocalCache\local-packages\Python3xx\site-packages, 而这个目录里还带着陈旧的 pathlib.py 等标准库副本。
-## 用 PYTHONPATH 前置会遮蔽 stdlib(ImportError: cannot import name 'Sequence' from 'collections'),
-## 用 sys.path.append 只做追加则安全。启动器只做这一件事, 不引入任何依赖。
+## 不用 python -m SCons: 应用商店版 Python 把 pip --user 的包(含陈旧 pathlib.py 等 stdlib 副本)放在
+## %LOCALAPPDATA%\Packages\…\site-packages, PYTHONPATH 前置会遮蔽 stdlib(ImportError: cannot import name 'Sequence'), 只能 sys.path.append。
 const SCONS_LAUNCHER := """import sys, runpy
 site = sys.argv[1]
 # "-" = 没有额外的 site 目录。必须用占位符而不是空串: 命令行是拼出来的字符串,
@@ -32,8 +26,7 @@ runpy.run_module("SCons", run_name="__main__")
 ## 启动器落在项目内 .godot/ 下: 与构建状态/日志同处一层, 且不污染 user://
 const LAUNCHER_PATH := "res://.godot/export_template/scons_launcher.py"
 
-## 探测结果缓存: 一次构建里 find_python / scons_site / mingw_bin 会被多处调用,
-## 每次都起子进程会把"点一下按钮"拖成十几秒。
+## 探测结果缓存: find_python / scons_site / mingw_bin 会被多处调用, 每次都起子进程会把「点一下按钮」拖成十几秒。
 ## Reset: 进程级 —— 纯缓存, 清了只是重新探测一遍, 不影响任何状态。
 static var _python_cache := ""
 static var _python_done := false
@@ -53,9 +46,8 @@ static func version_tag() -> String:
 	var status := str(v["status"])
 	return "%s-%s" % [num, status] if status != "" else num
 
-## 模板目录名: 与引擎 GODOT_VERSION_FULL_CONFIG 同格式(core/version.h:69), 形如 4.7.2.stable。
-## 官方模板装在这个名字下面, find_export_template 就按它查找
-## (editor/export/editor_export_platform.cpp:597-599)。
+## 模板目录名: 与引擎 GODOT_VERSION_FULL_CONFIG 同格式(core/version.h:69), 形如 4.7.2.stable ——
+## find_export_template 就按这个目录名查找官方模板(editor/export/editor_export_platform.cpp:597-599)。
 static func template_dir_name() -> String:
 	var v := Engine.get_version_info()
 	var num := "%d.%d" % [int(v["major"]), int(v["minor"])]
@@ -74,8 +66,7 @@ static func source_ok(dir: String) -> bool:
 	return true
 
 ## 源码树自身记录的版本(version.py 的 major/minor/patch/status), 读不出返回空。
-## 模板是从**源码树**编出来的, 所以对账要用这个版本, 而不是编辑器版本 ——
-## 两者不同(源码树落后一个补丁)时只比编辑器版本会得出错误结论。
+## 模板是从**源码树**编出来的, 对账要用它而非编辑器版本 —— 源码树落后一个补丁时只比编辑器版本会得出错误结论。
 static func source_version(dir: String) -> String:
 	var text := FileTool.read_text(dir.path_join("version.py"))
 	if text == "":
@@ -142,8 +133,7 @@ static func scons_ok(python: String) -> bool:
 		return false
 	return _runs_scons(python, scons_site(python))
 
-## SCons 版本号(如 4.10.1); 取不到返回空串。按解释器缓存: 构建指纹要用它, 但每点一次菜单都起一次
-## Python 会把"能不能跳过"这点收益吃光(冷启动解释器要几百毫秒到一秒)。
+## SCons 版本号(如 4.10.1), 取不到返回空串; 按解释器缓存, 否则每点一次菜单都要多付一次解释器冷启动(数百毫秒)。
 static func scons_version(python: String) -> String:
 	if python == "":
 		return ""
@@ -163,10 +153,8 @@ static func scons_version(python: String) -> String:
 	_scons_ver_cache[python] = found
 	return found
 
-## 从 --version 输出里取版本号。两种横幅都要认:
-##   SCons 4.6+ : "SCons: v4.10.1.055b01f429..., 2025-..."
-##   旧版本     : "script: v4.5.2.f29f8d5a..."
-## 只留前三段(4.10.1): 版本串里的长哈希在不同安装里会变, 进指纹会让每次都判输入变了而重编。
+## 从 --version 输出取版本号: 4.6+ 是「SCons: v4.10.1.055b01f…」, 旧版是「script: v4.5.2.f29f8d5a…」。
+## 只留前三段(4.10.1): 版本串里的长哈希各安装不同, 进指纹会让每次构建都判输入变了而重编。
 static func _parse_scons_version(line: String) -> String:
 	for mark in ["SCons: v", "script: v"]:
 		var at := line.find(mark)
@@ -239,8 +227,7 @@ static func _runs_scons(python: String, site: String) -> bool:
 			return true
 	return false
 
-## Windows 下 MinGW 的 bin 目录; 非 Windows 或未找到返回空串。
-## 复用 GDExtension 构建已实现的环境变量/常见路径探测, 避免两套工具链探测各自漂移。
+## Windows 下 MinGW 的 bin 目录, 非 Windows 或未找到返回空串; 复用 GDExtension 构建的探测逻辑, 避免两套各自漂移。
 static func mingw_bin() -> String:
 	if OS.get_name() != "Windows":
 		return ""
@@ -250,9 +237,8 @@ static func mingw_bin() -> String:
 	_mingw_cache = GDExtensionProbeTool._find_exe_dir("g++.exe")
 	return _mingw_cache
 
-## PATH 上已有的 g++ 的版本横幅第一行; 没有可用的编译器返回空串。
-## 进构建指纹: 换一套工具链(比如从 MinGW 切到 LLVM-MinGW)必须重编 —— 否则会拿着
-## 上一套工具链的产物当成本次结果。
+## PATH 上 g++ 的版本横幅首行, 没有可用编译器返回空串; 进构建指纹 —— 换工具链(如 MinGW→LLVM-MinGW)
+## 必须重编, 否则会拿着上一套工具链的产物当成本次结果。
 static func compiler_on_path() -> String:
 	if _compiler_done:
 		return _compiler_cache
@@ -266,12 +252,10 @@ static func compiler_on_path() -> String:
 				break
 	return _compiler_cache
 
-## 构建用的 PATH。
-## 规则: **PATH 上已经有能跑的 g++ 就一个字节都不动**。
-## 曾经无条件把探测到的 MinGW bin 前置, 结果在本机把 PATH 里更好的工具链(LLVM-MinGW)挤掉,
-## 换上的 w64devkit GCC 是关掉 LTO 编的 —— production=yes 会解析成 lto=full, 于是
+## 构建用的 PATH。规则: **PATH 上已有能跑的 g++ 就一个字节都不动** —— 无条件前置探测到的 MinGW bin
+## 会挤掉更好的工具链(LLVM-MinGW), 而 w64devkit GCC 关掉了 LTO, production=yes 解析成 lto=full 后
 ## 'cc1plus.exe: error: LTO support has not been enabled in this configuration' 全军覆没。
-## 只有当 PATH 上根本没有编译器时, 才把探测到的 bin 前置(并保留原 PATH, 免得挤掉 python/git)。
+## 只有 PATH 上根本没有编译器时才前置探测到的 bin(保留原 PATH, 免得挤掉 python/git)。
 static func build_path() -> String:
 	var cur := OS.get_environment("PATH")
 	if OS.get_name() != "Windows":

@@ -1,7 +1,6 @@
 class_name ECSNative
 extends RefCounted
 
-## ECS 原生桥接 —— 懒加载 ECSCore(C++ 库)。
 
 static var _required_methods: Array[StringName] = [
 	&"register_component", &"create_entity", &"is_alive", &"destroy_entity",
@@ -13,18 +12,17 @@ static var _required_methods: Array[StringName] = [
 	&"create_prefab", &"is_prefab", &"prefab_add", &"instantiate",
 ]
 
-## 获取原生实例(懒加载, 委托框架级 FrameworkNative)。原生库不可用时 push_error 报错并返回 null。
+## 懒加载, 委托 FrameworkNative; 不可用时 push_error 并返回 null。
 static func get_instance() -> Object:
 	return FrameworkNative.get_native(&"ECSCore", _required_methods)
 
 static func is_available() -> bool:
 	return get_instance() != null
 
-## 稳定实例化脚本: 通过 resource_path 加载并 new, 规避全局类注册时序问题。
+## 走 resource_path 加载并 new, 规避全局类注册时序问题。
 static func instantiate_script(component_class: Script) -> Variant:
 	return FrameworkNative.instantiate_script(component_class)
 
-## 注册组件: 反射 component_class 的 schema(统一走 collect_schema)。
 static func register(component_class: Script) -> StringName:
 	var inst := get_instance()
 	if inst == null:
@@ -49,14 +47,13 @@ static func register(component_class: Script) -> StringName:
 		return &""
 	return name
 
-## 强制重新检测(清空缓存实例, 委托框架级)
 static func refresh() -> void:
 	FrameworkNative.refresh(&"ECSCore")
 
 
 ## —— 统一字段反射工具 ——
 
-## 当前脚本直接声明的字段名(排除继承基类脚本变量): {StringName: true}
+## {StringName: true}
 static func _own_script_field_names(instance) -> Dictionary:
 	var own := {}
 	var s: Script = instance.get_script()
@@ -73,7 +70,7 @@ static func _own_script_field_names(instance) -> Dictionary:
 	return own
 
 
-## 读取脚本声明的排除表 `const ECS_EXCLUDE := ["field", ...]`。
+## 读脚本声明的 `const ECS_EXCLUDE := ["field", ...]`。
 static func _excluded_fields(instance) -> Dictionary:
 	var excluded := {}
 	var s: Script = instance.get_script()
@@ -86,7 +83,6 @@ static func _excluded_fields(instance) -> Dictionary:
 	return excluded
 
 
-## 统一反射条件。
 static func _is_data_field(p: Dictionary, require_export: bool) -> bool:
 	if not (p.usage & PROPERTY_USAGE_SCRIPT_VARIABLE):
 		return false
@@ -97,11 +93,10 @@ static func _is_data_field(p: Dictionary, require_export: bool) -> bool:
 	return true
 
 
-## 数据字段信息缓存: Script -> {require_export+own_only 组合 -> [{name, type}]}
 static var _data_fields_cache := {}
 
 
-## 返回实例脚本的纯数据字段信息 [{name, type}] (静态, 缓存; 值另取)。
+## [{name, type}], 静态缓存(值另取)。
 static func _data_fields(instance, require_export: bool, own_only: bool) -> Array:
 	var s: Script = instance.get_script()
 	if s == null:
@@ -110,7 +105,7 @@ static func _data_fields(instance, require_export: bool, own_only: bool) -> Arra
 	var key := str(require_export) + "_" + str(own_only)
 	if by_flags.has(key):
 		return by_flags[key]
-	# 首次: 反射计算字段名+类型(own_only 过滤继承基类 + ECS_EXCLUDE + export 判定)
+	# 首次反射: own_only 过滤继承基类 + ECS_EXCLUDE + export 判定。
 	var own := _own_script_field_names(instance)
 	var excluded := _excluded_fields(instance)
 	var infos := []
@@ -126,7 +121,7 @@ static func _data_fields(instance, require_export: bool, own_only: bool) -> Arra
 	return infos
 
 
-## 收集实例的纯数据字段 schema: {name, fields:[{name, type, default}]}
+## {name, fields:[{name, type, default}]}
 static func collect_schema(instance, require_export: bool = false, own_only: bool = true) -> Dictionary:
 	var s: Script = instance.get_script()
 	var fields := []
@@ -135,7 +130,6 @@ static func collect_schema(instance, require_export: bool = false, own_only: boo
 	return {"name": s.get_global_name() if s != null else &"", "fields": fields}
 
 
-## 收集实例当前各数据字段的值: {field_name: value}
 static func collect_values(instance, require_export: bool = false, own_only: bool = true) -> Dictionary:
 	var values := {}
 	for f in _data_fields(instance, require_export, own_only):

@@ -1,26 +1,24 @@
 class_name World
 extends Node
 
-## ECS 世界桥接层 —— 场景里放本节点即自动创建 ECSWorld + 每帧 tick, 系统在 _setup_world() 里注册。
+## 场景里放本节点即自动创建 ECSWorld + 每帧 tick, 系统在 _setup_world() 里注册。
 
-## 并行线程数(传给 ECSWorld.parallel_threads, 0=自动按硬件)
+## 0 = 自动按硬件。
 @export var parallel_threads := 0
-## _ready 时自动初始化世界
 @export var auto_init := true
-## _process 时自动 tick 世界(关闭则手动调 tick(delta), 如由外部测耗时)
+## 关闭后需手动 tick(delta)(如由外部测耗时)。
 @export var auto_tick := true
-## 向编辑器 ECS 调试面板推送查看数据的帧间隔(0 = 关闭自动推送)
+## 0 = 关闭自动推送。
 @export var debug_push_interval := 30
 
 var _debug_frame := 0
 
-## 当前持有 ecs_debug capture 的 World(全局仅一个, 避免重复注册报错)。
+## 全局仅一个(重复注册会报错)。
 static var _debug_owner: World = null
 
-## 世界初始化完成信号(ecs 已创建 + 系统已注册)。生成实体等初始化在这里做。
+## 生成实体等初始化在这里做。
 signal world_ready(ecs: ECSWorld)
 
-## 实际运行时世界。
 var ecs: ECSWorld = null
 
 
@@ -33,14 +31,14 @@ func _ready() -> void:
 
 
 func _exit_tree() -> void:
-	# 切换实现/销毁本世界时释放 capture, 避免残留失效回调
+	# 切换/销毁世界时释放 capture, 避免残留失效回调。
 	if _debug_owner == self and EngineDebugger.is_active() \
 			and EngineDebugger.has_capture("ecs_debug"):
 		EngineDebugger.unregister_message_capture("ecs_debug")
 		_debug_owner = null
 
 
-## 注册 ecs_debug 消息捕获。全局仅允许一个 World 持有: 若被其他(可能正被销毁的)World 占用则接管。
+## 若被其他(可能正被销毁的)World 占用则接管。
 func _register_debug_capture() -> void:
 	if _debug_owner == null or not is_instance_valid(_debug_owner) \
 			or _debug_owner == self or _debug_owner.is_queued_for_deletion():
@@ -59,17 +57,15 @@ func _process(delta: float) -> void:
 		_push_debug_view()
 
 
-## 每帧驱动世界(手动 tick 用; auto_tick 关闭时调用)。
 func tick(delta: float) -> void:
 	ecs.tick(delta)
 
-## 向编辑器 ECS 调试面板推送摘要(系统耗时 + 拓扑 + 实体 ID 列表)。
 func _push_debug_view() -> void:
 	var data := {
 		"systems": ecs.get_system_stats(),
 		"topology": ecs.get_topology(),
 	}
-	# 实体按 archetype 分组(每组组件名 + 前 100 实体 ID, 供查看器分组点选)
+	# 每组组件名 + 前 100 实体 ID(供查看器分组点选)。
 	var groups := ecs.get_archetype_groups()
 	var glist: Array = []
 	for g in groups:
@@ -81,7 +77,6 @@ func _push_debug_view() -> void:
 	data["groups"] = glist
 	EngineDebugger.send_message("ecs_debug:view", [data])
 
-## 接收编辑器调试面板请求: ["entity", id] 查看实体 / ["set", id, comp, field, value] 改值。
 func _on_debug_req(msg: String, data: Array) -> void:
 	if ecs == null or data.is_empty():
 		return
@@ -97,23 +92,23 @@ func _on_debug_req(msg: String, data: Array) -> void:
 				EngineDebugger.send_message("ecs_debug:view", [{"entity": e2, "view": ecs.get_entity_view(e2)}])
 
 
-## 创建世界并交给 _setup_world 注册系统。重复调用幂等。
+## 重复调用幂等。
 func init_world() -> ECSWorld:
 	if ecs != null:
 		return ecs
-	# 每世界独立 C++ 核心: 场景切换=实例化/删除场景, 若共享核心会导致旧世界实体残留累积
+	# 每世界独立 C++ 核心: 共享核心会让旧世界的实体残留累积。
 	ecs = ECSWorld.new(false)
 	ecs.parallel_threads = parallel_threads
 	_setup_world(ecs)
 	return ecs
 
 
-## 覆写点: 注册系统 / 生成实体等世界初始化(ecs 已就绪)。
+## 覆写点: ecs 已就绪, 在此注册系统/生成实体。
 func _setup_world(_world: ECSWorld) -> void:
 	pass
 
 
-## 渲染开关: 控制场景内 ECSSyncSystem 的 render_enabled(渲染开/关对比用; 无则忽略)。
+## 渲染开/关对比用; 场景内没有 ECSSyncSystem 则忽略。
 func set_render_enabled(on: bool) -> void:
 	if ecs == null:
 		return

@@ -2,10 +2,7 @@
 extends RefCounted
 
 ## ======= prompts(工作流入口) =======
-## 与"工具"分工不同: 工具是模型自动挑的原子动作, prompt 是**人**主动点选的整段工作流。
-## 本框架的工具组合有明确顺序(先观测再改、改完必验证), 这些顺序写在 prompt 里比写进
-## 每个工具描述更省上下文, 也更容易被人直接发起。
-##
+## 与"工具"分工不同: 工具是模型自动挑的原子动作, prompt 是**人**主动点选的整段工作流 —— 工具组合的顺序写在 prompt 里比写进每个工具描述更省上下文。
 ## 新增一条只改 PROMPTS 表: 名称/参数/正文都在一处, list 与 get 都从它派生。
 
 ## 每条: name / title / description / arguments([{name, description, required}]) / body

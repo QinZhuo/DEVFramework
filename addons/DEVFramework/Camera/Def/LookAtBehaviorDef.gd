@@ -2,11 +2,11 @@
 ## 朝向行为: 让机位始终瞄准 [member VirtualCamera3D.target]。
 class_name LookAtBehaviorDef extends CameraBehaviorDef
 
-## 瞄准点相对目标的偏移(世界轴向)
+## 世界轴向。
 @export var offset: Vector3 = Vector3.ZERO
-## 朝向平滑时间(秒), 0 = 硬对准
+## 0 = 硬对准。
 @export_range(0, 2, 0.01, "or_greater") var damping: float = 0.0
-## 参考上方向; 视线与该轴接近平行时自动改用相机右轴, 避免朝向翻转
+## 视线与它接近平行时自动改用相机右轴, 避免 Basis.looking_at 翻转。
 @export var up: Vector3 = Vector3.UP
 
 func apply(vcam: VirtualCamera3D, delta: float, instant: bool = false) -> void:
@@ -26,7 +26,6 @@ func get_aim_point(vcam: VirtualCamera3D) -> Variant:
 		return null
 	return target.global_position + offset
 
-## 视线与参考 up 接近平行时, 改用相机右轴避免 Basis.looking_at 翻转
 func _resolve_up(vcam: VirtualCamera3D, dir: Vector3) -> Vector3:
 	var up_dir := up.normalized()
 	if up_dir.length_squared() < 0.000001:

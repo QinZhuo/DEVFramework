@@ -1,17 +1,14 @@
-## 池注册表：按 key 存取。
 class_name PoolTool
 
 ## key -> Pool
 static var _pools: Dictionary = {}
 
-## key -> 该池专属的空闲容器。
 static var _idle_roots: Dictionary = {}
 
 static var _idle_root: Node
 
 static var _monitored := false
 
-## 取池（没有就按工厂建一个）。
 static func ensure(key: String, factory: Callable) -> Pool:
 	var pool: Pool = _pools.get(key)
 	if not is_instance_valid(pool):
@@ -19,7 +16,7 @@ static func ensure(key: String, factory: Callable) -> Pool:
 		pool.idle_parent = _idle_parent_for(key)
 		_pools[key] = pool
 	elif _factory_owner(pool.factory) != _factory_owner(factory):
-		## 同一 key 被两个视图场景共用：池里已有的空闲实例属于另一个场景，借出去就是错节点
+		# 同一 key 被两个视图场景共用: 池里已有的空闲实例属于另一个场景, 借出去就是错节点。
 		LogTool.warn("对象池", "key=%s 被不同来源复用，池内实例可能与当前视图不匹配" % key)
 	pool.factory = factory
 	_add_monitors()
@@ -29,12 +26,12 @@ static func find(key: String) -> Pool:
 	var pool: Pool = _pools.get(key)
 	return pool if is_instance_valid(pool) else null
 
-## 取一个实例（池不存在返回 null，调用方自行兜底）
+## 池不存在返回 null, 调用方自行兜底。
 static func pool_get(key: String) -> Node:
 	var pool := find(key)
 	return pool.pool_get() if pool else null
 
-## 归还一个实例；没有对应池时直接销毁
+## 没有对应池时直接销毁。
 static func pool_return(key: String, item: Node) -> void:
 	if not is_instance_valid(item):
 		return
@@ -46,35 +43,30 @@ static func pool_return(key: String, item: Node) -> void:
 		item.get_parent().remove_child(item)
 	item.queue_free()
 
-## 裁剪所有池的空闲实例，池与 key 都保留：场景切换 / 大世界卸载后收掉内存峰值
+## 池与 key 保留: 场景切换 / 大世界卸载后收掉内存峰值。
 static func trim() -> void:
 	for pool in _pools.values():
 		if is_instance_valid(pool):
 			pool.clear()
 
-## 释放该池的空闲实例并移除注册
 static func remove(key: String) -> void:
 	var pool := find(key)
 	if pool:
 		pool.clear()
 	_pools.erase(key)
 
-## 会话级复位：清空所有池
 static func reset() -> void:
 	clear()
 
-## 清空所有池（借出的实例等它归还不受影响）
+## 借出的实例等它归还不受影响。
 static func clear() -> void:
 	for pool in _pools.values():
 		if is_instance_valid(pool):
 			pool.clear()
 	_pools.clear()
 
-## 空闲实例的根容器：**故意不加入场景树**。
-##
-## 加载在树外的父节点 = 换父即出树，池成员会立刻收到 _exit_tree（归还时机），
-## 复用时重新入树又会收到 _enter_tree / _ready（见 [method Pool._push_idle]）。
-## 若把它挂进树里，空闲实例就还在树内，_exit_tree/_ready 都不会触发，
+## 空闲实例的根容器: **故意不加入场景树**。不在树上的父节点 = 换父即出树, 池成员立刻收到
+## _exit_tree(归还时机), 复用入树又收到 _enter_tree/_ready。挂进树里则两者都不触发,
 ## 池就得自己发明一套复位协议 —— 那正是这套设计要摆脱的东西。
 static func _ensure_idle_root() -> Node:
 	if is_instance_valid(_idle_root):
@@ -83,7 +75,7 @@ static func _ensure_idle_root() -> Node:
 	_idle_root.name = "PoolIdle"
 	return _idle_root
 
-## 每个池一个专属容器：同名池重建时清掉上一轮残留的空闲实例
+## 同名池重建时清掉上一轮残留的空闲实例。
 static func _idle_parent_for(key: String) -> Node:
 	var root := _ensure_idle_root()
 	if root == null:
@@ -99,11 +91,11 @@ static func _idle_parent_for(key: String) -> Node:
 		child.queue_free()
 	return parent
 
-## 工厂背后的来源（view_scene.instantiate 的 Callable 挂在 PackedScene 上）。
+## view_scene.instantiate 的 Callable 挂在 PackedScene 上。
 static func _factory_owner(factory: Callable) -> Object:
 	return factory.get_object() if factory.is_valid() else null
 
-## 池可能有上百个，逐个加监控会把 Monitors 面板刷爆，这里只汇总
+## 池可能有上百个, 逐个加监控会刷爆 Monitors 面板, 这里只汇总。
 static func _add_monitors() -> void:
 	if _monitored or Engine.is_editor_hint():
 		return

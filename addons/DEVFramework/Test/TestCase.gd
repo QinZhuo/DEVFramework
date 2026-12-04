@@ -1,19 +1,18 @@
 class_name TestCase extends RefCounted
 
-## 测试用例基类(框架仅提供断言基建, 具体用例由项目在 Scripts/Test/ 下编写)。
+## 框架只提供断言基建, 具体用例由项目写在 Scripts/Test/ 下
 
 var _failures: Array = []
 var _current_method := ""
 
-## 该用例是否**必须**在游戏进程里跑(依赖项目单例 / 场景树 / 真实时间轴)。
+## 是否必须在游戏进程里跑(依赖项目单例/场景树/真实时间轴)
 func needs_game_process() -> bool:
 	return false
 
 
-## 该用例是否属于**慢用例**(分钟级: 整场回放 / 实战对拍这类)。
-## 默认(fast)只跑快用例, 慢用例要显式点出来: script="slow"(只跑慢) 或 "all"(快+慢全跑)。
-## 为什么分开: 一次全量里的慢用例能占掉八成时间, 撞上任何超时上限就变成"测试跑不完"的假故障,
-## 而日常回归根本不需要每次回放六分钟。
+## 是否属于慢用例(分钟级: 整场回放/实战对拍这类)。默认(fast)只跑快用例, 慢的要显式点名:
+## script="slow"(只跑慢) 或 "all"(快+慢全跑)。
+## 慢用例能占掉一次全量八成时间, 撞上超时上限就变成"测试跑不完"的假故障。
 func is_slow() -> bool:
 	return false
 
@@ -36,7 +35,7 @@ func assert_ne(got, not_want, msg := "") -> void:
 	if got == not_want:
 		_fail("%s (got=%s 不应等于 %s)" % [msg if msg != "" else "值不应相等", str(got), str(not_want)])
 
-## 浮点/向量/Rect 的近似相等(引擎默认容差)。
+## 浮点/向量/Rect 的近似相等(引擎默认容差)
 func assert_approx(got, want, msg := "") -> void:
 	var ok: bool
 	if got is float or got is int or want is float or want is int:
@@ -75,7 +74,7 @@ func assert_fps_at_least(min_fps: float, frames := 120, warmup := 30, key := "")
 		PerfTool.record(key, float(r.get("p50_ms", 0.0)))
 	var fps := float(r.get("fps_p50", 0.0))
 	if fps < min_fps:
-		# 采样侧会带回 note(如"在编辑器进程采样"): 帧率低可能根本不是被测逻辑的问题
+		# 采样侧会带回 note(如在编辑器进程采样): 帧率低可能根本不是被测逻辑的问题
 		var note := str(r.get("note", ""))
 		_fail("帧率 %.1f < 下限 %.1f (1%% low %.1f, p95 帧时间 %.1fms, 卡顿 %d 次@%.1fms, 绘制 %d)%s" % [
 			fps, min_fps, float(r.get("fps_1pct_low", 0.0)), float(r.get("p95_ms", 0.0)),
@@ -86,21 +85,15 @@ func assert_fps_at_least(min_fps: float, frames := 120, warmup := 30, key := "")
 func _prefix(msg: String) -> String:
 	return "%s " % msg if msg != "" else ""
 
-## 用例级收尾钩子。
+## 每条用例后都跑。
 func cleanup() -> void:
 	pass
 
 
-## **文件级**收尾钩子：本脚本所有用例跑完后调一次（用例实例是逐条新建的，
-## 所以 `cleanup()` 抓不到"整个文件结束"这个时刻）。
-##
-## 什么时候需要它：测试用"惰性单例"共享一个重型夹具（比如整个游戏场景 ——
-## 起一次要十几秒，每个用例重起一遍纯属浪费）。那种夹具不能放在 `cleanup()` 里
-## 释放，因为 `cleanup()` 每条用例后都跑；于是它只能活到进程结束，
-## 而**同一进程里还会跑别的文件的用例**，残留的世界会互相干扰
-## （实测：残留的 Main 让 test_town 的街口射线打到旧碰撞体）。
-##
-## 约定：共享夹具在这里释放。默认空实现，不共享东西的用例不用管。
+## 文件级收尾钩子: 本脚本所有用例跑完后调一次(用例实例逐条新建, cleanup() 抓不到这一刻)。
+## 用于"惰性单例"共享的重型夹具(如整个游戏场景, 起一次十几秒), 它不能放 cleanup() 里每条释放,
+## 于是只能活到进程结束 —— 而同进程还要跑别的文件的用例, 残留世界会互相干扰。
+## 约定: 共享夹具在这里释放; 默认空实现, 不共享东西的用例不用管。
 func cleanup_file() -> void:
 	pass
 

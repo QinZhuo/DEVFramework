@@ -15,7 +15,6 @@ const CORE_PROP_NAMES := ["name", "position", "scale", "rotation", "rotation_deg
 const SETTING_SCENE_TREE_DEPTH := "dev_framework/mcp/scene_tree_depth"
 const DEFAULT_SCENE_TREE_DEPTH := 8
 
-## 场景树默认展开深度(项目设置可覆盖)
 static func scene_tree_depth() -> int:
 	return int(ProjectSettings.get_setting(SETTING_SCENE_TREE_DEPTH, DEFAULT_SCENE_TREE_DEPTH))
 
@@ -118,7 +117,6 @@ static func _handle_get_scene_tree(args: Dictionary) -> Dictionary:
 		"pruned_nodes": int(stats["pruned"]),
 	})
 
-## 递归展开场景树(供 get_scene_tree 使用)。
 static func _walk_scene_tree(node: Node, depth: int, max_depth: int, include_props: bool, lines: Array, stats: Dictionary) -> void:
 	var children := node.get_children()
 	if depth > max_depth:
@@ -182,7 +180,6 @@ static func _has_property(node: Node, pname: String) -> bool:
 			return true
 	return false
 
-## 把属性值转成可放进 JSON 的形式。
 static func _read_property_value(node: Node, pname: String) -> Variant:
 	var v: Variant = node.get(pname)
 	if v is Object:
@@ -220,7 +217,6 @@ static func _collect_essential_props(node: Node) -> Dictionary:
 
 ## ======= 单步编辑(单工具与批量工具共用同一份实现) =======
 
-## 设置属性。
 static func _apply_set_property(node: Node, property: String, value: Variant, undo: EditorUndoRedoManager, add_undo: bool = true, execute_now: bool = false) -> String:
 	if not _has_property(node, property):
 		return "节点 %s 没有属性: %s" % [node.name, property]
@@ -248,7 +244,6 @@ static func _is_res_path(s: String) -> bool:
 	var t := s.strip_edges()
 	return t.begins_with("res://") or t.begins_with("uid://")
 
-## 把资源路径写成 Resource。
 static func _load_resource_arg(path: String) -> Resource:
 	var p := path.strip_edges()
 	if p.is_empty():
@@ -304,9 +299,8 @@ static func _handle_set_node_property(args: Dictionary) -> Dictionary:
 	return MCPResult.ok_json(payload)
 
 
-## 持久化裁决: 这次改动**能不能被保存下来**。
-## Godot 只把 owner == 当前编辑场景根 的节点写进 .tscn; 实例化子场景内部的节点、以及
-## owner 为空的运行时节点, 改了也不会落盘。调用方看到的"已设置"是真的, 保存后却原样消失 ——
+## 持久化裁决: 这次改动**能不能被保存下来**。Godot 只把 owner == 当前编辑场景根 的节点写进 .tscn,
+## 实例化子场景内部的节点、owner 为空的运行时节点改了也不会落盘 —— 调用方看到的"已设置"是真的, 保存后却原样消失。
 ## 这是 AI 改场景最难查的一类失败, 所以每条改节点的结果都必须带这个裁决。
 static func _persist_verdict(node: Node) -> Dictionary:
 	var root: Node = MCPEditorEnv.edited_root()
@@ -461,7 +455,6 @@ static func _make_duplicate(node: Node, new_name: String, out_err: Array) -> Nod
 	dup.name = new_name if not new_name.is_empty() else node.name + "_copy"
 	return dup
 
-## 连接信号到方法。
 static func _apply_connect_signal(source: Node, signal_name: String, target: Node, method: String, undo: EditorUndoRedoManager, add_undo: bool = true, execute_now: bool = false) -> String:
 	if not source.has_signal(signal_name):
 		return "节点 %s 没有信号 %s" % [source.name, signal_name]
@@ -688,7 +681,6 @@ static func _dry_run_edits(ops: Array, root: Node) -> Dictionary:
 		"message": "[预演] 未做任何改动; %d 条操作形状与目标均已校验。确认后去掉 dry_run 重新调用 apply_scene_edits。" % ops.size(),
 	})
 
-## 撤销/重做。
 static func _handle_undo(args: Dictionary) -> Dictionary:
 	var drift := MCPEditorEnv.scene_guard(VariantTool.get_string(args, "scene", ""))
 	if not drift.is_empty():

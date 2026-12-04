@@ -1,8 +1,8 @@
 @tool
-## 异步工具 — WorkerThreadPool 后台任务 + Signal 等待 + 轮询等待 + 资源异步加载
+## 异步工具 — 后台任务 + Signal 等待 + 轮询等待 + 资源异步加载
 class_name AsyncTool
 
-## 异步加载资源，返回 Resource 或 null（超时/加载失败同样返回 null）
+## 超时/加载失败同样返回 null。
 static func load_resource_async(path: String, timeout_ms: int = 30000) -> Resource:
 	var file := path.get_file()
 	var t := LogTool.timer("异步", str("加载资源: ", file))
@@ -19,19 +19,10 @@ static func load_resource_async(path: String, timeout_ms: int = 30000) -> Resour
 	t.stop()
 	return result
 
-## 在后台线程执行 work，通过 Dictionary 容器返回结果（is_task_completed 保证同步，无需 Mutex）
-## 【坑】交给 WorkerThreadPool 的任务必须等到结束，否则退出时崩 0xC0000005。
-##
-## 任务结束时若 `call_deferred` 回主线程，而进程先开始退出，
-## 引擎会**先卸载 GDScript、再终止线程池** —— 仍在跑的任务访问脚本数据
-## 就是访问已销毁内存（测试全过、report 也写出，只崩退出那一下）。
-##
-## 所以本函数内部 `await` 到任务完成才返回；调用方**必须**
-## `var x = await AsyncTool.thread_call(...)`，不能 fire-and-forget。
-## 反例（会崩）：`AsyncTool.thread_call(...)` 不接返回值，然后 quit。
-##
-## 另一半是"任务 id 会丢"：容器若在中途被清空/换掉，那些 id 就再没人等。
-## 需要长期跟踪时，把 id 记进一个只增不减的总账，退出前统一 wait。
+## 后台线程执行 work, 结果写进 Dictionary 容器(is_task_completed 保证同步, 无需 Mutex)。
+## 【坑】交给 WorkerThreadPool 的任务必须等到结束, 否则退出时崩 0xC0000005: 引擎先卸载 GDScript
+## 再终止线程池, 仍在跑的任务访问脚本数据就是访问已销毁内存。所以本函数内部 await 到完成才返回,
+## 调用方**必须** await, 不能 fire-and-forget。
 
 static func thread_call(work: Callable) -> Variant:
 	var data := {}
@@ -43,13 +34,12 @@ static func thread_call(work: Callable) -> Variant:
 		WorkerThreadPool.wait_for_task_completion(task_id)
 	return data.get("result")
 
-## 在后台线程执行 work 并**实时回报进度**。
 static func thread_call_with_progress(work: Callable, on_progress: Callable = func(_p: float): pass) -> Variant:
 	var data := {"p": 0.0}
 	var task_id := WorkerThreadPool.add_task(func():
 		data.result = work.call(data)
 	)
-	# 主线程每帧轮询进度并回调(worker 线程只写 data 纯数据字段, 主线程读 → 安全)
+	# worker 只写 data 纯数据字段, 主线程读 → 安全。
 	while not WorkerThreadPool.is_task_completed(task_id):
 		on_progress.call(data.p)
 		await Engine.get_main_loop().process_frame
@@ -57,13 +47,12 @@ static func thread_call_with_progress(work: Callable, on_progress: Callable = fu
 	on_progress.call(data.p)
 	return data.get("result")
 
-## 等待计时基准（见 await_until）
 enum TimeBase {
 	PHYSICS_TICK,  ## 物理 tick：与游戏步长对齐、受 time_scale 影响 —— 游戏逻辑用
 	REAL_TIME,     ## 真实时间：与玩家体感一致、不受 time_scale 影响 —— 退出/超时兜底用
 }
 
-## poll done() 直到返回 true；带超时检测，超时后强制继续并打印警告日志。
+## 超时后强制继续并打印警告。
 static func await_until(done: Callable, timeout_ms: int = -1, log_name: String = "", base: TimeBase = TimeBase.PHYSICS_TICK) -> bool:
 	var use_ticks := base == TimeBase.PHYSICS_TICK
 	var tick_ms := 1000.0 / float(Engine.physics_ticks_per_second)
@@ -82,7 +71,7 @@ static func await_until(done: Callable, timeout_ms: int = -1, log_name: String =
 			await Engine.get_main_loop().process_frame
 	return true
 
-## 等待一个 Signal 触发一次，**带超时保护**；返回 {ok: bool, args: Array}，ok=false…
+## 带超时保护; 返回 {ok, args}。
 static func await_signal(sig: Signal, timeout_ms: int, log_name: String) -> Dictionary:
 	var box := {"done": false, "args": []}
 	var cb := func(...args):
@@ -95,10 +84,9 @@ static func await_signal(sig: Signal, timeout_ms: int, log_name: String) -> Dict
 		return {ok = false, args = []}
 	return {ok = true, args = box.args}
 
-## 等待所有 Signal 各触发一次的默认超时（毫秒）。
+## 默认超时(毫秒)。
 const SIGNAL_WAIT_TIMEOUT_MS := 60000
 
-## 等待所有 Signal 各触发一次；内置超时保护（基于 await_until 的超时检测）。
 static func await_signals(sigs: Array, cancel_check: Callable = func(): return false) -> bool:
 	var pending: Array[Signal] = []
 	for s in sigs:
@@ -108,7 +96,7 @@ static func await_signals(sigs: Array, cancel_check: Callable = func(): return f
 	var total := pending.size()
 	if total == 0:
 		return true
-	# 自动拼接等待的信号名，便于超时日志精确定位是哪些信号未触发
+	# 拼接信号名, 便于超时日志定位哪些信号未触发。
 	var sig_names: Array[String] = []
 	for i in total:
 		sig_names.append(pending[i].get_name())
@@ -124,16 +112,16 @@ static func await_signals(sigs: Array, cancel_check: Callable = func(): return f
 		sig.connect(cb, CONNECT_ONE_SHOT)
 	await await_until(
 		func(): return cancel_check.call() or triggered.value >= total, SIGNAL_WAIT_TIMEOUT_MS, log_name)
-	## 只看计数：await_until 返回 true 也可能是"被 cancel_check 中断"，不能直接用它的返回值
+	# 只看计数: await_until 返回 true 也可能是被 cancel_check 中断。
 	if triggered.value >= total:
 		return true
-	## 超时/中断：摘掉还没触发的连接 —— 否则它们会在很久以后被触发，打到早已跑完的协程上
+	# 摘掉还没触发的连接: 否则它们会在很久以后触发, 打到早已跑完的协程上。
 	for i in total:
 		if pending[i].is_connected(callbacks[i]):
 			pending[i].disconnect(callbacks[i])
 	return false
 
-## 将数组分帧处理，每帧处理一批后 yield，避免批量操作集中在一帧导致掉帧。
+## 分帧处理, 避免批量操作集中在一帧掉帧。
 static func call_in_frames(items: Array, per_frame_count: int, process_fn: Callable, cancel_check: Callable = func(): return false) -> void:
 	var idx := 0
 	while idx < items.size():
@@ -146,24 +134,21 @@ static func call_in_frames(items: Array, per_frame_count: int, process_fn: Calla
 		if idx < items.size() and not cancel_check.call():
 			await Engine.get_main_loop().process_frame
 
-## 等待协程完成，带超时检测。
+## 带超时检测。
 static func await_with_timeout(action: Callable, timeout_ms: int = -1, log_name: String = "", wait_on_timeout: bool = false) -> void:
-	# 超时时间：未指定时使用统一默认值
 	var t := await_with_timeout_default_ms if timeout_ms <= 0 else timeout_ms
-	# 日志名：为空时自动从 action 提取方法名，便于定位
+	# 日志名: 为空时从 action 提取方法名。
 	if log_name.is_empty():
 		log_name = action.get_method() if action.is_valid() else "await_with_timeout"
 	var tracked := _drive(action)
-	# 复用 await_until 的超时检测：tracked.done 置 true 或超时即继续
 	var done := await await_until(func(): return tracked.done, t, log_name)
-	# 需要严格串行时：超时只告警，仍等它跑完（避免遗留协程与后续流程并行）
+	# 严格串行时超时只告警, 仍等它跑完(否则遗留协程与后续流程并行)。
 	if wait_on_timeout and not done:
 		await await_until(func(): return tracked.done, -1, log_name)
 
-## await_with_timeout 的统一默认等待时间（毫秒），>0 时启用超时检测
+## > 0 时启用超时检测。
 static var await_with_timeout_default_ms: int = 5000
 
-## 手动触发 Signal 所有回调并 await。
 static func await_emit(s: Signal, ...args) -> void:
 	var conns := s.get_connections()
 	if conns.is_empty():
@@ -177,36 +162,35 @@ static func await_emit(s: Signal, ...args) -> void:
 			s.disconnect(cb)
 	timer.stop()
 
-## 是否为**协程句柄** —— 含 `await` 的函数在让出控制权前返回的 `GDScriptFunctionState`。
+## 含 await 的函数在让出控制权前返回的 GDScriptFunctionState。
 static func is_coroutine(v: Variant) -> bool:
 	return v != null and v is Object and v.get_class() == "GDScriptFunctionState"
 
-## 等待协程句柄完成, 最多 timeout_ms 毫秒; 返回 true=已完成, false=超时。
+## 返回 true=已完成, false=超时。
 static func await_coroutine(fs: Variant, timeout_ms: int, on_tick := Callable()) -> bool:
 	var tracked := _drive(fs)
 	var done := func() -> bool:
 		if on_tick.is_valid():
 			on_tick.call()
 		return tracked.done
-	## 必须走 REAL_TIME：物理 tick 受 time_scale 影响，暂停（time_scale=0）时轮询停摆 ⇒ 超时保护失效
+	# 必须走 REAL_TIME: 物理 tick 受 time_scale 影响, 暂停时轮询停摆 ⇒ 超时保护失效。
 	return await await_until(done, timeout_ms, "await_coroutine", TimeBase.REAL_TIME)
 
-## 协程等待的统一内核（[method await_coroutine] / [method await_with_timeout] 共用）：
+## await_coroutine / await_with_timeout 共用的内核。
 static func _drive(source: Variant) -> Dictionary:
 	var tracked := {done = true}
 	if not (source is Callable) and not _is_resumable(source):
 		return tracked
 	tracked.done = false
-	## 静态调用 async 函数且不 await：合法，且同步起跑（与旧实现的时序完全一致）
+	# 静态调用 async 函数且不 await: 合法且同步起跑。
 	_run_tracked(source, tracked)
 	return tracked
 
-## 后台把协程跑到结束并置 done（发后不理；调用方轮询 tracked.done）。
+## 发后不理; 调用方轮询 tracked.done。
 static func _run_tracked(source: Variant, tracked: Dictionary) -> void:
 	await _await_source(source)
 	tracked.done = true
 
-## 统一的"跑完这个协程"：Callable 在内部调用并 await；句柄直接 await。
 static func _await_source(source: Variant) -> void:
 	if source is Callable:
 		if (source as Callable).is_valid():
@@ -214,38 +198,38 @@ static func _await_source(source: Variant) -> void:
 	elif _is_resumable(source):
 		await source
 
-## ⚠️ 发后不理地启动一个协程（动画/位移这类"表现自己跑完"的场合）请用
+## ⚠️ 发后不理地启动协程(动画/位移这类"表现自己跑完"的场合)请用 await_start。
 
-# 为什么必须自己实现：Godot 自带的 Mutex/Semaphore 是**线程**同步原语（官方文档：用于在多 Thread 间同步），
+# 为什么自己实现: Godot 的 Mutex/Semaphore 是**线程**同步原语, 不能用于协程间排队。
 
-## 等锁上限（毫秒）。
+## 等锁上限(毫秒)。
 static var lock_timeout_ms: int = 40000
 
-## 锁名 → 持有者令牌（谁持有的谁才能释放，防止"接管"后旧持有者误放新锁）
+## 谁持有谁才能释放, 防止"接管"后旧持有者误放新锁。
 static var _lock_owners: Dictionary = {}
 static var _lock_token := 0
 
-## 会话级复位：清空锁登记（在途协程不打断，只是后续申请不再排在旧锁上）
+## 在途协程不打断, 只是后续申请不再排在旧锁上。
 static func reset() -> void:
 	_lock_owners.clear()
 	_lock_token = 0
 
-## 让同一把锁下的流程**排队串行执行**（协程互斥锁），返回 action 的返回值。
+## 协程互斥锁, 返回 action 的返回值。
 static func with_lock(lock_name: StringName, action: Callable) -> Variant:
 	var token := await _acquire_lock(lock_name)
 	var result: Variant = await action.call()
-	# 只由持有者释放：若已被超时接管，旧持有者结束时不至于把新持有者的锁放掉
+	# 只由持有者释放: 已被超时接管时, 旧持有者不会放掉新持有者的锁。
 	if _lock_owners.get(lock_name) == token:
 		_lock_owners.erase(lock_name)
 	return result
 
-## 该锁当前是否被占用（调试/自检用）
+## 调试/自检用。
 static func is_locked(lock_name: StringName) -> bool:
 	return _lock_owners.has(lock_name)
 
-## 排队获取锁，返回持有者令牌
+## 返回持有者令牌。
 static func _acquire_lock(lock_name: StringName) -> int:
-	## 用真实时间等待：锁超时不该被慢动作/暂停拉长（等不到就强行接管，宁可偶发并发也不永久卡死）
+	# 用真实时间等待: 锁超时不该被慢动作/暂停拉长(宁可偶发并发也不永久卡死)。
 	var acquired := await await_until(
 		func(): return not _lock_owners.has(lock_name),
 		lock_timeout_ms, "锁[%s]" % lock_name, TimeBase.REAL_TIME)
@@ -255,26 +239,25 @@ static func _acquire_lock(lock_name: StringName) -> int:
 	_lock_owners[lock_name] = _lock_token
 	return _lock_token
 
-## 幂等连接信号：若该回调（对象 + 方法）尚未连接则 connect，防止重复 connect 报错…
+## 幂等连接: 未连接才 connect, 防重复 connect 报错。
 static func connect_once(sig: Signal, callable: Callable, flags: int = 0) -> void:
 	if not sig.is_connected(callable):
 		sig.connect(callable, flags)
 
-## 幂等断开信号：仅当已连接时 disconnect（未连接时 Godot 会报错，故统一走这里）
+## 幂等断开: 未连接时 Godot 会报错, 故统一走这里。
 static func safe_disconnect(sig: Signal, callable: Callable) -> void:
 	if sig.is_connected(callable):
 		sig.disconnect(callable)
 
-## 幂等连接信号（只能拿到信号名时用，如 @export var signal_name: StringName 的场合）
+## 只能拿到信号名时用(如 @export var signal_name)。
 static func connect_once_named(obj: Object, signal_name: StringName, callable: Callable, flags: int = 0) -> void:
 	if not obj.is_connected(signal_name, callable):
 		obj.connect(signal_name, callable, flags)
 
-## 幂等断开信号（只能拿到信号名时用）
 static func safe_disconnect_named(obj: Object, signal_name: StringName, callable: Callable) -> void:
 	if obj.is_connected(signal_name, callable):
 		obj.disconnect(signal_name, callable)
 
-## 该协程句柄是否**仍可恢复**(可安全 await): 是协程句柄且 `is_valid()` 为真。
+## 是协程句柄且 is_valid() 为真。
 static func _is_resumable(v: Variant) -> bool:
 	return is_coroutine(v) and bool(v.call("is_valid"))

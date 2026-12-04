@@ -10,7 +10,6 @@ static var _compile_log: LogCaptureTool = null
 
 ## ======= 编译错误从哪来: 本域自建一个日志捕获器 =======
 
-## 取本域私有的编译错误捕获器(首次调用时创建并注册到 OS)。
 static func _compile_error_log() -> LogCaptureTool:
 	if _compile_log == null:
 		_compile_log = LogCaptureTool.new()
@@ -197,7 +196,6 @@ static func _handle_query_classdb(args: Dictionary) -> Dictionary:
 	var want_props: bool = VariantTool.get_bool(args, "properties", true)
 	var want_signals: bool = VariantTool.get_bool(args, "signals", true)
 
-	# 模糊搜索类名
 	if search != "":
 		var matches: Array = []
 		var all_classes := ClassDB.get_class_list()
@@ -263,7 +261,6 @@ static func _instance_signal_list(cname: String) -> Array:
 	inst.free()
 	return sigs
 
-## 返回类的继承链(从基类到最终祖先)
 static func _class_inheritance_chain(cname: String) -> Array:
 	var chain: Array = []
 	var cur := cname
@@ -272,7 +269,6 @@ static func _class_inheritance_chain(cname: String) -> Array:
 		cur = ClassDB.get_parent_class(cur)
 	return chain
 
-## 将 Godot 类型枚举值转为可读类型名
 static func _type_name(type_id: int) -> String:
 	match type_id:
 		TYPE_NIL: return "null"

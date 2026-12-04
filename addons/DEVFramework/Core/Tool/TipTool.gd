@@ -1,22 +1,19 @@
 class_name TipTool
 
-## 操作提示条：把「按键 + 文案 key」渲染成 "[图标] 文案 · [图标] 文案"。
+## 操作提示条: 把「按键 + 文案 key」渲染成 "[图标] 文案 · [图标] 文案"。
 
-## 渲染目标与显隐动画（宿主注入）
 static var label: RichTextLabel
 static var tween: TweenAnimation
-## 悬停提示延迟（秒）：避免鼠标扫过一排按钮时提示连续闪烁
+## 避免鼠标扫过一排按钮时提示闪烁。
 static var hover_delay := 0.12
-## 收起延迟（秒）：与 hover_delay 成对，鼠标在按钮间移动时不出现空窗
+## 与 hover_delay 成对, 鼠标在按钮间移动时不出现空窗。
 static var hide_delay := 0.06
-## 一行最多显示的条数，超出丢弃
+## 超出丢弃。
 const MAX_ITEMS := 5
 
-## 提示栈 {source, entries, priority}，数组顺序即出现顺序（同级后进优先）
+## 数组顺序即出现顺序(同级后进优先)。
 static var _stack: Array = []
-## 延迟待显示 {source -> {entries, priority, at}}
 static var _delayed := {}
-## 延迟待收起 {source -> at}
 static var _hiding := {}
 static var _tree: SceneTree
 static var _device := -1
@@ -26,7 +23,7 @@ static var _binding := -1
 static var _shown := false
 static var _dirty := false
 
-## 清空提示栈与延迟队列（切场景 / 回标题）。渲染目标已失效时同样安全。
+## 切场景 / 回标题; 渲染目标已失效时同样安全。
 static func reset() -> void:
 	_unbind()
 	_stack.clear()
@@ -35,7 +32,7 @@ static func reset() -> void:
 	_shown = false
 	_dirty = false
 
-## 在宿主 _ready 里绑定一次；label 需已入树。传 null 解除绑定
+## 在宿主 _ready 里绑定一次; label 需已入树; 传 null 解除绑定。
 static func attach(target: RichTextLabel, target_tween: TweenAnimation = null) -> void:
 	_unbind()
 	label = target
@@ -53,7 +50,6 @@ static func attach(target: RichTextLabel, target_tween: TweenAnimation = null) -
 		_tree.process_frame.connect(_tick)
 	_render()
 
-## 显示提示。entries 三种写法。
 static func show_tip(entries: Variant, source: Object = null, priority := 0, delay := 0.0) -> void:
 	if not _can_show():
 		return
@@ -69,7 +65,7 @@ static func show_tip(entries: Variant, source: Object = null, priority := 0, del
 		return
 	_push(source, items, priority)
 
-## 收起指定来源的提示（含尚未到期的延迟项）；delay > 0 时延迟收起，供悬停使用
+## 含尚未到期的延迟项; delay > 0 时延迟收起(供悬停使用)。
 static func hide_tip(source: Object, delay := 0.0) -> void:
 	_delayed.erase(source)
 	if delay <= 0.0:
@@ -84,7 +80,7 @@ static func hide_all() -> void:
 	_hiding.clear()
 	_dirty = true
 
-## 确认键：只取当前设备那一个（鼠标左键 / 键盘 accept / 手柄 accept，跟随改键）
+## 只取当前设备那一个, 跟随改键。
 static func confirm_keys() -> Array:
 	match InputTool.last_device:
 		InputTool.InputDevice.MOUSE:
@@ -99,8 +95,7 @@ static func confirm_keys() -> Array:
 			return [event]
 	return [InputTool.key_event(KEY_ENTER)]
 
-## 统一成 [[按键, 文案key], ...] 并限制条数
-## 丢弃没有合法文案 key 的条目（如空 click_tip），否则只会渲染出孤立按键图标
+## 丢弃没有文案 key 的条目(如空 click_tip), 否则只会渲染出孤立按键图标。
 static func _normalize(entries: Variant) -> Array:
 	var items := []
 	if entries is StringName or entries is String:
@@ -119,7 +114,6 @@ static func _normalize(entries: Variant) -> Array:
 	)
 	return items.slice(0, MAX_ITEMS)
 
-## 写入或覆盖某个来源的提示
 static func _push(source: Object, items: Array, priority: int) -> void:
 	_delayed.erase(source)
 	_hiding.erase(source)
@@ -132,12 +126,12 @@ static func _push(source: Object, items: Array, priority: int) -> void:
 	_stack.append({source = source, entries = items, priority = priority})
 	_dirty = true
 
-## 每帧：到期显示/收起；栈、设备、语言、键位任一变化时才重渲染
+## 只在栈/设备/语言/键位变化时重渲染。
 static func _tick() -> void:
 	if not is_instance_valid(label):
 		_unbind()
 		return
-	## label 暂时离树(UI 层重建/切场景过渡)时必须继续挂着: 一旦解绑就没人再调 attach, 提示从此失效
+	# label 暂时离树时也必须继续挂着: 一旦解绑就没人再调 attach, 提示从此失效。
 	if not label.is_inside_tree():
 		return
 	_flush_delayed()
@@ -147,7 +141,7 @@ static func _tick() -> void:
 			or _locale != TranslationServer.get_locale() or _binding != InputTool.binding_version:
 		_render()
 
-## 剔除已释放/已隐藏的来源（视图被回收时收不到 mouse_exit），返回是否移除过
+## 视图被回收时收不到 mouse_exit, 只能这样剔除; 返回是否移除过。
 static func _prune() -> bool:
 	var removed := false
 	for i in range(_stack.size() - 1, -1, -1):
@@ -174,7 +168,7 @@ static func _flush_hiding() -> void:
 	for source in _hiding.keys():
 		if now >= _hiding[source] or _is_source_stale(source):
 			_hiding.erase(source)
-			## 来源已释放时不能再当 Object 传参（freed 实例不满足参数类型），栈里失效条目由 _prune 收拾
+			# freed 实例不满足 Object 参数类型, 失效条目由 _prune 收拾。
 			if is_instance_valid(source):
 				_remove(source)
 
@@ -205,12 +199,12 @@ static func _render() -> void:
 		if is_instance_valid(tween):
 			tween.play()
 
-## 收起动画只改变换，结束时再隐藏节点
+## 动画只改变换, 结束时再隐藏节点。
 static func _hide_label() -> void:
 	if is_instance_valid(label):
 		label.visible = false
 
-## 当前应显示的提示（顺手剔除已释放/已隐藏 source 的条目）
+## 顺手剔除已释放/已隐藏 source 的条目。
 static func _top() -> Dictionary:
 	var top := {}
 	var i := 0
@@ -245,14 +239,14 @@ static func _unbind() -> void:
 static func _can_show() -> bool:
 	return is_instance_valid(label) and label.is_inside_tree()
 
-## source 失效：已释放，或所在视图已隐藏/移出树（视图被回收时收不到 mouse_exit）
+## 已释放, 或所在视图已隐藏/移出树。
 static func _is_source_stale(source: Variant) -> bool:
 	if source == null:
-		## 已释放对象与 null 相等，靠 typeof 区分真 null（无来源，不剔除）
+		# 已释放对象与 null 相等: 靠 typeof 区分真 null(无来源, 不剔除)。
 		return typeof(source) == TYPE_OBJECT
 	return not NodeTreeTool.is_alive(source)
 
-## 渲染提示行：同说明的键合并成 "键1/键2 说明"，各项用 · 分隔
+## 同说明的键合并成 "键1/键2 说明", 各项用 · 分隔。
 static func _format(entries: Array) -> String:
 	var groups := {}
 	for entry in entries:
@@ -267,7 +261,7 @@ static func _format(entries: Array) -> String:
 			src = confirm_keys()
 		var texts := _key_texts(src, InputTool.last_device)
 		if texts.is_empty():
-			## 当前设备没有这组键（鼠标没有"返回"）→ 键鼠共用键盘，仍不混入手柄
+			# 当前设备没有这组键(鼠标没有"返回") → 键鼠共用键盘, 仍不混入手柄。
 			texts = _key_texts(src, InputTool.InputDevice.KEYBOARD)
 		var keys: Array = groups.get_or_add(desc, [])
 		for text in texts:
@@ -277,14 +271,14 @@ static func _format(entries: Array) -> String:
 	for desc in groups:
 		var keys: Array = groups[desc]
 		if keys.is_empty():
-			## 当前设备没有绑定：保留文案，避免整条提示凭空消失
+			# 当前设备没绑定: 保留文案, 避免整条提示凭空消失。
 			if not desc.is_empty():
 				parts.append(desc)
 			continue
 		parts.append(("%s %s" % ["/".join(PackedStringArray(keys)), desc]).strip_edges())
 	return " · ".join(parts)
 
-## 一组按键 → 文本（按设备过滤并去重）
+## 按设备过滤并去重。
 static func _key_texts(src: Variant, device: int) -> Array:
 	var texts := []
 	for key in (src if src is Array else [src]):

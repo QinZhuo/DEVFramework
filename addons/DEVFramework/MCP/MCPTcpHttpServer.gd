@@ -17,7 +17,6 @@ const MAX_STREAMS := 8                     # 长流并发上限(订阅/评测等
 const MAX_IDLE_CONNS := 64                ## 普通连接并发上限(正常客户端一次只占一条短连接)
 const IDLE_TIMEOUT_MS := 30000            ## 普通连接空闲多久后回收(远大于任何一次正常往返)
 
-## 打开/关闭原始字节追踪。
 func set_wire_trace(enabled: bool) -> void:
 	TRACE_WIRE = enabled
 	LogTool.log("MCP", "原始字节追踪: %s" % ("开启" if enabled else "关闭"))
@@ -88,7 +87,6 @@ func poll() -> void:
 			stream.disconnect_from_host()
 		_conns.remove_at(i)
 
-## 普通连接是否已空闲超时。
 func _is_idle_expired(c: Dictionary, now: int) -> bool:
 	if c.get("_stream", false):
 		return false
@@ -280,7 +278,6 @@ func begin_stream(stream: StreamPeerTCP, headers: Dictionary) -> bool:
 		return true
 	return false
 
-## 往长流写一个 SSE 事件(或注释帧)。
 func send_event(stream: StreamPeerTCP, text: String) -> bool:
 	if stream == null or stream.get_status() != StreamPeerTCP.STATUS_CONNECTED:
 		return false

@@ -2,12 +2,9 @@
 extends RefCounted
 
 ## ======= 文件操作域 =======
-## 工具面: read_file(含 probe) / write_file(含 mode, if_match) / delete_file / move_file。
-##   - 追加与覆盖是同一件事的两种模式, 故 write_file(mode=overwrite|append) 一个入口;
-##   - "删之前先探一下"是读动作, 故 read_file(probe=true) 顺带回答存在性, 不单独占一个工具。
-##   - **乐观并发**: 读返回 content_hash, 写可带 if_match —— 多个调用方(多 AI/多子代理)同时
-##     改同一工程时, "后写者整份覆盖前者且不报错" 变成一次可恢复的 conflict。
-## 依赖: MCPResult(响应封装) + MCPToolContract(请求 schema 工厂)。**必须带 @tool 且不声明 class_name**。
+## 工具面: read_file(含 probe) / write_file(含 mode, if_match) / delete_file / move_file —— 追加与覆盖是同一件事的两种模式, 合成一个入口;
+## "删之前先探一下"是读动作, 故由 read_file(probe=true) 回答存在性。**乐观并发**: 读返回 content_hash, 写可带 if_match,
+## 把"后写者整份覆盖前者且不报错"变成一次可恢复的 conflict。依赖 MCPResult + MCPToolContract; **必须带 @tool 且不声明 class_name**。
 ## 写路径守卫与 dry_run 不是冗余检查: 漏一次就能删错东西或损坏工程, 且**不报错**。
 const MCPResult := preload("res://addons/DEVFramework/MCP/MCPResult.gd")
 const MCPToolContract := preload("res://addons/DEVFramework/MCP/MCPToolContract.gd")
@@ -104,8 +101,7 @@ static func _handle_read_file(args: Dictionary) -> Dictionary:
 	})
 
 
-## 存在性探测。exists 把"目录存在"也算存在 ——
-## 调用方问的是"这路径上有没有东西", 只有 is_directory 用来区分是什么。
+## 存在性探测: exists 把"目录存在"也算存在 —— 调用方问的是"这路径上有没有东西", 只有 is_directory 用来区分是什么。
 static func _probe_path(path: String) -> Dictionary:
 	var is_file := FileAccess.file_exists(path)
 	var is_dir := false
@@ -132,12 +128,10 @@ static func _probe_path(path: String) -> Dictionary:
 
 
 ## ======= 并发: 内容哈希(乐观并发的前置条件) =======
-## 为什么需要它: 本服务器允许多个调用方(多 AI / 多子代理)同时读写同一个工程, 而写入是整份覆盖。
-## 没有前置条件时, 两个写者先后落地, 后写者会把前者的改动整段抹掉**且不报错**——这是最难查的一类故障。
+## 多个调用方同时读写同一工程而写入是整份覆盖: 没有前置条件时后写者会把前者的改动整段抹掉**且不报错**, 哈希把「丢更新」变成一次可恢复的 conflict。
 ## 哈希把「丢更新」变成一次可恢复的 conflict, 由调用方决定合并还是放弃。
 
-## 整文件内容的哈希(按**字节**算, 与文本编码/换行无关), 形如 "sha256:ab12..."。
-## 空串 = 文件不存在(或读不出来) —— 调用方据此区分「没有基线」与「哈希为空」。
+## 整文件内容的哈希(按**字节**算, 与文本编码/换行无关), 形如 "sha256:ab12..."; 空串 = 文件不存在(或读不出来), 调用方据此区分「没有基线」与「哈希为空」。
 static func content_hash(path: String) -> String:
 	if not FileAccess.file_exists(path):
 		return ""
@@ -258,8 +252,7 @@ static func _handle_write_file(args: Dictionary) -> Dictionary:
 			var err := DirAccess.make_dir_recursive_absolute(dir_path)
 			if err != OK:
 				return MCPResult.fail("无法创建目录: %s (错误码: %d)" % [dir_path, err])
-	# 追加也走"算出完整新字节 → 整份原子替换": 就地 seek_end 写到一半崩掉会留下半行, 而整份替换后
-	# content_hash 与磁盘上的内容永远一致。工程内文本文件都小, 这点代价换"不会写出半份文件"。
+	# 追加也走"算出完整新字节 → 整份原子替换": 就地 seek_end 写到一半崩掉会留下半行。工程内文本文件都小, 这点代价换"不会写出半份文件"。
 	var bytes := content.to_utf8_buffer()
 	if mode == "append" and existed:
 		var old_bytes := FileAccess.get_file_as_bytes(path)
@@ -285,14 +278,12 @@ static func _handle_write_file(args: Dictionary) -> Dictionary:
 		"atomic": true,
 		"message": ("内容追加成功" if mode == "append" else "文件写入成功") + ("(已按 if_match 校验)" if not if_match.is_empty() else ""),
 	}
-	# 编辑器把这个文件当成场景打开着(有基线)且内容已变 ⇒ 它内存里那份现在是旧的。
-	# 这时候不提醒的话, 下一次 save 会静默把这次写入覆盖掉 —— 反过来也一样。
+	# 编辑器把这个文件当场景打开着(有基线)且内容已变 ⇒ 它内存里那份现在是旧的; 不提醒的话, 下一次 save 会静默把这次写入覆盖掉。
 	var base := MCPEditorEnv.scene_baseline(path)
 	if not base.is_empty() and base != written:
 		out["editor_copy_stale"] = true
 		out["hint"] = "该文件正被编辑器打开, 编辑器内存里是旧内容: 在编辑器里保存会触发 conflict(见 save 的基线校验); 要让编辑器接受磁盘内容, 先 open_scene(path=\"%s\") 重新加载。" % path
-		# 基线**故意不动**: 它代表"编辑器内存对应的磁盘内容"。写成新 hash 会让闸门失去意义 ——
-		# 编辑器内存仍是旧的, 下一次 save 就会把这份新内容整份覆盖, 而基线看起来却"一致"。
+		# 基线**故意不动**: 它代表"编辑器内存对应的磁盘内容", 写成新 hash 会让闸门失去意义(内存仍是旧的, 下次 save 就整份覆盖而基线看起来却"一致")。
 	return MCPResult.ok_json(out)
 
 
@@ -310,8 +301,7 @@ static func _conflict(path: String, if_match: String, current: String, mode: Str
 		{"path": path, "mode": mode, "if_match": if_match, "current_hash": current, "wrote_bytes": 0})
 
 
-## 整份替换: 同目录临时文件 → rename 换成目标。中途崩溃只会有"旧版"或"新版", 不会留下半份。
-## 临时文件用点前缀: 编辑器扫描会跳过点开头的文件, 不会在 FileSystem 面板里闪出一个怪文件。
+## 整份替换: 同目录临时文件 → rename 换成目标, 中途崩溃只会有"旧版"或"新版"。临时文件用点前缀: 编辑器扫描会跳过点开头的文件。
 static func _atomic_write(path: String, bytes: PackedByteArray) -> String:
 	var dir_path := path.get_base_dir()
 	var stamp := Time.get_ticks_usec()
@@ -323,9 +313,8 @@ static func _atomic_write(path: String, bytes: PackedByteArray) -> String:
 	file.close()
 	var err := DirAccess.rename_absolute(tmp, path)
 	if err != OK and FileAccess.file_exists(path):
-		# Windows 上 rename 不覆盖已存在目标(核心 FileTool.atomic_write_bytes 也有同一分支)。
-		# 这里**不**"先删后换": 删完再换时第二次 rename 一失败, 旧内容就彻底没了。改成把旧档挪开、
-		# 换成功再删; 换失败就挪回去, 宁可这次写失败也不丢旧版本。
+		# Windows 上 rename 不覆盖已存在目标(FileTool.atomic_write_bytes 也有同一分支)。这里**不**"先删后换":
+		# 删完再换时第二次 rename 一失败旧内容就彻底没了 —— 故先把旧档挪开、换成功再删, 换失败就挪回去。
 		var old_path := "%s/.%s.old%d" % [dir_path, path.get_file(), stamp]
 		DirAccess.remove_absolute(old_path)
 		if DirAccess.rename_absolute(path, old_path) != OK:
@@ -371,8 +360,7 @@ static func _handle_delete_file(args: Dictionary) -> Dictionary:
 	return MCPResult.ok_json({"path": path, "message": "文件删除成功"})
 
 
-## 移动/重命名。走 DirAccess.rename_absolute 而不是"复制 + 删源": 同盘 rename 是原子的,
-## 中途失败不会留下半份文件(复制+删源在两者之间崩掉就是"新旧都在"或"新旧都没")。
+## 移动/重命名走 DirAccess.rename_absolute 而非"复制 + 删源": 同盘 rename 是原子的, 中途失败不会留下半份文件。
 static func _handle_move_file(args: Dictionary) -> Dictionary:
 	var from := VariantTool.get_string(args, "from")
 	var to := VariantTool.get_string(args, "to")
@@ -401,9 +389,8 @@ static func _handle_move_file(args: Dictionary) -> Dictionary:
 	var err := DirAccess.rename_absolute(from, to)
 	if err != OK:
 		return MCPResult.fail("移动失败: %s -> %s (错误码: %d)" % [from, to, err])
-	# 编辑器要重新认得新路径: 脚本/场景/资源都靠 .uid 与导入缓存, 不扫一次会看到"文件消失"。
-	# 必须走 singleton 动态取: 导出包里 EditorInterface 这个全局符号不存在,
-	# 静态写类名会让整个文件在包内编译失败(连累 MCP 服务器)。
+	# 编辑器要重新认得新路径(脚本/场景/资源靠 .uid 与导入缓存), 不扫一次会看到"文件消失"。
+	# 必须走 singleton 动态取: 导出包里 EditorInterface 这个全局符号不存在, 静态写类名会让整个文件在包内编译失败(连累 MCP 服务器)。
 	if Engine.is_editor_hint() and Engine.has_singleton(&"EditorInterface"):
 		var ei: Variant = Engine.get_singleton(&"EditorInterface")
 		if ei != null:

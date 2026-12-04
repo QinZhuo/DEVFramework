@@ -10,7 +10,7 @@ const MARKER_ALPHAS: Array[float] = [2.0, 6.0, 38.0]
 ## push constant 字节数：4 个 float 标量 + vec4 颜色 + vec4 附加参数（std430 下 vec4 需…
 const PUSH_CONSTANT_SIZE := 48
 
-## 标记材质的绘制顺序：放到透明队列最后，保证标记 alpha 在所有透明绘制之后才写入。
+## 标记材质的绘制顺序: 放到透明队列最后, 保证标记 alpha 在所有透明绘制之后才写入。
 const MARKER_RENDER_PRIORITY := 127
 
 ## 计算着色器的两种模式（push constant extra.x）
@@ -39,8 +39,7 @@ const MODE_RESTORE := 1.0
 		outline_alpha = v
 		_pc_dirty = true
 
-## 没有标记网格时也照样跑后处理：项目侧自己往 alpha 里写标记（例如透视外壳的标记材质）时用。
-## 默认 false（没有标记网格就早退，零开销）。
+## 没有标记网格时也照样跑后处理: 项目侧自己往 alpha 里写标记(如透视外壳的标记材质)时用; 默认 false 即早退零开销。
 @export var always_run := false
 
 
@@ -66,7 +65,6 @@ const MODE_RESTORE := 1.0
 func marker_alpha() -> float:
 	return MARKER_ALPHAS[clampi(marker_slot, 0, MARKER_ALPHAS.size() - 1)]
 
-## 开关本实例的描边。
 func set_marked(on: bool, ...meshes: Array) -> void:
 	_apply(on, meshes)
 
@@ -85,10 +83,8 @@ static func set_outlined(on: bool, ...meshes: Array) -> void:
 ## 已创建的实例，按创建顺序排列（_init 登记，析构移除）
 static var _instances: Array[OutlineEffect] = []
 
-## 本实例当前处于标记状态的网格集合。
 var _marked := {}
 
-## 兼容旧字段：标记中的网格数量
 var _marked_count: int:
 	get():
 		return _marked.size()
@@ -146,7 +142,6 @@ func _mark_off(mesh: GeometryInstance3D) -> void:
 	if _material and mesh.material_overlay == _material:
 		mesh.material_overlay = null
 
-## 每帧补齐标记材质：
 func _refresh_marks() -> void:
 	if _marked.is_empty():
 		return
@@ -160,7 +155,6 @@ func _refresh_marks() -> void:
 			continue
 		mesh.material_overlay = _get_material()
 
-## 该网格所在的视口会不会跑本效果？
 func _viewport_runs_here(mesh: GeometryInstance3D) -> bool:
 	var vp: Viewport = mesh.get_viewport()
 	if vp == null:

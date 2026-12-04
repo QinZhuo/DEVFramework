@@ -2,8 +2,7 @@
 extends RefCounted
 
 ## ======= 入参校验 =======
-## 拦在 handler 之前: handler 内的 VariantTool 取值是健壮而非诚实(取错类型会静默用默认值),
-## 这一层负责把"参数名打错/类型不对/多余字段"变成可读的错误。
+## 拦在 handler 之前: handler 内的 VariantTool 取值是健壮而非诚实(取错类型会静默用默认值), 这一层负责把"参数名打错/类型不对/多余字段"变成可读的错误。
 const _PACKED := [
 	TYPE_PACKED_BYTE_ARRAY, TYPE_PACKED_INT32_ARRAY, TYPE_PACKED_INT64_ARRAY,
 	TYPE_PACKED_FLOAT32_ARRAY, TYPE_PACKED_FLOAT64_ARRAY, TYPE_PACKED_STRING_ARRAY,
@@ -75,8 +74,7 @@ static func _check_unknown(props: Dictionary, args: Dictionary, prefix: String, 
 			names.append(str(known_key))
 		out.append('"%s%s" 不是本工具的合法参数%s。可用参数: %s。' % [prefix, k, hint, " / ".join(PackedStringArray(names))])
 
-## 找最接近的已知参数名。
-## 先按"下划线分词交集"找: 改名多半是词序调换(game_control → control_game), 编辑距离抓不到。
+## 找最接近的已知参数名: 先按"下划线分词交集"找 —— 改名多半是词序调换(game_control → control_game), 编辑距离抓不到。
 static func nearest(name: String, known: Array) -> String:
 	var want := _name_tokens(name)
 	var best := ""
@@ -118,7 +116,6 @@ static func _nearest(name: String, known: Array) -> String:
 			best = str(k)
 	return best
 
-## Levenshtein 距离。
 static func _distance(a: String, b: String) -> int:
 	var la := a.length()
 	var lb := b.length()
@@ -154,7 +151,6 @@ static func _type_ok(v: Variant, tname: String) -> bool:
 			return v is Dictionary
 	return true
 
-## 报给调用方看的值描述。
 static func _describe(v: Variant) -> String:
 	var t := type_string(typeof(v))
 	if v is Array or v is Dictionary:

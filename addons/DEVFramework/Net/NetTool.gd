@@ -1,18 +1,10 @@
 class_name NetTool
 
-## 联机统一入口: 把"建房间/加入房间/每帧驱动/房间发现"收成一个门面。
-##
-## 调用方只需要三件事:
-##   1. NetTool.host(...) 或 NetTool.join(...)
-##   2. 每帧 NetTool.update(delta)
-##   3. 实现 on_tick / on_collect_snapshot / on_predict 这几个钩子
-##
-## 传输可替换(局域网 ENet / 回环 / 将来 Steam), 上层逻辑完全不变。
+## 联机统一入口(门面): 建房间/加入房间/每帧驱动/房间发现。调用方只需 host() 或 join()、每帧
+## update(delta)、实现 on_tick / on_collect_snapshot / on_predict 钩子; 传输可替换(ENet / 回环 / Steam)。
 
-## 角色
 enum Role { NONE, SERVER, CLIENT }
 
-## 传输类型
 enum Transport { ENET, LOOPBACK, STEAM }
 
 static var _role := Role.NONE
@@ -38,8 +30,7 @@ static var on_replay: Callable = Callable()
 ## 远端插值时落后多少 tick。**客户端插值与服务端回溯必须用同一个值**,
 ## 否则命中判定会偏(见 NetLagCompensation.rewind_tick_for)。改这里两端一起变。
 static var interp_delay_ticks := 6
-## 分级发送: func(net_id) -> int  返回实体优先级等级(0=每帧, 1=每2帧, ...)。
-## 不给则所有实体每帧都发。详见 NetServer.tier_of。
+## 分级发送: func(net_id) -> int 返回优先级等级(0=每帧, 1=每2帧, ...); 不给则所有实体每帧都发(见 NetServer.tier_of)。
 static var tier_of: Callable = Callable()
 static var on_interpolate: Callable = Callable()
 ## 每 tick 需要记录哪些实体的位置(供命中判定回溯): func() -> {net_id: Vector2}
@@ -47,8 +38,7 @@ static var on_collect_positions: Callable = Callable()
 static var sample_input: Callable = Callable()
 
 
-## 开局: 建一个房间。返回 OK 或错误码。
-## [param kind] 传输类型; 不指定时自动选(有 Steam 用 Steam, 否则局域网 ENet)。
+## 开局建房间, 返回 OK 或错误码; [param kind] 不指定时自动选(有 Steam 用 Steam, 否则局域网 ENet)。
 static func host(port: int = 47777, max_players: int = 10,
 		kind: int = -1) -> int:
 	shutdown()
@@ -82,9 +72,8 @@ static func host(port: int = 47777, max_players: int = 10,
 			_server.lag_compensation = NetLagCompensation.new()
 		_server.on_collect_positions = func() -> Dictionary:
 			return on_collect_positions.call()
-		# 把客户端的插值延迟同步给服务端 —— 回溯要还原"射手开屏时看到的位置",
-		# 那既有网络往返延迟, 也有客户端插值缓冲。漏掉后者, 命中点会偏。
-		# 由这里统一注入的好处: 两端读同一个常量, 不会各自改一半。
+		# 把客户端插值延迟同步给服务端 —— 回溯要还原「射手开屏时看到的位置」, 既含往返延迟也含插值缓冲,
+		# 漏掉后者命中点会偏; 由这里统一注入, 两端读同一个常量, 不会各自改一半。
 		_server.client_interp_delay_ticks = interp_delay_ticks
 
 	var err := _server.start(port, max_players)
@@ -137,8 +126,7 @@ static func set_schema(schema: NetSchema) -> void:
 	_schema = schema
 
 
-## 选传输: 显式指定优先; 否则有 Steam 就用 Steam, 没有就局域网 ENet。
-## 这条降级逻辑很关键 —— 开发机没有 Steam 时不该连开局都做不到。
+## 选传输: 显式指定优先, 否则有 Steam 用 Steam、没有就 ENet —— 开发机没有 Steam 时不该连开局都做不到。
 static func _resolve_transport(kind: int) -> int:
 	if kind >= 0:
 		return kind
@@ -155,7 +143,6 @@ static func _make_transport(kind: int) -> NetTransport:
 			return ENetTransport.new()
 
 
-## 当前传输类型
 static func get_transport_kind() -> int:
 	return _transport_kind
 
@@ -164,7 +151,6 @@ static func get_transport() -> NetTransport:
 	return _transport
 
 
-## 每帧驱动
 static func update(delta: float) -> void:
 	match _role:
 		Role.SERVER:
@@ -177,7 +163,6 @@ static func update(delta: float) -> void:
 		_discovery.poll(delta)
 
 
-## 关闭一切
 static func shutdown() -> void:
 	if _server != null:
 		_server.stop()
@@ -230,7 +215,6 @@ static func start_lan_broadcast(port: int, info: Dictionary) -> int:
 	return _discovery.start_responder(port, info)
 
 
-## 扫描局域网房间
 static func start_lan_scan(port: int) -> int:
 	if _discovery == null:
 		_discovery = LanDiscovery.new()
@@ -241,7 +225,6 @@ static func get_discovery() -> LanDiscovery:
 	return _discovery
 
 
-## 诊断信息
 static func get_stats() -> Dictionary:
 	var out := {role = _role}
 	if _server != null:
