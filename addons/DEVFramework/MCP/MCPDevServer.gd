@@ -366,7 +366,7 @@ func _bind_domains() -> void:
 	if _bind_domain("MCPInstanceTools", "tools"):
 		_mod("MCPInstanceTools").bind(_hub, _router())
 	if _bind_domain("MCPBatch", "tools"):
-		_mod("MCPBatch").bind(Callable(_mod("MCPEditorEnv"), "edited_root"))
+		_mod("MCPBatch").bind(Callable(_mod("MCPEditorEnv"), "edited_root"), Callable(self, "call_tool_sync"))
 
 
 ## 编辑器进程: 编辑器模式显式启动(由 plugin.gd 在启用插件时调用)。
@@ -1358,6 +1358,27 @@ func schema_bytes() -> int:
 var _rev := 0
 var _changes: Array = []
 const CHANGES_CAP := 200
+
+
+## 进程内同步调工具: 供 run_batch 的 api.tool 使用(不路由、不排队、不记日志)。
+## 异步工具在这里拿不到结果, 返回空字典由调用方报错 —— 那种情况直接用工具本身。
+func call_tool_sync(tool_name: String, args: Dictionary) -> Dictionary:
+	var handler: Callable = _tool_handlers.get(tool_name, Callable())
+	if not handler.is_valid():
+		return {}
+	var out: Variant = handler.call(args.duplicate(true))
+	return out if out is Dictionary else {}
+
+
+## 最近的变更流水(供 session_digest 用, 只回最后几条, 不含全量)。
+func get_rev() -> int:
+	return _rev
+
+
+func recent_changes(limit: int) -> Array:
+	if limit <= 0:
+		return []
+	return _changes.slice(maxi(0, _changes.size() - limit))
 
 
 func note_change(tool: String, target: String) -> void:

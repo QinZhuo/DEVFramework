@@ -4,6 +4,7 @@ extends RefCounted
 ## ======= 会话域: 长任务 / 日志 / 性能 / 工具面 =======
 const MCPResult := preload("res://addons/DEVFramework/MCP/MCPResult.gd")
 const MCPToolContract := preload("res://addons/DEVFramework/MCP/MCPToolContract.gd")
+const VariantTool := preload("res://addons/DEVFramework/Core/Tool/VariantTool.gd")
 
 static var _runtime_provider: Callable = Callable()
 
@@ -64,6 +65,14 @@ static func tools() -> Array:
 			"desc": "列出六个工具集与各自工具名、当前启用状态。",
 			"schema": MCPToolContract.no_arg(),
 			"handler": _handle_list_toolsets,
+		},
+		{
+			"name": "session_digest",
+			"desc": "一次调用复位上下文: 工程/主场景/当前打开场景与节点数/最近改动/工具面体积/测试基线。上下文被压缩后, 用这一条代替重新探索(比逐个查省 5-8 次往返)。",
+			"schema": {"type": "object", "properties": {
+				"changes": {"type": "integer", "description": "回带最近几条改动, 默认 5, 0=不带。"},
+			}},
+			"handler": _handle_session_digest,
 		},
 		{
 			"name": "changes_since",
@@ -181,6 +190,43 @@ static func _handle_set_toolsets(args: Dictionary) -> Dictionary:
 	if srv == null:
 		return MCPResult.err_internal("会话域未绑定运行时", "调用 refresh_tools 重建注册表")
 	return srv.set_toolsets(str(args.get("toolset", "")))
+
+
+## 会话摘要: 只回"接着干"需要的极小事实集, 不复述工具表, 不重复读文件。
+static func _handle_session_digest(args: Dictionary) -> Dictionary:
+	var s: Variant = _server()
+	if s == null:
+		return MCPResult.err_internal("会话域未绑定运行时", "refresh_tools 重建注册表")
+	var lines: Array = []
+	lines.append("project: %s | main: %s | mode: %s" % [
+		str(ProjectSettings.get_setting("application/config/name", "")),
+		str(ProjectSettings.get_setting("application/run/main_scene", "")),
+		"editor" if Engine.is_editor_hint() else "game",
+	])
+	if Engine.is_editor_hint():
+		var env: Variant = s._mod("MCPEditorEnv")
+		var root: Variant = env.edited_root() if env != null else null
+		if root != null:
+			lines.append("open_scene: %s | nodes: %d" % [str(root.name), _count_nodes(root)])
+		else:
+			lines.append("open_scene: (none)")
+	var recent: Array = s.recent_changes(VariantTool.get_int(args, "changes", 5))
+	for c in recent:
+		lines.append("change: r%d %s %s" % [int(c.get("rev", 0)), str(c.get("tool", "")), str(c.get("target", ""))])
+	lines.append("tools: %d 注册 | schema_bytes: %d | rev: %d" % [
+		s._tool_handlers.size(), s.schema_bytes(), s.get_rev()])
+	return MCPResult.ok_with_meta("\n".join(lines), {"changes": recent.size(), "rev": s.get_rev()})
+
+
+static func _count_nodes(root: Node) -> int:
+	var n := 0
+	var stack: Array = [root]
+	while not stack.is_empty():
+		var cur: Node = stack.pop_back()
+		n += 1
+		for c in cur.get_children():
+			stack.append(c)
+	return n
 
 
 static func _handle_changes_since(args: Dictionary) -> Dictionary:

@@ -5,6 +5,7 @@ extends RefCounted
 ## 工具面: list_dir / search_symbols / search_resource_users。
 ## 必须带 @tool 且不声明 class_name, 见 MCPDevServer 顶部说明。
 const MCPResult := preload("res://addons/DEVFramework/MCP/MCPResult.gd")
+const MCPFormat := preload("res://addons/DEVFramework/MCP/MCPFormat.gd")
 const MCPToolContract := preload("res://addons/DEVFramework/MCP/MCPToolContract.gd")
 
 
@@ -200,10 +201,13 @@ static func _handle_search_symbols(args: Dictionary) -> Dictionary:
 				break
 		if defs.size() + refs.size() >= max_results * 2:
 			break
+	# 列式编码: 键名只说一次, 行只放值 —— 同一批结果通常省 40-60% 字符。
+	var cols := ["file", "line", "type", "symbol", "text"]
 	return MCPResult.ok_json({
 		"query": query,
-		"definitions": defs,
-		"references": refs,
+		"columns": cols,
+		"definitions": MCPFormat.to_table(defs, cols),
+		"references": MCPFormat.to_table(refs, cols),
 		"definition_count": defs.size(),
 		"reference_count": refs.size(),
 		"files_scanned": code_files.size(),

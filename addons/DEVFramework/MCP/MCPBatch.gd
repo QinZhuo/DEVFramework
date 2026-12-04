@@ -1,24 +1,32 @@
 @tool
 extends RefCounted
 
-## ======= 批处理域: 一段脚本做完多步编辑 =======
-## run_batch 把"建 N 个节点 + 设 M 个属性 + 连信号"压成一次调用, 中间结果留在进程里不进上下文。
+## ======= 批处理域: 一段脚本做完多步(读+改+验) =======
+## run_batch 把"查 N 次 + 改 M 处 + 校验"压成一次调用, 中间结果留在进程里不进上下文。
+## 这是 code-mode 的服务端形态: 保留扁平工具表, 但链式任务走一段脚本(研究显示链式与中间结果才是 token 大头)。
 const MCPResult := preload("res://addons/DEVFramework/MCP/MCPResult.gd")
+const MCPToolMeta := preload("res://addons/DEVFramework/MCP/MCPToolMeta.gd")
+const VariantTool := preload("res://addons/DEVFramework/Core/Tool/VariantTool.gd")
+
+const MAX_CALLS := 200
 
 static var _root_provider: Callable = Callable()
+static var _tool_caller: Callable = Callable()
 
-static func bind(root_provider: Callable) -> void:
+static func bind(root_provider: Callable, tool_caller: Callable = Callable()) -> void:
 	_root_provider = root_provider
+	_tool_caller = tool_caller
 
 
 static func tools() -> Array:
 	return [
 		{
 			"name": "run_batch",
-			"desc": "执行一段 GDScript 完成多步场景编辑, 只回摘要与最后表达式的值。可用 api / root / args; dry_run=true 只记录不改场景。api: find/add/set_props/props/remove_node/connect_node/path_of。",
+			"desc": "执行一段 GDScript 完成多步工作(读+改+校验), 只回你 return 的结果 —— 中间结果不进上下文。可用 api / root / args; dry_run=true 只记录不改场景。api: tool(工具名,参数)/find/path_of/props/add/set_props/remove_node/connect_node/node。api.tool 只能在脚本内调只读工具, 用来先查后改(例: 先 api.tool(\"get_node_info\", {\"path\": \"Player\"}) 再改)。",
 			"schema": {"type": "object", "properties": {
 				"code": {"type": "string", "description": "方法体 GDScript(缩进自动处理)。用 return 交回结果; 例: var p = api.add(\"Node3D\", \"Enemy\", \"\", {}) 然后 return p。"},
 				"dry_run": {"type": "boolean", "description": "true=只把将执行的操作记进 log, 不真正改场景。"},
+				"verify": {"type": "boolean", "description": "默认 true: 执行完做结构自检(重名兄弟/游离节点), 结果带 verified 字段, 省掉改完再查一次的往返。"},
 			}, "required": ["code"]},
 			"handler": _handle_run_batch,
 		},
@@ -35,7 +43,7 @@ static func _handle_run_batch(args: Dictionary) -> Dictionary:
 	if code.strip_edges().is_empty():
 		return MCPResult.err_validation("code 为空", "传一段方法体 GDScript")
 	var dry := bool(args.get("dry_run", false))
-	var api := BatchApi.new(root, dry)
+	var api := BatchApi.new(root, dry, _tool_caller)
 	var src := "extends RefCounted\n\nfunc run(api, root, args):\n\tvar out = null\n"
 	for line in code.split("\n"):
 		src += "\t" + line + "\n"
@@ -48,12 +56,35 @@ static func _handle_run_batch(args: Dictionary) -> Dictionary:
 	if inst == null:
 		return MCPResult.err_internal("code 无法实例化", "改用 eval_code")
 	var out: Variant = inst.run(api, root, args)
-	return MCPResult.ok_json({
+	var payload := {
 		"dry_run": dry,
 		"applied": api.log.size(),
 		"log": api.log,
 		"result": _plain(out),
-	})
+	}
+	if api.calls > 0:
+		payload["tool_calls"] = api.calls
+	if not dry and VariantTool.get_bool(args, "verify", true):
+		payload["verified"] = verify_scene(root)
+	return MCPResult.ok_json(payload)
+
+
+## 场景结构自检: 只报能确定的破损(重名兄弟 / 游离节点), 不假装验证了"能跑"。
+static func verify_scene(root: Node) -> Dictionary:
+	var issues: Array = []
+	var stack: Array = [root]
+	while not stack.is_empty():
+		var n: Node = stack.pop_back()
+		var seen := {}
+		for c in n.get_children():
+			var cn := str(c.name)
+			if seen.has(cn):
+				issues.append("重名兄弟: %s/%s" % [str(root.get_path_to(n)), cn])
+			seen[cn] = true
+			stack.append(c)
+		if n != root and n.owner == null and n.is_inside_tree():
+			issues.append("游离节点(owner 为空, 不会被保存): %s" % str(root.get_path_to(n)))
+	return {"ok": issues.is_empty(), "issues": issues.slice(0, 10), "issue_count": issues.size()}
 
 
 ## 交给模型操作的场景 API: 方法式调用(api.add(...)), 每次操作记一行 log。
@@ -61,10 +92,33 @@ class BatchApi extends RefCounted:
 	var root: Node
 	var dry_run: bool
 	var log: Array = []
+	var calls := 0
+	var _caller: Callable
 
-	func _init(r: Node, dry: bool) -> void:
+	func _init(r: Node, dry: bool, caller: Callable = Callable()) -> void:
 		root = r
 		dry_run = dry
+		_caller = caller
+
+	## 在脚本内调一个只读工具, 拿回它的 structuredContent —— 用来"先查后改", 省掉一次往返。
+	## 只读白名单限制: 写操作请用本 API 的 add/set_props/... 以便记录 log 与撤销。
+	func tool(tool_name: String, args: Dictionary = {}) -> Variant:
+		if not MCPToolMeta.is_read_only(tool_name):
+			return {"error": "%s 不是只读工具; 写操作用 add/set_props/remove_node/connect_node" % tool_name}
+		if not _caller.is_valid():
+			return {"error": "宿主未绑定工具调用器"}
+		calls += 1
+		if calls > MAX_CALLS:
+			return {"error": "api.tool 超过 %d 次上限, 收敛查询范围" % MAX_CALLS}
+		var res: Dictionary = _caller.call(tool_name, args)
+		if res.is_empty():
+			return {"error": "%s 无返回(可能是异步工具, 直接调用该工具)" % tool_name}
+		var sc: Variant = res.get("structuredContent", null)
+		if sc is Dictionary:
+			return sc
+		if bool(res.get("is_error", false)):
+			return {"error": str(res.get("text", ""))}
+		return str(res.get("text", ""))
 
 	func find(type: String) -> Array:
 		var out: Array = []

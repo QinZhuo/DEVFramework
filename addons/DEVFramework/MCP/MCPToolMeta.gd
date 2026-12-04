@@ -10,7 +10,7 @@ const READ_ONLY := [
 	"get_project_info", "get_editor_activity", "list_instances",
 	"search_symbols", "search_resource_users", "check_script_freshness", "read_file",
 	"crash_report", "whoami", "search_tools", "list_toolsets", "changes_since",
-	"job_wait", "job_list", "wait_for_state",
+	"job_wait", "job_list", "wait_for_state", "session_digest",
 ]
 
 const MUTATING := [
@@ -37,6 +37,7 @@ const TOOLSETS := {
 		"get_project_info", "whoami", "search_tools", "set_toolsets",
 		"read_file", "write_file", "search_symbols", "get_logs",
 		"get_scene_tree", "get_node_info", "apply_scene_edits", "save_scene", "run_batch", "changes_since",
+		"session_digest",
 	],
 	"scene": [
 		"add_node", "set_node_property", "remove_node", "undo", "open_scene",

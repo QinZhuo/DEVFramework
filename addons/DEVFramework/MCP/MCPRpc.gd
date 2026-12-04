@@ -481,6 +481,7 @@ func _read_resource(uri: String) -> Array:
 
 
 ## 活资源表: 每条都是"某个已有工具的一次调用"。不复制业务逻辑, 只声明 URI 形状。
+const MCPPayload := preload("res://addons/DEVFramework/MCP/MCPPayload.gd")
 const LIVE_RESOURCES := [
 	{"prefix": "godot://project/info", "tool": "get_project_info", "arg": "", "convert": "none"},
 	{"prefix": "godot://editor/activity", "tool": "get_editor_activity", "arg": "", "convert": "none"},
@@ -493,6 +494,9 @@ const LIVE_RESOURCES := [
 
 
 func _read_live_resource(uri: String) -> String:
+	# 被输出上限截断的完整内容: 直接取暂存全文, 不重跑工具。
+	if uri.begins_with("godot://full/"):
+		return MCPPayload.text_of(uri.substr("godot://full/".length()).uri_decode())
 	for row in LIVE_RESOURCES:
 		var prefix := str(row["prefix"])
 		if not uri.begins_with(prefix):

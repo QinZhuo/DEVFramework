@@ -12,6 +12,18 @@ const SETTING_TOKEN := "dev_framework/mcp/token"
 
 ## 唯一支持的协议版本。2026-07-28 起协议无握手、无会话, 每个请求自带版本与客户端能力。
 const PROTOCOL_VERSION := "2026-07-28"
+
+
+static var _reject_noted := {}
+
+## 拒绝要留痕: 面板显示"连接异常"时, 唯一能定位的就是这里的方法名。
+static func Note_reject(rpc_method: String, reason: String) -> void:
+	var key := "%s|%s" % [rpc_method, reason]
+	if _reject_noted.has(key):
+		return
+	_reject_noted[key] = true
+	LogTool.log("MCP", "已拒绝一条不合规请求: method=%s 原因=%s(客户端补上 mcp-protocol-version 头与 _meta 即可)" % [rpc_method, reason])
+
 const SUPPORTED_PROTOCOL_VERSIONS: Array[String] = [PROTOCOL_VERSION]
 
 const META_VERSION_KEY := "io.modelcontextprotocol/protocolVersion"
@@ -80,11 +92,16 @@ func on_request(method: String, path: String, query: String, headers: Dictionary
 	var rpc_method := str(req.get("method", ""))
 	var ctx := _context(req, headers)
 	if not str(ctx.get("error", "")).is_empty():
+		# 严格: 缺协议头一律拒绝(本服务器只服务 2026-07-28, 不为旧客户端做兜底)。
+		Note_reject(rpc_method, str(ctx.get("error", "")))
 		server._send_rpc_error(stream, 400, headers, req.get("id", null), int(ctx["code"]), str(ctx["error"]), ctx.get("data", {}))
 		return
 	# 未知方法按规范回 404 + -32601(与旧式 HTTP+SSE 服务器的 404 靠响应体区分)。
 	if not server.supports_rpc_method(rpc_method):
-		server._send_rpc_error(stream, 404, headers, req.get("id", null), ERR_METHOD_NOT_FOUND, "Method not found: %s" % rpc_method)
+		var not_found := "Method not found: %s" % rpc_method
+		if rpc_method == "initialize" or rpc_method == "notifications/initialized":
+			not_found = "initialize 已在 2026-07-28 移除(无握手/无会话): 直接发 tools/list, 或先 server/discover 取能力"
+		server._send_rpc_error(stream, 404, headers, req.get("id", null), ERR_METHOD_NOT_FOUND, not_found)
 		return
 	# 订阅流: 响应本身就是长连 SSE, 由 MCPNotifications 接管(不走一次性响应)。
 	if rpc_method == "subscriptions/listen":

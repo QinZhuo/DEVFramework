@@ -2,6 +2,7 @@
 extends RefCounted
 
 ## ======= 输出整形 =======
+const MCPPayload := preload("res://addons/DEVFramework/MCP/MCPPayload.gd")
 
 ## 补齐 JSON 字符串里剩余的 C0 控制字符转义。
 static func json_safe(s: String) -> String:
@@ -94,7 +95,10 @@ static func enforce_output_cap(tool_name: String, result: Dictionary, cap: int) 
 	if text.length() <= cap:
 		return result
 	var original_len := text.length()
-	var notice := "\n\n[已截断] 共 %d 字符, 上限 %d。用 fields/limit/max_chars 裁剪, 或用该工具自身的光标参数续读。" % [original_len, cap]
+	# 全文留在服务端, 上下文里只放头部 + 指针: 需要细节时 resources/read godot://full/<id> 拿原文,
+	# 比"截断丢弃"多一条可续读的路, 也不用重跑工具。
+	var full_id := MCPPayload.put(text, tool_name)
+	var notice := "\n\n[已截断] 共 %d 字符, 上限 %d。完整内容: godot://full/%s (用 resources/read 读取); 或用 fields/limit/max_chars 裁剪。" % [original_len, cap, full_id]
 	if notice.length() >= cap:
 		notice = ("[已截断] 原文 %d 字符" % original_len).substr(0, cap)
 	var keep := maxi(0, cap - notice.length())
@@ -115,6 +119,7 @@ static func enforce_output_cap(tool_name: String, result: Dictionary, cap: int) 
 		var merged: Dictionary = sc
 		merged["truncated"] = true
 		merged["omitted_chars"] = original_len - head.length()
+		merged["full"] = "godot://full/%s" % full_id
 		_shrink_payload(merged, cap / 2)
 		var follow := follow_up(tool_name, out)
 		if not follow.is_empty():
@@ -134,6 +139,66 @@ static func follow_up(tool_name: String, result: Dictionary) -> Dictionary:
 	if d.has("next") and int(d["next"]) > 0:
 		return {"tool": tool_name, "arguments": {"since": int(d["next"])}}
 	return {}
+
+
+## 列式编码: 重复的键名只写一次, 行只写值。
+## [{"file":"a.gd","line":3}, ...] 这类结果里键名是纯开销, 改成 columns + rows 通常省 40-60% 字符。
+static func to_table(items: Array, columns: Array = []) -> Dictionary:
+	if items.is_empty():
+		return {"columns": [], "rows": []}
+	var cols: Array = columns.duplicate()
+	if cols.is_empty():
+		var first: Variant = items[0]
+		if first is Dictionary:
+			cols = (first as Dictionary).keys()
+	for k in cols:
+		for it in items:
+			if it is Dictionary and not (it as Dictionary).has(k):
+				(it as Dictionary)[k] = null
+	var rows: Array = []
+	for it in items:
+		if not (it is Dictionary):
+			rows.append([_plain_cell(it)])
+			continue
+		var row: Array = []
+		for c in cols:
+			row.append(_plain_cell((it as Dictionary)[c]))
+		rows.append(row)
+	# 常量列提升: 整列同值时不必每行重复(引用列表里 file/type/symbol 往往全同)。
+	var consts := {}
+	var keep: Array = []
+	for i in range(cols.size()):
+		var first: Variant = rows[0][i] if not rows.is_empty() else null
+		var same := true
+		for row in rows:
+			if row[i] != first:
+				same = false
+				break
+		if same and rows.size() > 1:
+			consts[cols[i]] = first
+		else:
+			keep.append(i)
+	if consts.is_empty() or keep.is_empty():
+		return {"columns": cols, "rows": rows}
+	var slim: Array = []
+	for row in rows:
+		var out_row: Array = []
+		for i in keep:
+			out_row.append(row[i])
+		slim.append(out_row)
+	var cols_kept: Array = []
+	for i in keep:
+		cols_kept.append(cols[i])
+	var table := {"columns": cols_kept, "rows": slim, "const": consts}
+	return table
+
+
+static func _plain_cell(v: Variant) -> Variant:
+	if v is Vector2 or v is Vector2i or v is Vector3 or v is Vector3i or v is Color:
+		return str(v)
+	if v is Array or v is Dictionary:
+		return JSON.stringify(v)
+	return v
 
 
 static func _shrink_payload(node: Variant, limit: int) -> Variant:
