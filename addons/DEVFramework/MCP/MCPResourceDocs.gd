@@ -431,19 +431,20 @@ io.modelcontextprotocol/skills 扩展的宿主按需加载。内容与 resources
 ## 工具集(渐进披露)
 
 默认**全部工具可用**。上下文太挤时 enable_toolset(toolset="core,runtime") 可收窄,
-服务器会立即发 notifications/tools/list_changed。注意: 客户端若不处理该通知也不会重拉清单,
-被关掉的工具会回 Unknown tool 并提示属于哪个集 —— 收窄前先确认客户端支持动态清单。
+服务器会立即发 notifications/tools/list_changed, 并在返回体里带 added_tools(这次新可见工具的完整定义)。
+后者是给"从不重拉 tools/list"的客户端的兜底: 收窄可以只靠通知, 放开则建议直接用返回的 schema。
 
 ## 订阅(subscriptions/listen)
 
 想被"清单变了"主动推醒就用它: 发一次 subscriptions/listen, 带 notifications 过滤表,
 响应本身是长连 SSE。服务端只在客户端声明过的类型上推送。
 
-## 长任务与 tasks 扩展
+## 长任务
 
 run_tests / build_native 这类长任务返回 job_id, 用 job_wait 轮询、job_cancel 取消。
-声明了 io.modelcontextprotocol/tasks 扩展的客户端还可以走标准形状: tasks/get / tasks/cancel
-(底层就是同一批 job, 不是第二套任务系统)。
+这是本服务器唯一的长任务面。刻意**不声明** io.modelcontextprotocol/tasks 扩展: 那要求
+tools/call 直接回 CreateTaskResult 形状, 与 job_* 并存等于两套长任务表示; 而当前没有任何
+宿主支持该扩展, 拿不到实际收益, 不如把状态面收敛成一套。
 
 ## 破坏性操作的人机确认
 
@@ -645,7 +646,7 @@ static func register_builtin() -> void:
 		{
 			"uri": "devframework://docs/protocol",
 			"name": "本服务器对外暴露的 MCP 能力面",
-			"description": "协议版本、prompts、skills、资源模板、工具集、订阅、tasks 扩展 —— 各自是什么、什么时候用",
+			"description": "协议版本、prompts、skills、资源模板、工具集、订阅、长任务 —— 各自是什么、什么时候用",
 			"content": BUILTIN_PROTOCOL,
 		},
 	])

@@ -93,7 +93,7 @@ static func tools() -> Array:
 		},
 		{
 			"name": "enable_toolset",
-			"desc": "把工具集收窄到指定集合(逗号分隔, 如 'core,runtime')。收窄后 tools/list 只回启用的集, 并立即发 notifications/tools/list_changed; 传 all=全部恢复。**确定性风险**: 客户端若不处理 list_changed 也不会重拉清单, 它仍会拿着旧表调用 —— 被关掉的工具会回 Unknown tool 并提示属于哪个集。",
+			"desc": "把工具集收窄到指定集合(逗号分隔, 如 'core,runtime')。收窄后 tools/list 只回启用的集, 并立即发 notifications/tools/list_changed; 返回体里还带 added_tools(这次新可见工具的完整定义, 给不重拉清单的客户端兜底)。传 all=全部恢复。**确定性风险**: 客户端既不处理通知、也不看 added_tools 时, 被关掉的工具会回 Unknown tool 并提示属于哪个集。",
 			"schema": {"type": "object", "properties": {
 				"toolset": {"type": "string", "description": "工具集名, 逗号分隔多个; all=全部启用(恢复默认)。可用值见 list_toolsets。"},
 			}, "required": ["toolset"]},
