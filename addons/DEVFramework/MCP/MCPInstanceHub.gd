@@ -725,7 +725,14 @@ func forward(port: int, rpc: Dictionary, timeout_ms: int, actor := "") -> Dictio
 			var m: Dictionary = meta if meta is Dictionary else {}
 			m["devframework/actor"] = who
 			(params as Dictionary)["_meta"] = m
+	# 转发必须补齐 Mcp-Method/Mcp-Name: 目标实例按协议校验这两条, 缺了会被判 -32020 拒收。
 	var extra := PackedStringArray(["mcp-protocol-version: " + MCPTransport.PROTOCOL_VERSION])
+	var rpc_method := str(rpc.get("method", ""))
+	if not rpc_method.is_empty():
+		extra.append("mcp-method: " + rpc_method)
+	var rpc_name := str((rpc.get("params", {}) as Dictionary).get("name", "")) if rpc.get("params") is Dictionary else ""
+	if not rpc_name.is_empty():
+		extra.append("mcp-name: " + rpc_name)
 	return await post_json(port, "/mcp", rpc, timeout_ms, extra)
 
 
