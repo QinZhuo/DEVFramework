@@ -874,6 +874,32 @@ func _provider_script_paths() -> Array:
 ## 直接 _mod(X).register() 在坏脚本上会抛错并中断整个重建, 所以每个域调用前都要先过这一关。
 ## method 必须是该域**真实存在的 static 函数**(register / tools / build / audit_tools ...):
 ## 编译失败的脚本对象不是 null, 但它一个方法都没有 —— 这正是唯一可靠的判据。
+## 装一个域: 域只暴露 tools() 表, 或只暴露 register(add_tool) —— 两种形态在这里收口。
+## 注册点不再各写一份循环, 也不用再记"这个域该传哪个方法名"。
+func _mount(name: String, play := false) -> bool:
+	var mod: Variant = _mod(name)
+	var method := "tools" if _static_methods(mod).has("tools") else "register"
+	if not _bind_domain(name, method):
+		return false
+	if method == "tools":
+		for t in mod.tools():
+			if play:
+				_register_game_play_tool(t["name"], t["desc"], t["schema"], t["handler"], t["handler"])
+			else:
+				_add_tool(t["name"], t["desc"], t["schema"], t["handler"])
+		return true
+	mod.register(_add_tool)
+	return true
+
+
+static func _static_methods(mod: Variant) -> Array:
+	var out: Array = []
+	if mod is Script:
+		for m in (mod as Script).get_script_method_list():
+			out.append(str(m.get("name", "")))
+	return out
+
+
 func _bind_domain(name: String, method := "register") -> bool:
 	var path := "%s/%s.gd" % [MCP_DIR, name]
 	for b in _broken_domains:
@@ -1136,8 +1162,7 @@ func _register_editor_tools() -> void:
 func _register_shared_domains() -> void:
 	# MCPLogTools / MCPEval 不在此注册工具(get_logs / eval_code 等在游戏侧域注册)。
 	for name in ["MCPCheckTools", "MCPFileTools", "MCPSearchTools"]:
-		if _bind_domain(name):
-			_mod(name).register(_add_tool)
+		_mount(name)
 
 
 ## 注册**编辑器专属**的域与工具(依赖 EditorInterface / 编辑器会话), 不进导出包解析图。
@@ -1146,14 +1171,10 @@ func _register_editor_only_domains() -> void:
 	_register_project_tools()
 	# restart_editor / check_script_freshness(依赖编辑器类); eval_code 留在导出安全的 MCPEval 里。
 	for name in ["MCPEvalEditor", "MCPAssetTools"]:
-		if _bind_domain(name):
-			_mod(name).register(_add_tool)
+		_mount(name)
 	# 运维域(游戏运行/重建注册表/构建原生扩展)、多实例域与批处理域: 只提供工具表, 状态由宿主经 bind 注入。
 	for name in ["MCPActions", "MCPInstanceTools", "MCPBatch"]:
-		if not _bind_domain(name, "tools"):
-			continue
-		for t in _mod(name).tools():
-			_add_tool(t["name"], t["desc"], t["schema"], t["handler"])
+		_mount(name)
 
 
 ## eval 运行上下文(见 _register_shared_domains)。方法引用即 Callable, 避免三处各写一份 lambda。
@@ -1203,7 +1224,7 @@ func _register_providers() -> void:
 	# tool_kinds 是能力标记: 老版 provider 只收 add_tool 一个参数, 不看它;
 	# 新版据此决定要不要给 add_tool 多传第 5 个参数(分类), 避免在老版框架上报参数过多。
 	# provider 依赖的两个契约脚本也必须先确认可用, 否则 register() 里取 ctx 会中断整轮注册。
-	if not _bind_domain("MCPToolContract", "check") or not _bind_domain("MCPResult", "ok"):
+	if not _bind_domain("MCPToolContract", "no_arg") or not _bind_domain("MCPArgs", "check") or not _bind_domain("MCPResult", "ok"):
 		_provider_instructions = []
 		return
 	var ctx := {"schema": _mod("MCPToolContract"), "result": _mod("MCPResult"), "tool_kinds": true}
@@ -1678,9 +1699,7 @@ func _register_game_play_tools() -> void:
 	if _bind_domain("MCPEval", "set_eval_ctx_provider"):
 		_mod("MCPEval").set_eval_ctx_provider(_eval_ctx_provider)
 	# 输入模拟域(先查后点 + 等待条件): 整域一张表, 注册顺序即工具表顺序。
-	if _bind_domain("MCPSimulateTools", "tools"):
-		for t in _mod("MCPSimulateTools").tools():
-			_register_game_play_tool(t["name"], t["desc"], t["schema"], t["handler"])
+	_mount("MCPSimulateTools", true)
 
 	# take_screenshot 的 name/desc/schema 由 MCPScreenshotTools.spec() 单副本提供。
 	if _bind_domain("MCPScreenshotTools", "spec"):
@@ -1700,9 +1719,7 @@ func _register_game_play_tools() -> void:
 
 	# 会话域(用例/job/性能/日志): 同一张表在两个进程都注册, 进程差异收在域内。
 	# 两个进程都用同一个 handler, 不能留空让宿主套上"转发到游戏"的默认包装。
-	if _bind_domain("MCPSessionTools", "tools"):
-		for t in _mod("MCPSessionTools").tools():
-			_register_game_play_tool(t["name"], t["desc"], t["schema"], t["handler"], t["handler"])
+	_mount("MCPSessionTools", true)
 	# 游戏进程只走本函数(编辑器走 start_editor), 域不绑就会在 _runtime_provider.call() 上空调用崩溃。
 	# 必须在 _reset_tools() 之后: 它清 _mod_cache, 重编译出的域实例会丢掉静态 bind。
 	_bind_domains()

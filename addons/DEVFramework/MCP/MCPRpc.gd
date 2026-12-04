@@ -8,6 +8,7 @@ extends RefCounted
 
 const MCPResult := preload("res://addons/DEVFramework/MCP/MCPResult.gd")
 const MCPFormat := preload("res://addons/DEVFramework/MCP/MCPFormat.gd")
+const MCPArgs := preload("res://addons/DEVFramework/MCP/MCPArgs.gd")
 const MCPToolContract := preload("res://addons/DEVFramework/MCP/MCPToolContract.gd")
 
 const MCPRouter := preload("res://addons/DEVFramework/MCP/MCPRouter.gd")
@@ -379,7 +380,7 @@ func _rpc_tools_call(req_id: Variant, req: Dictionary, params: Dictionary) -> Di
 	# fields / limit / max_chars: 任何工具都接受的通用裁剪参数, 在 schema 未声明同名参数时生效。
 	var schema: Dictionary = server._tool_schemas.get(tool_name, {})
 	var projection := MCPFormat.take_projection(arguments, schema)
-	var arg_issues := MCPToolContract.check(schema, arguments)
+	var arg_issues := MCPArgs.check(schema, arguments)
 	if not arg_issues.is_empty():
 		return {"jsonrpc": "2.0", "id": req_id, "result": _complete_result(MCPResult.for_protocol(server._err_validation(
 			"参数校验未通过 (%d 项):\n- %s" % [arg_issues.size(), "\n- ".join(arg_issues)],
