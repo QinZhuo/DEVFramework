@@ -40,6 +40,11 @@ func _initialize() -> void:
 	_process_started_at = Time.get_ticks_msec()
 	for a in OS.get_cmdline_user_args():
 		var arg := str(a)
+		if arg == "--list":
+			# 先看清楚"有哪些文件、各几例"，再决定跑哪个 —— 比盲跑全量省得多。
+			_print_list()
+			quit(0)
+			return
 		if arg.begins_with("--freshness="):
 			TestRunner.set_freshness_mode(arg.trim_prefix("--freshness="))
 		elif arg == "--profile" or arg.begins_with("--profile="):
@@ -530,6 +535,30 @@ func _arg_value(prefix: String) -> String:
 			return s.trim_prefix(prefix)
 	return ""
 
+## 列出全部用例文件与各文件用例数（`-- --list`）。不执行任何用例。
+##
+## 用来替代"先跑一遍 all 看看有什么"：改一处时先看清单挑相关文件，再点跑。
+func _print_list() -> void:
+	var files: Array = []
+	TestRunner.collect_test_scripts(TestRunner.TESTS_DIR, files)
+	files.sort()
+	print("[测试] 用例文件 %d 个（--script 支持逗号列表；all = 全量）:" % files.size())
+	for p in files:
+		var path := str(p)
+		var n := 0
+		var needs_game := false
+		var s: GDScript = load(path)
+		if s != null:
+			for m in s.get_script_method_list():
+				if String(m.get("name", "")).begins_with("test_"):
+					n += 1
+			if s.can_instantiate():
+				var inst: Object = s.new()
+				if inst != null and inst.has_method("needs_game_process"):
+					needs_game = bool(inst.call("needs_game_process"))
+				inst = null
+		print("  %-26s %2d 例%s" % [path.get_file().trim_suffix(".gd"), n,
+			"（需游戏进程，headless 默认跳过）" if needs_game else ""])
 ## `-- --script <名字>`: 只跑指定用例; 缺省 = 全量(空串)。
 ## `-- --inline-file=<绝对路径>`: 源码从文件读 —— 8K 源码塞进命令行会被长度/引号搞坏。
 func _script_arg() -> String:

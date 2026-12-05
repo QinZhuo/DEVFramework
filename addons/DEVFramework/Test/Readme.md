@@ -1,47 +1,52 @@
 # Test 用例运行与断言
 
+> 第一次用：只读 §0。
+
+## 0. 先挑范围，再跑
+
+```bash
+GODOT="godot --headless --path . -s res://addons/DEVFramework/Test/run_headless.gd --"
+$GODOT --list                     # 有哪些文件、各几例（不执行）
+$GODOT --script test_a,test_b     # 跑指定文件（并行，推荐）
+$GODOT --script all               # 全量
+```
+
+| 跑什么 | 耗时 | 何时 |
+| --- | --- | --- |
+| 一个文件 | 3–10 s | 改一处 → 跑覆盖它的那 1–2 个 |
+| 几个文件 | 10–25 s | 跨模块，或改到被多处引用的代码 |
+| `all` | 60–90 s | 只在这三种：改公共层（`Scripts/Core`、`addons/`、测试框架）、提交前、怀疑别处被搞坏 |
+
+**别每次跑 `all`**：它大部分用例与此无关，答案只有"绿/红"，而相关的两三个文件 10 秒就给。
+**别 `foreach` 起进程**：一次传逗号列表即可（每文件独立子进程并行；8 个文件 27 s vs 循环 84 s）。
+
+| 改动 | 跑 |
+| --- | --- |
+| `Scripts/Tools/Vox/**`、`Assets/Vox/**` | `test_voxkit,test_clutter` |
+| `Scripts/Core/VoxTool.gd` | `test_voxkit,test_road,test_loot,test_cargo` |
+| `Scripts/World/**` | `test_road,test_layout,test_site_stream,test_house,test_town` |
+| `Scripts/Interaction/**` | `test_highlight,test_loot,test_interaction_key` |
+| `Scripts/Vehicle/**` | `test_vehicle,test_car_interact,test_cargo,test_seat` |
+| `Scripts/Player/**`、`Scripts/Life/**` | `test_life,test_stamina,test_seat` |
+| `Scripts/Enemy/**`、`Scripts/Character/**` | `test_enemy,test_combat` |
+| `Scripts/Item/**`、`Inventory/**`、`Loot/**` | `test_inventory,test_loot,test_cargo` |
+| `Scripts/Hud/**` | `test_hud,test_hint` |
+| `Scripts/Atmosphere/**`、雪 | `test_atmosphere,test_snow,test_snow_world` |
+| `Scripts/Audio/**` | `test_audio` |
+| 测试框架 / `Scripts/Game/**` | `all` |
+
+退出码：`0` 全过、`1` 有失败、`2` 一个用例都没跑（不算成功）。
+选择器是**前缀匹配**：`test_snow` 会连 `test_snow_world` 一起带上。`--parallel=N` 只是并发上限（不影响隔离性）。
+
 框架只提供断言基建与运行器，用例写在项目 `Scripts/Test/` 下（`test_*.gd`，`extends TestCase`，`test_` 开头的方法自动发现）。
 三种入口：编辑器进程、游戏进程、`run_headless.gd` 命令行（走退出码，可进 CI）。
 
-`TestCase`（断言 + 钩子 `needs_game_process` / `cleanup` / `max_duration_ms` / `is_slow`）、`TestRunner`（`run_all`、`set_freshness_mode`、`merge_summaries`、`render_text`）、`run_headless.gd`（`extends SceneTree`，解析 `--script` / `--game` / `--freshness=` / `--allow-errors` / `--parallel=`）。
+`TestCase`（断言 + 钩子 `needs_game_process` / `cleanup` / `max_duration_ms` / `is_slow`）、`TestRunner`（`run_all`、`set_freshness_mode`、`merge_summaries`、`render_text`）、`run_headless.gd`（`extends SceneTree`，解析 `--script` / `--list` / `--game` / `--freshness=` / `--allow-errors` / `--parallel=`）。
 
-## 跑哪些：按需，不是每次全量
-
-**改完不需要立刻跑全量。** 全量一次 10~30 秒，而它要回答的只是"这次改动有没有搞坏别处"——点相关的脚本就够了：
-
-```
--- --script test_vox_write            # 改哪点哪
--- --script test_a,test_b             # 逗号分隔多个
--- --script all                       # 只在收尾/提交前，或改到公共层时
-```
-
-**要验多个文件时，一次传列表并行跑，不要写 `foreach` 一个文件一个进程地跑。**
-两者隔离性相同（点名列表时**每个文件一个独立子进程**），但 `foreach` 每文件多付一次约 3 秒启动、
-且完全没有并发。实测同样 8 个文件：`foreach` **84 秒**、一次并行 **27 秒**（3.1 倍）。
-
-```
--- --script "test_a,test_b,test_c" --parallel=8     # 推荐
--- --script $files --parallel=8                     # PowerShell 数组直传（展开成多个 token 也认）
--- --script=a --script=b                            # 重复传也认，自动去重
-```
-
-`--parallel=N` 只是**并发上限**，不必等于文件数；点名列表永远是每文件一个进程，不会被装箱合并。
-
-**什么时候不要用它**：需要逐用例耗时（`[测试] 通过 1.4s`）或某条断言的前后文时 ——
-并行模式的子进程由 `OS.create_process` 启动，stdout 不转发，只有汇总回父进程。
-那时用单文件跑，或 `-- --script test_x --profile`（每条用例出墙钟/游戏时间/帧数）。
-另外选择器是**前缀匹配**：点名 `test_snow` 会把 `test_snow_world` 一起带进来。
-
-| 目的 | 命令 |
-| --- | --- |
-| 验 N 个文件都还绿 | `--script "a,b,c" --parallel=N` |
-| 看某文件逐用例耗时 / 断言细节 | `--script test_x`（单文件） |
-| 定位"为什么这条慢/这条时间没走" | `--script test_x --profile` |
-| 全量回归 | `--script all --parallel=<核数/2，封顶 12>` |
 
 ## 用例之间共享重型夹具
 
-**造一遍要几秒的东西，别每个用例重造一次。** 判据：**某个用例里的初始化超过 100ms，且不止一个用例这么做，就该抽夹具。** 纯函数式的小夹具不在此列，造一次只要微秒，抽出来反而绕。
+**造一遍要几秒的夹具别每个用例重造。** 判据：初始化 >100 ms 且不止一个用例这么做。微秒级的纯函数夹具不用抽。
 
 ```gdscript
 # 惰性单例 + cleanup 清空。TestCase 不需要 before_each 钩子，
