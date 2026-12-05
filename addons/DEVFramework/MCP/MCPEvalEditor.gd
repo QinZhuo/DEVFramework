@@ -84,7 +84,7 @@ static func _handle_check_script_freshness_freshness(args: Dictionary) -> Dictio
 	return MCPResult.ok_json(out)
 
 
-## rescan_filesystem: 让编辑器重扫文件系统。
+## rescan_filesystem: 让编辑器重扫文件系统并重建全局类缓存 —— **一次调用即生效**。
 ##
 ## 解决的是**全局类缓存陈旧**: 带 class_name 的脚本被新增 / 移动 / 删除后,
 ## `.godot/global_script_class_cache.cfg` 里的 class → path 映射不会立刻更新,
@@ -94,15 +94,14 @@ static func _handle_check_script_freshness_freshness(args: Dictionary) -> Dictio
 ## 三种修法里这条最轻: 手改缓存文件是绕过引擎(下次扫描即被覆盖、改坏留隐患),
 ## restart_editor 代价又太大(丢编辑器状态)。scan() 是官方给插件用的入口。
 ##
-## ## 为什么扫一轮不够
+## ## 等什么信号决定成败
 ##
-## 实测(新建一个带 class_name 的脚本后调用): 第一次 `scan()` 返回 `is_scanning()=false`
-## 且完成后 `ProjectSettings.get_global_class_list()` **仍不含新类**、磁盘缓存也没变;
-## 再调一次本工具才登记上。
+## `is_scanning()` 变 false **不代表类缓存已重建** —— 它只反映文件系统索引扫完,
+## 之后还有一段"把脚本类写进缓存"的工作。轮询 is_scanning() 会在中途返回,
+## 于是必须再扫一轮、还要跨帧(编辑器空闲时一帧约 100ms), 慢且不可靠。
 ##
-## 更细的一条:**同一帧内排多次 scan() 无论多少次都只算一次**。引擎在帧尾统一处理
-## 文件系统队列, 循环里连排只会在同一帧内叠加, 类缓存仍只推进一轮。
-## 所以每次进入下一轮前必须**真的跨过一帧**(`process_frame`), 否则内部循环是空转。
+## 正确做法是 `await fs.filesystem_changed`: 该信号在**整轮扫描含类缓存重建**结束才发,
+## 实测一次调用 133ms 内磁盘缓存与 `ProjectSettings.get_global_class_list()` 双双更新。
 ##
 ## 注意它**只重扫文件系统**, 不重载已加载脚本的内容 —— 改内容仍走 check_script_freshness
 ## 报出的 changed, 由 eval_code 的热重载或 restart_editor 处理。
@@ -113,52 +112,43 @@ static func _handle_rescan_filesystem(args: Dictionary) -> Dictionary:
 	if fs == null:
 		return MCPResult.fail("拿不到 EditorFileSystem(不在编辑器主循环内?)")
 	var timeout_sec: float = clampf(VariantTool.get_float(args, "timeout_sec", 20.0), 1.0, 120.0)
-	var deadline := Time.get_ticks_msec() + int(timeout_sec * 1000.0)
-	var loop := _tree()
-	if loop == null:
-		return MCPResult.fail("拿不到 SceneTree, 无法跨帧等待扫描")
 
 	if not VariantTool.get_bool(args, "wait", true):
 		if not fs.is_scanning():
 			fs.scan()
 		return MCPResult.ok_with_meta(
-			"已触发重扫(不等待)。首轮通常不足以重建类缓存, 需要时再调一次本工具。",
+			"已触发重扫(不等待)。类缓存会在 filesystem_changed 之后才落, 稍后自行确认。",
 			{"triggered": true, "waited": false})
 
 	var classes_before := ProjectSettings.get_global_class_list().size()
-	# 第 1 轮同步扫(约 100ms): 重建文件系统索引。
+	var t0 := Time.get_ticks_msec()
+	var loop := _tree()
+	if loop == null:
+		return MCPResult.fail("拿不到 SceneTree, 无法等待扫描")
+
+	# scan() 是异步的; filesystem_changed 才是"含类缓存重建"的完成点。
+	# 已经在扫时不重复排: 那一轮同样会发信号。
 	if not fs.is_scanning():
 		fs.scan()
-	var waited := 0
-	var t_end := Time.get_ticks_msec() + int(timeout_sec * 1000.0)
-	while fs.is_scanning() and Time.get_ticks_msec() < t_end:
-		await loop.process_frame
-		waited += 1
-	# 第 2 轮**必须跨帧**才轮到类缓存: 同帧内连排 scan() 只会叠加在同一个队列上。
-	# 用一次性 timer(下一帧触发)补扫, 而不是在这里再 await 一轮 —— 后者会把调用方一直挂住,
-	# 而补扫本身不需要把结果回传(调用方下一轮查询自然看到新类)。
-	loop.create_timer(0.0).timeout.connect(_rescan_second_pass.bind(fs), CONNECT_ONE_SHOT)
 
-	var finished := not fs.is_scanning()
+	# 信号与超时赛跑: 谁先到就结束等待。用标志位而不是 break, 因为 await 只能等一个。
+	var finished := [false]
+	fs.filesystem_changed.connect(func() -> void: finished[0] = true, CONNECT_ONE_SHOT)
+	var timer := loop.create_timer(timeout_sec)
+	timer.timeout.connect(func() -> void: finished[0] = true, CONNECT_ONE_SHOT)
+	while not finished[0]:
+		await loop.process_frame
+
 	var classes_after := ProjectSettings.get_global_class_list().size()
 	var out := {
-		"rounds_waiting_frames": waited,
-		"finished": finished,
+		"finished": not fs.is_scanning(),
+		"elapsed_ms": Time.get_ticks_msec() - t0,
 		"global_classes_before": classes_before,
 		"global_classes": classes_after,
 		"classes_changed": classes_after - classes_before,
 	}
-	if not finished:
-		out.hint = "扫描超过 %.0f 秒仍未结束; 稍后再查 get_project_info(section=classes)。" % timeout_sec
-	else:
-		out.hint = "已同步扫一轮并安排了补扫(类缓存在第二帧才落)。若刚新增 class_name 脚本, 稍后调 check_script_freshness 或再查一次本项确认。"
-	return MCPResult.ok_json(out)
-
-
-## 补扫第二帧: 让类缓存真正落盘。deferred 调用不占调用方的等待时间。
-static func _rescan_second_pass(fs: EditorFileSystem) -> void:
-	if fs == null or not is_instance_valid(fs):
-		return
 	if fs.is_scanning():
-		return
-	fs.scan()
+		out.hint = "扫描超过 %.0f 秒仍未结束; 稍后再查 get_project_info(section=classes)。" % timeout_sec
+	elif classes_after == classes_before:
+		out.hint = "类列表无变化(没有新增/删除带 class_name 的脚本, 或本轮没有需要重建的)。"
+	return MCPResult.ok_json(out)

@@ -49,7 +49,7 @@ static func _guard_editor() -> Dictionary:
 			"message": "这些脚本承载长驻服务, 不能热重载(重载会终止该服务, 且之后所有 MCP 工具都调不到, 无法自救), 已阻止执行:\n%s"
 				% "\n".join(lines),
 			"retryable": false,
-			"recovery": "调用 restart_editor 重启编辑器(插件自启会自动恢复 MCP 连接); 或在插件面板禁用再启用 DEVFramework。",
+			"recovery": "先调 rescan_filesystem 让编辑器重扫并重建类缓存(不必重启); 仍不生效再 restart_editor。",
 			"reloaded": [] as Array[String],
 		}
 	var failed: Array[String] = []

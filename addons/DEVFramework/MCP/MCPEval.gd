@@ -183,7 +183,7 @@ static func _prepare_eval(code: String, logger: Object = null) -> Dictionary:
 		var text := error_string(err)
 		var hint := ""
 		if text.contains("hides a global script class"):
-			hint = " (class_name 与全局类冲突: 请勿在 eval_code 中声明类, 或先 restart_editor)"
+			hint = " (class_name 与全局类冲突: 请勿在 eval_code 中声明类; 若是刚移动/新增的脚本, 先 rescan_filesystem)"
 		return {"ok": false, "error": "代码解析失败: %s%s\n%s" % [text, hint, _parse_error_details(logger, cursor)]}
 	return {"ok": true, "script": script}
 

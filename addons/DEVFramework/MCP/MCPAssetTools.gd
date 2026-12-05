@@ -62,7 +62,7 @@ static func register(add_tool: Callable) -> void:
 		_handle_reimport)
 
 	add_tool.call("create_resource",
-		"创建 .tres 资源并回读校验; 新建的 class_name 需先 restart_editor。",
+		"创建 .tres 资源并回读校验; 新建的 class_name 需先 rescan_filesystem(让它进全局类缓存), 仍不认识再 restart_editor。",
 		{"type": "object", "properties": {
 			"path": MCPToolContract.str_arg(".tres 完整路径(含文件名)"),
 			"script": {"type": "string", "description": "class_name 或 res:// 脚本路径"},
@@ -345,7 +345,7 @@ static func _handle_create_resource(args: Dictionary) -> Dictionary:
 			# 兜底: 尝试当作 res:// 相对路径
 			script = load("res://" + script_ref) as Script
 	if script == null:
-		return MCPResult.fail("找不到脚本 %s (新建脚本请先 restart_editor)" % script_ref)
+		return MCPResult.fail("找不到脚本 %s (新建脚本请先 rescan_filesystem)" % script_ref)
 	if not script.can_instantiate():
 		return MCPResult.fail("脚本 %s 不可实例化(abstract/@tool 缺失?)" % script_ref)
 	var res: Resource = script.new() as Resource
@@ -391,7 +391,7 @@ static func _handle_create_resource(args: Dictionary) -> Dictionary:
 		"properties": properties,
 		"verified": true,
 		"readback_type": readback.get_class(),
-		"message": "资源配置创建成功并已回读校验(建议 restart_editor 让编辑器识别新资源)",
+		"message": "资源配置创建成功并已回读校验(建议 rescan_filesystem 让编辑器立即识别, 不必重启)",
 	}
 	if not mismatched.is_empty():
 		out["verified"] = false
