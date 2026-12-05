@@ -605,12 +605,14 @@ func _call_stop_game(args: Dictionary) -> Dictionary:
 
 
 ## 杀掉本会话 spawn 的独立游戏进程, 返回终止个数。
+## keep 必须声明成 Array[int]: ProcessState.spawned_game_pids 是类型化数组, 用无类型 Array 回赋值
+## 会被引擎判成类型不符而整条赋值失败 —— 表现为"kill 了但清单永远不清", 下次停止重复处理旧 pid。
 func _kill_spawned_games(only: Array = []) -> int:
 	var n := 0
-	var keep: Array = []
+	var keep: Array[int] = []
 	for pid in ProcessState.spawned_game_pids:
 		if not only.is_empty() and not only.has(pid):
-			keep.append(pid)
+			keep.append(int(pid))
 			continue
 		if int(pid) > 0 and OS.is_process_running(int(pid)):
 			OS.kill(int(pid))
