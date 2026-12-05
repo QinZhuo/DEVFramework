@@ -31,10 +31,14 @@ static func enter(ctx: Dictionary) -> void:
 	_touch(_now, str(ctx.get("method", "")), ctx.get("client_info", {}))
 
 
-## 当前请求的调用方; 工具显式传了 actor 就用它。
+## 当前调用方: 参数里的显式 actor > 派发时钉进参数的请求级 actor > 进程当前请求。
+## 中间那一档是并发安全的关键 —— _now 只是"最后一条进来的请求", 而钉进参数的值跟着这次调用走到底。
 static func actor(args: Dictionary = {}) -> String:
 	var explicit := str(args.get("actor", "")).strip_edges()
-	return explicit if not explicit.is_empty() else _now
+	if not explicit.is_empty():
+		return explicit
+	var pinned := str(args.get("_request_actor", "")).strip_edges()
+	return pinned if not pinned.is_empty() else _now
 
 
 static func sessions_snapshot() -> Array:

@@ -583,8 +583,11 @@ static func _apply_one_edit(op: Dictionary, root: Node, undo: EditorUndoRedoMana
 			return "未知的 action: '%s'(可用: add_node/remove_node/set_property/duplicate_node/connect_signal/rename)" % act
 
 ## 收尾: 有 undo 就提交(不重复执行, 因为 op 已经边执行边记了)。
+## 提交必须**无条件**做: create_action 已经开了一条, 留着不提交就是"一个永远打开着的 action",
+## 后续工具的 create_action 会失败、操作混进这条残留 action —— 撤销粒度整批错乱。
+## 一条没记下的空 action 提交掉至多留下一个空步, 远好过留下这个状态。
 static func _finish_edits(undo: EditorUndoRedoManager, recorded: int, executed: int, report: Array, irreversible: bool, touched: Array = []) -> Dictionary:
-	if undo and recorded > 0:
+	if undo:
 		undo.commit_action(false)
 	var out := {
 		"executed": executed,
@@ -614,15 +617,16 @@ static func _finish_edits(undo: EditorUndoRedoManager, recorded: int, executed: 
 		out["message"] = str(out["message"]) + "; 其中 %d 个节点改完不会落盘(见 persist_issues)" % blocked.size()
 	return MCPResult.ok_json(out)
 
-## 失败即整体回滚。
+## 失败即整体回滚。提交同样无条件(理由见 _finish_edits): 只有"记下了东西"才需要回滚。
 static func _abort_edits(undo: EditorUndoRedoManager, recorded: int, why: String, report: Array, irreversible: bool) -> Dictionary:
-	if undo and recorded > 0:
+	if undo:
 		undo.commit_action(false)
-		var rollback := _undo_redo_of_edited_root(undo)
-		if rollback:
-			rollback.undo()
-		else:
-			why += "(警告: 找不到可回滚的历史, 本次改动可能残留在场景里)"
+		if recorded > 0:
+			var rollback := _undo_redo_of_edited_root(undo)
+			if rollback:
+				rollback.undo()
+			else:
+				why += "(警告: 找不到可回滚的历史, 本次改动可能残留在场景里)"
 	var tail := "已回滚本次已执行的 %d 条操作。" % report.size() if recorded > 0 else "本次没有产生任何改动。"
 	if irreversible:
 		tail += "(注意: 删除节点不可撤销, 已删的不会回来)"
@@ -720,10 +724,22 @@ static func _handle_undo(args: Dictionary) -> Dictionary:
 
 ## ======= 本域辅助 =======
 
+## 节点路径的边界: 只接受"从编辑场景根往下走"的路径。`..` 会走出编辑场景根(它的父节点是编辑器内部容器)。
+static func _path_problem(path: String) -> String:
+	for seg in path.replace("\\", "/").split("/", false):
+		if str(seg) == "..":
+			return "节点路径不能含 '..': %s(它会走出当前编辑场景, 打到编辑器自己的节点上)" % path
+	return ""
+
 ## 在场景内解析节点(名称/相对路径/绝对路径)
+## 这里是全文件唯一的解析入口, 所以边界也在这里收: 含 `..` 的路径一律解析失败。
+## 编辑场景根的父节点是编辑器的内部容器, get_node_or_null 会照单全收 —— 不拦就能改到编辑器自己的 UI。
+## 刻意不放进 MCPArgs: 那个文件被各域 const preload 绑着, 不随 refresh 换代, 新增函数在半新半旧的进程里会直接抛错。
 static func _resolve_node(path: String) -> Node:
 	var root := MCPEditorEnv.edited_root()
 	if root == null:
+		return null
+	if not _path_problem(path).is_empty():
 		return null
 	if path == "root" or path == "/" or path == str(root.name):
 		return root

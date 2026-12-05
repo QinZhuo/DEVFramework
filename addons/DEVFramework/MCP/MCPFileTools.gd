@@ -384,11 +384,21 @@ static func _handle_move_file(args: Dictionary) -> Dictionary:
 		var mk := DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(to_dir))
 		if mk != OK:
 			return MCPResult.fail("无法创建目标目录 %s (错误码: %d)" % [to_dir, mk])
+	# 覆盖目标时必须"先挪开再换", 与 _atomic_write 的同一分支保持一致:
+	# 先删目标再 rename, 一旦 rename 失败(跨盘/占用/权限), 旧内容与源文件就都没了。
+	var backup := ""
 	if overwrite and FileAccess.file_exists(to):
-		DirAccess.remove_absolute(to)
+		backup = "%s/.%s.bak%d" % [to.get_base_dir(), to.get_file(), Time.get_ticks_usec()]
+		DirAccess.remove_absolute(backup)
+		if DirAccess.rename_absolute(to, backup) != OK:
+			return MCPResult.fail("无法覆盖目标文件: %s(旧版本挪不开, 已放弃移动, 源文件未动)" % to)
 	var err := DirAccess.rename_absolute(from, to)
 	if err != OK:
+		if not backup.is_empty():
+			DirAccess.rename_absolute(backup, to)
 		return MCPResult.fail("移动失败: %s -> %s (错误码: %d)" % [from, to, err])
+	if not backup.is_empty():
+		DirAccess.remove_absolute(backup)
 	# 编辑器要重新认得新路径(脚本/场景/资源靠 .uid 与导入缓存), 不扫一次会看到"文件消失"。
 	# 必须走 singleton 动态取: 导出包里 EditorInterface 这个全局符号不存在, 静态写类名会让整个文件在包内编译失败(连累 MCP 服务器)。
 	if Engine.is_editor_hint() and Engine.has_singleton(&"EditorInterface"):

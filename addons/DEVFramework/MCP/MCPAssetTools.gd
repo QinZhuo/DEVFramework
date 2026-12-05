@@ -152,11 +152,15 @@ static func _handle_set_main_scene(args: Dictionary) -> Dictionary:
 	ProjectSettings.set_setting("application/run/main_scene", path)
 	var err := ProjectSettings.save()
 	ProcessState.project_baseline = MCPFileTools.content_hash(PROJECT_FILE)
+	# 保存失败就是没改成功: 内存里变了、磁盘没变, 报成功会让调用方在重启后发现改动凭空消失。
+	if err != OK:
+		return MCPResult.err_internal(
+			"主场景已切到 %s, 但 project.godot 保存失败(错误码 %d): 重启编辑器后这个改动会丢。" % [path, err],
+			"确认工程目录可写(非只读/未被其它程序独占)后重试; 或改回原主场景再试。")
 	return MCPResult.ok_json({
 		"path": path,
 		"previous_hash": before,
 		"content_hash": ProcessState.project_baseline,
-		"error_code": err,
 		"message": "已设置主场景: %s" % path,
 	})
 
@@ -205,12 +209,16 @@ static func _handle_write_project_setting(args: Dictionary) -> Dictionary:
 	ProjectSettings.set_setting(name, value)
 	var err := ProjectSettings.save()
 	ProcessState.project_baseline = MCPFileTools.content_hash(PROJECT_FILE)
+	# 同 set_main_scene: 保存失败必须如实报错, 否则"已设置并保存"是假成功。
+	if err != OK:
+		return MCPResult.err_internal(
+			"%s 已设为 %s, 但 project.godot 保存失败(错误码 %d): 重启编辑器后这个设置会丢。" % [name, str(value), err],
+			"确认工程目录可写(非只读/未被其它程序独占)后重试; 或换一个设置项验证是不是整份文件写不进去。")
 	return MCPResult.ok_json({
 		"name": name,
 		"value": str(value),
 		"previous_hash": before,
 		"content_hash": ProcessState.project_baseline,
-		"error_code": err,
 		"message": "已设置 %s = %s 并保存" % [name, str(value)],
 	})
 
@@ -248,13 +256,16 @@ static func _handle_save(args: Dictionary) -> Dictionary:
 		var after := MCPFileTools.content_hash(scene_path)
 		if ps_scene == OK:
 			MCPEditorEnv.remember_scene_baseline(scene_path, after)
+		else:
+			return MCPResult.err_internal(
+				"保存当前场景失败(错误码 %d): %s —— 磁盘上的 .tscn 没有被改动, 编辑器里的改动仍在。" % [ps_scene, scene_path],
+				"确认场景文件可写(非只读/未被其它程序独占、路径仍在 res:// 内)后重试; 仍旧失败时用 write_file 读回磁盘内容比对, 再在编辑器里手动 Ctrl+S。")
 		return MCPResult.ok_json({
 			"scope": "scene",
 			"scene": scene_path,
-			"error_code": ps_scene,
 			"previous_hash": before,
 			"content_hash": after,
-			"message": "已保存当前场景" if ps_scene == OK else "保存当前场景失败(错误码 %d)" % ps_scene,
+			"message": "已保存当前场景",
 		})
 	# scope=all: 先逐个校验, 有任何一个被外部改过就整体拒绝 —— 不能"存了一半"。
 	var drifted: Array = []
@@ -274,7 +285,7 @@ static func _handle_save(args: Dictionary) -> Dictionary:
 	var proj_blocked := _project_write_guard(args)
 	if not proj_blocked.is_empty():
 		return proj_blocked
-	# save_all_scenes() 返回 void, 拿不到逐场景的错误码 —— 只能报"已请求保存"。
+	# save_all_scenes() 返回 void, 拿不到逐场景的错误码 —— 只能报"已请求保存"; project.godot 的错误码能拿到, 就如实报。
 	EditorInterface.save_all_scenes()
 	var ps := ProjectSettings.save()
 	for p in EditorInterface.get_open_scenes():
@@ -282,11 +293,14 @@ static func _handle_save(args: Dictionary) -> Dictionary:
 		if not sp.is_empty():
 			MCPEditorEnv.remember_scene_baseline(sp, MCPFileTools.content_hash(sp))
 	ProcessState.project_baseline = MCPFileTools.content_hash(PROJECT_FILE)
+	if ps != OK:
+		return MCPResult.err_internal(
+			"已请求保存全部打开的场景, 但 project.godot 保存失败(错误码 %d): 项目设置部分没落盘。" % ps,
+			"确认工程目录可写后重试; 场景本身是否真的落盘请用 read_file 的 content_hash 比对。")
 	return MCPResult.ok_json({
 		"scope": "all",
-		"project_settings_error_code": ps,
 		"project_file_hash": ProcessState.project_baseline,
-		"message": "已保存全部打开的场景, 项目设置(err=%d)" % ps,
+		"message": "已保存全部打开的场景与项目设置",
 	})
 
 

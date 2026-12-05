@@ -38,13 +38,16 @@ const TOOLSETS := {
 		"read_file", "write_file", "search_symbols", "get_logs",
 		"get_scene_tree", "get_node_info", "apply_scene_edits", "save_scene", "run_batch", "changes_since",
 		"session_digest",
+		# control_game 必须在常驻面: 它是"让游戏跑起来"的唯一入口, 藏在 live 域里就成了
+		# "要用游戏侧工具, 先得有游戏; 要起游戏, 先得开 live" 的死循环。
+		"control_game",
 	],
 	"scene": [
 		"add_node", "set_node_property", "remove_node", "undo", "open_scene",
 	"get_interactables", "call_node_method", "get_editor_activity",
 	],
 	"live": [
-		"control_game", "launch_project", "simulate_click", "simulate_drag", "simulate_key",
+		"launch_project", "simulate_click", "simulate_drag", "simulate_key",
 		"simulate_text", "simulate_scroll", "take_screenshot", "wait_for_state", "measure_perf", "eval_code",
 		"crash_report",
 	],

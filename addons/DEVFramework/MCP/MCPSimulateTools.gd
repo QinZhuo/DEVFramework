@@ -218,10 +218,21 @@ static func _handle_simulate_key(args: Dictionary) -> Dictionary:
 	event.keycode = key_code
 	event.pressed = pressed
 	Input.parse_input_event(event)
+	# 点按语义: 只发 pressed=true 会让这个键一直处于按下态(游戏里 Input.is_action_pressed 卡住,
+	# 表现为"人物一直往前走")。默认补一个松开事件; 真要按住就传 hold=true, 之后自己发 pressed=false。
+	var hold := VariantTool.get_bool(args, "hold", false)
+	var released := false
+	if pressed and not hold:
+		var up := InputEventKey.new()
+		up.keycode = key_code
+		up.pressed = false
+		Input.parse_input_event(up)
+		released = true
 	return MCPResult.ok_json({
 		"key": key_str,
 		"pressed": pressed,
-		"message": "按键事件已发送"
+		"auto_released": released,
+		"message": "按键事件已发送" + ("(已自动补松开)" if released else "")
 	})
 
 static func _handle_simulate_text(args: Dictionary) -> Dictionary:

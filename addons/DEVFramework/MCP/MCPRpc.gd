@@ -39,12 +39,26 @@ const BASE_INSTRUCTIONS := "Godot 开发调试 MCP 服务器(编辑器/游戏双
 
 ## MCPDevServer（Variant：跨编译代次不信任类型标注）
 var server = null
-## 已启用的工具集(见 _meta().TOOLSETS)。空数组 = 全开。
-var _enabled_toolsets: Array = ["core"]
+## 默认启用的工具集(见 _meta().TOOLSETS)。常驻面只留 core, 但 core 里必须有 control_game ——
+## 否则"让游戏跑起来"这个入口本身不可见, live 域里的东西就永远没机会被发现。
+const DEFAULT_TOOLSETS := ["core"]
+## 工具集按**调用方**分别记住(键 = MCPIdentity.key()): 面板探针、多个 agent 共用同一个编辑器进程,
+## 一个人 set_toolsets 不该改掉另一个人看到的工具面。空数组 = 全开。
+var _toolsets_by_actor := {}
 
 
 func _init(owner) -> void:
 	server = owner
+
+
+## 本次请求的调用方当前启用的工具集。
+## 热重载会留下"旧实例 + 新脚本"的组合: 本代新增的成员在那个实例上还没初始化(读到 null)。
+## 那种实例必须退回默认集 —— 否则 tools/list 会因为一次热重载默默变成"全开", 58 份 schema 一次性推给客户端。
+func _enabled_toolsets() -> Array:
+	var map: Variant = _toolsets_by_actor
+	if not (map is Dictionary):
+		return DEFAULT_TOOLSETS
+	return (map as Dictionary).get(str(server.actor({})), DEFAULT_TOOLSETS)
 
 ## ======= JSON-RPC 分派 =======
 ## 方法表是"有哪些方法"的**唯一**判据(传输层据此回 404, 这里据此派发); 加一个方法只改这张表 + 一个分支。
@@ -199,15 +213,17 @@ func _docs_list(req_id: Variant, key: String, method: String, params: Dictionary
 	return _rpc_list(req_id, key, items, params)
 
 
-## 当前启用的工具定义。工具集为空 = 全开(默认); 关闭的集在 tools/list 里不出现,
-## 也不接受调用 —— 否则"隐藏"只是把上下文省了, 模型仍会照着旧记忆瞎调。
+## 当前启用的工具定义。工具集为空 = 全开(默认); 关闭的集在 tools/list 里不出现。
+## 注意"不出现"≠"不能调": 隐藏的工具仍可直接调用(见 search_tools 的 note) —— 这是有意的,
+## 上下文预算省在清单上, 而不是把人已经记住的调用路径也一起堵死。
 func _enabled_tool_defs() -> Array:
 	var defs: Array = server.tools_for_list()
-	if _enabled_toolsets.is_empty():
+	var enabled: Array = _enabled_toolsets()
+	if enabled.is_empty():
 		return defs
 	var out: Array = []
 	for d in defs:
-		if d is Dictionary and _enabled_toolsets.has(_meta().toolset_of(str((d as Dictionary).get("name", "")))):
+		if d is Dictionary and enabled.has(_meta().toolset_of(str((d as Dictionary).get("name", "")))):
 			out.append(d)
 	return out
 
@@ -220,7 +236,7 @@ func search_tools(query: String, detail := "brief", limit := 8) -> Dictionary:
 		if not (d is Dictionary):
 			continue
 		var def: Dictionary = d
-		var score := _match_score(str(def.get("name", "")), str(def.get("description", "")), terms)
+		var score := _score_def(def, terms)
 		if score > 0:
 			hits.append({"score": score, "def": def})
 	hits.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
@@ -252,7 +268,7 @@ func search_tools(query: String, detail := "brief", limit := 8) -> Dictionary:
 		"matched": hits.size(),
 		"returned": out.size(),
 		"tools": out,
-		"note": "隐藏的工具可以直接调用; 要让它出现在 tools/list 里用 set_toolsets(域)。",
+		"note": "隐藏的工具本次会话可直接调用; set_toolsets 只影响 tools/list 清单, 且要客户端收到 list_changed 后重拉 —— 不订阅长流的客户端(多数)要重连才看得到新清单。",
 	})
 
 
@@ -292,25 +308,97 @@ static func _type_letter(spec: Variant) -> String:
 			return "any"
 
 
-static func _match_score(name: String, desc: String, terms: Array) -> int:
-	var n := name.to_lower()
-	var d := desc.to_lower()
-	var score := 0
+## 多词查询的匹配: **每个词各自找最佳匹配**, 命中就计分, 再用覆盖度做阻尼。
+## 旧实现要求"每个词都命中"才给分, 于是 "game live screenshot" 这类自然多词查询直接 0 命中 ——
+## 而 search_tools 是常驻面之外唯一的发现入口, 它失效等于"工具集收窄"变成了"能力丢失"。
+const FUZZY_MIN := 0.55
+## 参与模糊匹配的最短长度: 描述里像 "uid://xxx" 这种占位碎片, 与任意短串的相似度都能过线,
+## 于是乱码查询也会"命中"。短于此长度只走精确/子串, 不做相似度。
+const FUZZY_MIN_LEN := 4
+
+static func _score_def(def: Dictionary, terms: Array) -> int:
+	var name := str(def.get("name", ""))
+	var desc := str(def.get("description", ""))
+	var total := 0
+	var hit := 0
 	for term in terms:
-		var t := str(term)
-		if t.is_empty():
-			continue
-		if n == t:
-			score += 100
-		elif n.begins_with(t):
-			score += 60
-		elif n.contains(t):
-			score += 40
-		elif d.contains(t):
-			score += 15
-		else:
-			return 0
-	return score
+		var s := _term_score(str(term), name, desc)
+		if s > 0:
+			hit += 1
+			total += s
+	if hit == 0:
+		return 0
+	return total * hit / maxi(1, terms.size())
+
+
+## 单个词对一条工具定义的最佳得分: 标识符(精确/前缀/子串/去下划线)优先, 其次描述子串, 最后拼写容错。
+static func _term_score(term: String, name: String, desc: String) -> int:
+	var t := term.to_lower()
+	if t.is_empty():
+		return 0
+	var n := name.to_lower()
+	if n == t:
+		return 100
+	if n.begins_with(t):
+		return 60
+	if n.contains(t):
+		return 40
+	# 下划线/空格抹平再比一次: "take screenshot" 要能命中 take_screenshot。
+	var flat_t := t.replace("_", "").replace(" ", "")
+	var flat_n := n.replace("_", "")
+	if not flat_t.is_empty() and flat_n.contains(flat_t):
+		return 35
+	if desc.to_lower().contains(t):
+		return 15
+	# 中文没有词边界: "场景树" 在描述里写作"场景的节点树", 整串 contains 命不中。按单字覆盖率给分。
+	if _has_cjk(t) and _cjk_ratio(t, desc.to_lower()) >= 0.6:
+		return int(_cjk_ratio(t, desc.to_lower()) * 15.0)
+	if flat_t.length() < FUZZY_MIN_LEN:
+		return 0
+	# 拼写容错: 引擎内置的 String.similarity(与编辑器模糊搜索同一类判据), 短词打错一两个字母仍能命中。
+	var best := flat_n.similarity(flat_t)
+	for w in _desc_words(desc):
+		var sim := str(w).similarity(flat_t)
+		if sim > best:
+			best = sim
+	return int(best * 30.0) if best >= FUZZY_MIN else 0
+
+
+## 描述里参与模糊匹配的词: 只取前 24 个 >=FUZZY_MIN_LEN 字符的词 —— 整段描述与一个短词做相似度没有意义。
+## (中文描述没有空格, 靠上面的 desc.contains 与 _cjk_ratio 命中, 不走这里。)
+static func _desc_words(desc: String) -> Array:
+	var cleaned := desc.to_lower()
+	for sep in [",", "。", "，", "/", "(", ")", ":", ";", "\n", "=", "|"]:
+		cleaned = cleaned.replace(sep, " ")
+	var out: Array = []
+	for w in cleaned.split(" ", false):
+		var t := str(w).strip_edges()
+		if t.length() >= FUZZY_MIN_LEN:
+			out.append(t)
+		if out.size() >= 24:
+			break
+	return out
+
+
+## 含中日韩字符吗(这类文本没有空格分词, 不能指望整串子串匹配)。
+static func _has_cjk(s: String) -> bool:
+	for i in s.length():
+		if s.unicode_at(i) > 0x2E7F:
+			return true
+	return false
+
+
+## 单字覆盖率: 查询里有多少比例的字在 text 里出现过。
+## 用单字而不用二元组: "场景树" 对 "…编辑场景的节点树…" 二元组只有 1/2, 而单字是 3/3 ——
+## 后者能把 get_scene_tree 这种"字都在、顺序不同"的排到前面, 二元组不能。
+static func _cjk_ratio(term: String, text: String) -> float:
+	if term.length() < 2 or text.is_empty():
+		return 0.0
+	var hit := 0
+	for i in term.length():
+		if text.contains(term[i]):
+			hit += 1
+	return float(hit) / float(term.length())
 
 
 ## list_toolsets 的返回体: 每个集里"当前真注册了的"工具。
@@ -322,8 +410,10 @@ func toolsets_snapshot() -> Dictionary:
 			if server._tool_handlers.has(t):
 				items.append(t)
 		sets[name] = items
+	var enabled: Array = _enabled_toolsets()
 	return {
-		"enabled": "all" if _enabled_toolsets.is_empty() else ", ".join(_enabled_toolsets),
+		"actor": str(server.actor({})),
+		"enabled": "all" if enabled.is_empty() else ", ".join(enabled),
 		"toolset_names": _meta().TOOLSET_NAMES,
 		"toolsets": sets,
 		"visible_tool_count": _enabled_tool_defs().size(),
@@ -331,20 +421,31 @@ func toolsets_snapshot() -> Dictionary:
 	}
 
 
-## set_toolsets 的实现: 改启用集 → 立刻推 list_changed。不回传被放开工具的 schema —— 本服务器只对齐 2026-07-28, 要新清单就按通知重拉 tools/list。
+## set_toolsets 的实现: 只改**本调用方**的启用集 → 立刻推 list_changed。
+## 不回传被放开工具的 schema —— 本服务器只对齐 2026-07-28, 要新清单就按通知重拉 tools/list。
 func set_toolsets(spec: String) -> Dictionary:
 	var raw := spec.strip_edges()
+	var who := str(server.actor({}))
+	# 同 _enabled_toolsets: 旧实例上这个字典可能还没初始化。
+	if not (_toolsets_by_actor is Dictionary):
+		_toolsets_by_actor = {}
 	if raw.is_empty() or raw.to_lower() == "all":
-		_enabled_toolsets = []
+		_toolsets_by_actor[who] = []
 	else:
 		var want: Array = []
 		for part in raw.split(",", false):
 			var name := part.strip_edges()
+			if name.is_empty():
+				continue
 			if not _meta().TOOLSET_NAMES.has(name):
 				return MCPResult.err_validation("未知工具集: %s" % name,
 					"可用: %s; 或传 all 全部启用" % ", ".join(_meta().TOOLSET_NAMES))
 			want.append(name)
-		_enabled_toolsets = want
+		# 只有分隔符(如 "," 或 " , ")会解析出空表, 而空表在此处的语义是"全开" —— 与调用方意图相反。
+		if want.is_empty():
+			return MCPResult.err_validation("没解析出任何工具集: '%s'" % spec,
+				"用逗号分隔的集名, 如 scene,live; 要全部启用传 all")
+		_toolsets_by_actor[who] = want
 	var report := toolsets_snapshot()
 	notify_tools_changed()
 	return MCPResult.ok_json(report)
@@ -459,6 +560,10 @@ func _rpc_tools_call(req_id: Variant, req: Dictionary, params: Dictionary, ctx: 
 	var busy := _busy_gate(tool_name)
 	if not busy.is_empty():
 		return {"jsonrpc": "2.0", "id": req_id, "result": _complete_result(MCPResult.for_protocol(busy))}
+	# 归属随请求走: MCPIdentity._now 是进程全局的, 并发请求(另一个 handler 正在 await)会把它们互相串掉。
+	# 把本请求的 actor 钉进参数, handler 里的 server.actor(args) 读到的就永远是发起者,
+	# 而不是"最后进来的那条请求"。注入必须在入参校验之后(否则会被当成未知参数报错)。
+	arguments["_request_actor"] = server.actor({})
 	# 安全执行: 隔离 handler 运行期错误 —— GDScript 无 try/catch, 协程中止则响应永不发出。
 	var result: Dictionary = await server._safe_call_handler(server._tool_handlers[tool_name], arguments)
 	result = MCPFormat.project(result, projection)
@@ -625,10 +730,11 @@ func _log_tool_args(tool_name: String, arguments: Dictionary) -> void:
 
 ## 工具不在当前启用的工具集里时的提示: 说清怎么开, 而不是只说 Unknown tool。
 func _toolset_hint(tool_name: String) -> String:
-	if _enabled_toolsets.is_empty():
+	var enabled: Array = _enabled_toolsets()
+	if enabled.is_empty():
 		return ""
 	var set_name: String = _meta().toolset_of(tool_name)
-	if set_name.is_empty() or _enabled_toolsets.has(set_name):
+	if set_name.is_empty() or enabled.has(set_name):
 		return ""
 	return "该工具属于未启用的工具集 '%s'; 先调 set_toolsets(toolset=\"%s\")。" % [set_name, set_name]
 

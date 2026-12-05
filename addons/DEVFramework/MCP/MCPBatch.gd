@@ -182,67 +182,97 @@ class BatchApi extends RefCounted:
 	func add(type: String, name: String, parent: String, properties: Dictionary) -> Variant:
 		if not ClassDB.class_exists(type) or not ClassDB.can_instantiate(type):
 			return "无法实例化类型: %s" % type
+		var parent_problem := _path_problem(parent)
+		if not parent_problem.is_empty():
+			return parent_problem
 		var n: Node = ClassDB.instantiate(type)
 		if n == null:
 			return "实例化失败: %s" % type
 		if not name.is_empty():
 			n.name = name
+		var nm := str(n.name)
 		var parent_node: Node = root if parent.is_empty() else node(parent)
 		if parent_node == null:
+			n.free()
 			return "父节点不存在: %s" % parent
-		log.append({"op": "add", "type": type, "name": str(n.name), "parent": parent})
 		if dry_run:
 			n.free()
+			# 预演也要交代落点: 调用方与 verify 都靠 log 里的 path 认节点。
+			log.append({"op": "add", "type": type, "name": nm, "parent": parent,
+				"path": (parent + "/" + nm) if not parent.is_empty() else nm, "planned": true})
 			return ""
 		parent_node.add_child(n)
 		n.owner = root
 		var path := str(root.get_path_to(n))
+		log.append({"op": "add", "type": type, "name": nm, "parent": parent, "path": path})
 		if not properties.is_empty():
 			set_props(path, properties)
 		return path
 
+	## 先校验再记 log: log 是"已应用"的凭据(applied 与 verify 都读它), 记在失败的操作前面会把失败算成成功。
 	func set_props(path: String, properties: Dictionary) -> Variant:
-		log.append({"op": "set", "path": path, "keys": properties.keys()})
-		if dry_run:
-			return path
+		var problem := _path_problem(path)
+		if not problem.is_empty():
+			return problem
 		var n: Node = node(path)
 		if n == null:
 			return "节点不存在: %s" % path
+		log.append({"op": "set", "path": str(root.get_path_to(n)), "keys": properties.keys()})
+		if dry_run:
+			return path
 		for k in properties.keys():
 			n.set(str(k), properties[k])
 		return path
 
 	func remove_node(path: String) -> Variant:
-		log.append({"op": "remove", "path": path})
-		if dry_run:
-			return path
+		var problem := _path_problem(path)
+		if not problem.is_empty():
+			return problem
 		var n: Node = node(path)
 		if n == null:
 			return "节点不存在: %s" % path
 		if n == root:
 			return "不能删除编辑场景根节点"
+		log.append({"op": "remove", "path": str(root.get_path_to(n))})
+		if dry_run:
+			return path
 		n.get_parent().remove_child(n)
 		n.queue_free()
 		return path
 
 	func connect_node(from: String, signal_name: String, to: String, method: String) -> Variant:
-		log.append({"op": "connect", "from": from, "signal": signal_name, "to": to, "method": method})
-		if dry_run:
-			return true
+		for p in [from, to]:
+			var problem := _path_problem(str(p))
+			if not problem.is_empty():
+				return problem
 		var a: Node = node(from)
 		var b: Node = node(to)
 		if a == null or b == null:
 			return "节点不存在: %s / %s" % [from, to]
+		log.append({"op": "connect", "from": str(root.get_path_to(a)), "signal": signal_name,
+			"to": str(root.get_path_to(b)), "method": method})
+		if dry_run:
+			return true
 		var cb := Callable(b, method)
 		if a.is_connected(signal_name, cb):
 			return true
 		return a.connect(signal_name, cb)
 
 	## 相对编辑场景根解析; 也接受 "Root/Child" 这种带根名的写法。
+	## 边界与场景域同一条规则, 但刻意各写一份: MCPArgs 被各域 const preload 绑着, 不随 refresh 换代,
+	## 往那里加新函数会让"新域 + 旧叶子"的进程在调用时直接抛错。
+	static func _path_problem(p: String) -> String:
+		for seg in p.replace("\\", "/").split("/", false):
+			if str(seg) == "..":
+				return "节点路径不能含 '..': %s(它会走出当前编辑场景, 打到编辑器自己的节点上)" % p
+		return ""
+
 	func node(path: String) -> Node:
 		var p := path.strip_edges()
 		if p.is_empty() or p == ".":
 			return root
+		if not _path_problem(p).is_empty():
+			return null
 		if p.begins_with(str(root.name)):
 			p = p.substr(str(root.name).length()).lstrip("/")
 		return root.get_node_or_null(p)

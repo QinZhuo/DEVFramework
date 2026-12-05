@@ -53,7 +53,7 @@ static func read_file() -> Dictionary:
 		"path": str_arg(_FILE_PATH_DESC),
 		"probe": {"type": "boolean", "description": "true=只探存在性与大小/hash, 不读正文"},
 		"offset": {"type": "integer", "minimum": 0, "description": "起始字符下标(不是字节)。默认 0"},
-		"limit": {"type": "integer", "minimum": 1, "description": "本次最多返回的字符数, 默认 0=不限(仍受输出上限约束); 截断时按 next_char_offset 续读"},
+		"limit": {"type": "integer", "minimum": 0, "description": "本次最多返回的字符数, 默认 0=不限(仍受输出上限约束); 截断时按 next_char_offset 续读"},
 		"if_match": {"type": "string", "description": "上次的 content_hash: 相同则只回 {unchanged:true}(省 token), 不同则照常回正文"},
 	}, "required": ["path"]}
 
@@ -150,6 +150,7 @@ static func simulate_key() -> Dictionary:
 	return {"type": "object", "properties": {
 		"key": {"type": "string", "description": "按键名称, 如 'space', 'enter', 'escape', 'a'-'z', '0'-'9'"},
 		"pressed": {"type": "boolean", "description": "true=按下, false=释放, 默认 true"},
+		"hold": {"type": "boolean", "description": "true=只按下不自动松开(要自己再发 pressed=false); 默认 false=点按(按下后立刻补一个松开事件)"},
 	}, "required": ["key"]}
 
 ## 文本输入走控件的 insert_text_at_caret, 不逐字符注入按键: 后者要处理 IME、修饰键、
