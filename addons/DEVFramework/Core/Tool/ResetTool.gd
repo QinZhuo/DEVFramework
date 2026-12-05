@@ -23,3 +23,5 @@ static func all() -> void:
 	TaskTool.reset()
 	DialogueTool.reset()
 	NetTool.reset()
+	ScopeTool.reset()
+	DiagnosticsTool.reset()
