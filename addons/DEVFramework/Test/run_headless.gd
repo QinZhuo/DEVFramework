@@ -140,7 +140,7 @@ func _parallel_arg() -> int:
 ## 取 逻辑核/2 而不是等于核数: 子进程自己还带 WorkerThreadPool, 开到核数会互相抢核, 实测更慢。
 static func auto_parallelism() -> int:
 	var cores := OS.get_processor_count()
-	return clampi(cores / 2, 2, 8)
+	return clampi(cores / 2, 2, 6)
 
 
 func _run_parallel(n: int) -> void:
