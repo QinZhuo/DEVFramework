@@ -54,7 +54,7 @@ static func tools() -> Array:
 		},
 		{
 			"name": "set_toolsets",
-			"desc": "切换 tools/list 可见工具集: core|scene|live|verify|assets|project, all=全开。默认只有 core。",
+			"desc": "切换本调用方的 tools/list 可见工具集: core|scene|live|verify|assets|project, all=全开。默认只有 core。只改清单且需客户端重连才看得到; 会话内调隐藏工具请直接用 search_tools 拿到的名字调用。",
 			"schema": {"type": "object", "properties": {
 				"toolset": {"type": "string", "description": "工具集名, 逗号分隔; all=全部。"},
 			}, "required": ["toolset"]},

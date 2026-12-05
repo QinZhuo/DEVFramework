@@ -97,7 +97,6 @@ var _port := int(ProjectSettings.get_setting(SETTING_PORT, 8931))
 var _enabled := true
 ## 订阅流持有者(subscriptions/listen), 懒创建。
 var _notifications_obj = null
-## 已启用的工具集(见 MCPToolMeta.TOOLSETS)。空数组 = 全开。
 var _tool_handlers := {} # 工具名 -> Callable
 var _tool_defs := [] # 工具定义列表(MCP 格式)
 ## 工具名 -> inputSchema。入参校验按名直查, 不能遍历 _tool_defs —— 重名时会静默取到注册顺序上的第一个。

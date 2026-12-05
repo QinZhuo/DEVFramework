@@ -363,15 +363,20 @@ const BUILTIN_PROTOCOL := """# 本服务器的能力面
 
 ## 工具面: 默认只列 core, 其余按需发现
 
-tools/list 默认只给 15 个 core 工具(读写文件、场景树/节点、apply_scene_edits、save、
-get_logs、search_symbols、get_project_info、whoami、search_tools、set_toolsets、run_batch、changes_since、session_digest)。
+tools/list 默认只给 16 个 core 工具(读写文件、场景树/节点、apply_scene_edits、save、
+get_logs、search_symbols、get_project_info、whoami、search_tools、set_toolsets、run_batch、changes_since、session_digest、
+control_game)。
 其余工具按域分在 scene / live / verify / assets / project, **默认不列出来**:
 
 - 要**调用**某个工具: search_tools(query="关键词") 拿到名字就能直接 call —— 隐藏不等于禁用;
   brief 里带参数签名(`*` = 必填), 一般搜一次就能直接调, 不必再取 full。
-- 要让它们**出现在清单里**: set_toolsets("scene,live"), 服务器立即推 tools/list_changed。
+- set_toolsets("scene,live") 只改 **tools/list 的内容**, 而且只有订阅了 subscriptions/listen 的客户端
+  才会收到 list_changed; 不订阅长流的客户端(多数, 包括 DSH 的 MCP 客户端)要**重连**才会重拉清单。
+  所以会话内一律用 search_tools 直接调用, 别把 set_toolsets 当成"打开工具"的动作。
 
-为什么这么做: core 这 15 个约占 4.8k token, 全量 58 个约 16k —— 日常只用到其中十来个, 全量摊在每轮上下文里不划算。
+为什么这么做: core 这 16 个约占 5k token, 全量 58 个约 16k —— 日常只用到其中十来个, 全量摊在每轮上下文里不划算。
+反过来说, core 必须自带"入口工具"(control_game): 入口若藏在 live 域里, 就成了"要用游戏侧工具先得有游戏,
+要起游戏先得开 live"的死循环。
 
 ## Tasks 扩展
 

@@ -29,7 +29,9 @@ const DESTRUCTIVE := [
 	"call_node_method", "eval_code", "run_batch",
 ]
 
-## 默认可见的域: 覆盖日常 80% 动作。其余域按需 search_tools + set_toolsets 展开。
+## 默认可见的域: 覆盖日常 80% 动作。其余域靠 search_tools 直接调用 —— 隐藏不等于禁用
+## (set_toolsets 只改清单, 且要客户端重连才看得到, 不能当"打开工具"用)。
+## core 里必须留"入口工具"(control_game), 否则 live 域的东西永远没机会被发现。
 const DEFAULT_TOOLSET := "core"
 
 const TOOLSETS := {
