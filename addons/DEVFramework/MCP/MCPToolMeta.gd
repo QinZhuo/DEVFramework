@@ -8,7 +8,7 @@ const READ_ONLY := [
 	"validate_script", "list_dir", "query_classdb", "get_logs",
 	"get_scene_tree", "get_node_info", "get_interactables",
 	"get_project_info", "get_editor_activity", "list_instances",
-	"search_symbols", "search_resource_users", "check_script_freshness", "read_file",
+	"search_symbols", "search_resource_users", "check_script_freshness", "rescan_filesystem", "read_file",
 	"crash_report", "whoami", "search_tools", "list_toolsets", "changes_since",
 	"job_wait", "job_list", "wait_for_state", "session_digest",
 ]
@@ -54,7 +54,7 @@ const TOOLSETS := {
 		"crash_report",
 	],
 	"verify": [
-		"run_tests", "job_wait", "job_list", "job_cancel", "validate_script", "check_script_freshness",
+		"run_tests", "job_wait", "job_list", "job_cancel", "validate_script", "check_script_freshness", "rescan_filesystem",
 		"clear_logs", "refresh_tools", "list_toolsets",
 	],
 	"assets": [
